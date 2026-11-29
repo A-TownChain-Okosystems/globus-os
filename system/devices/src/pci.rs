@@ -116,9 +116,13 @@ pub fn decode_id(class: u8, subclass: u8, prog_if: u8, vendor: u16, device: u16)
 }
 /// Prueft Groesse und Ausrichtung einer BAR.
 pub fn validate_bar(bar: PciBar) -> Result<(), PciError> {
+    // A 64-bit memory BAR consumes the selected slot and the following slot.
+    // BAR5 therefore cannot be the first half of a 64-bit BAR.
     if bar.index >= 6
+        || (bar.kind == BarKind::Memory64 && bar.index >= 5)
         || bar.size == 0
         || !bar.size.is_power_of_two()
+        || bar.base % bar.size != 0
         || bar.base.checked_add(bar.size).is_none()
     {
         Err(PciError::InvalidBar)
@@ -142,6 +146,30 @@ mod tests {
         assert!(bar.base > u32::MAX as u64);
         assert!(validate_bar(bar).is_ok());
     }
+    #[test]
+    fn rejects_misaligned_bar_base() {
+        let bar = PciBar {
+            index: 0,
+            kind: BarKind::Memory32,
+            base: 0x1001,
+            size: 0x1000,
+            prefetchable: false,
+        };
+        assert_eq!(validate_bar(bar), Err(PciError::InvalidBar));
+    }
+
+    #[test]
+    fn rejects_64bit_bar_at_last_slot() {
+        let bar = PciBar {
+            index: 5,
+            kind: BarKind::Memory64,
+            base: 0x1_0000_0000,
+            size: 0x1000,
+            prefetchable: false,
+        };
+        assert_eq!(validate_bar(bar), Err(PciError::InvalidBar));
+    }
+
     #[test]
     fn identifies_nvme() {
         assert!(decode_id(1, 8, 2, 0, 0).is_nvme());
