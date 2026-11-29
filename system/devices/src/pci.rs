@@ -155,7 +155,7 @@ mod tests {
             size: 0x1000,
             prefetchable: false,
         };
-        assert_eq!(validate_bar(bar), Err(PciError::InvalidBar));
+        assert!(matches!(validate_bar(bar), Err(PciError::InvalidBar)));
     }
 
     #[test]
