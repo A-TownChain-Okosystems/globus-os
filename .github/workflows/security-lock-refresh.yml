@@ -23,6 +23,7 @@ jobs:
         run: |
           cargo update -p ed25519-dalek@2.2.0 --precise 3.0.0
           cargo update -p curve25519-dalek@5.0.0 --precise 5.1.0
+          cargo update -p url@2.5.8 --precise 2.5.9
       - name: Focused cryptographic tests
         run: |
           cargo test -p shivacore-service-space --lib
