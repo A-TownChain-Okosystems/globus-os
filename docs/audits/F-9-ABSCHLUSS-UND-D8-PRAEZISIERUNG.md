@@ -3,6 +3,7 @@
 **Datum:** 15.11.2026
 **Status:** F-9 **CLOSED – FALSE POSITIVE**. D-8 **präzisiert** (Wortlaut unten verbindlich). F-10 **neu, E-4 zugeordnet**.
 **Bezugsstand:** `cb605552`, unverändert. Keine Codeänderung, keine Implementierungsfreigabe, kein `VERIFIED`.
+**Abgrenzung Audit-Basis:** `cb605552` ist der **untersuchte** Quellstand dieses Dokuments, nicht der aktuelle `main`. Der aufnehmende Commit und jeder spätere Verifikations-HEAD ersetzen die Audit-Basis nicht; die Aussagen hier gelten ausschließlich für `cb605552`.
 **Betroffene Dokumente:** `F-9-PRUEFBERICHT-HASH-MASKIERUNG-2026-11-15.md` (Befund), `AD-CAPABILITY-RIGHTS-SSOT-001-ENTSCHEIDUNG-2026-11-15.md` (D-8 ersetzt, Gate-Tabelle ergänzt).
 
 ---
