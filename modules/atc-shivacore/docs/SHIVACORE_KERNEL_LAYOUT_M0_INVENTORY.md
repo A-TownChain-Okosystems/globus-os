@@ -116,3 +116,14 @@ These are repository-level runs at the baseline SHA, not a fresh local execution
 ## 9. Status
 
 M0 is **PARTIAL**, not complete. The high-level module roots, manifests, CI workflow definitions and bounded external symbol search are inventoried. No source relocation is authorized by this report. Next action is exact workflow evidence retrieval and full symbol-level dependency closure.
+
+
+## 10. Symbol-reference search refinement (bounded GitHub code search)
+
+Additional repository code-search queries at the same baseline returned:
+- `crate::` under `modules/atc-shivacore/kernel`: 34 matches; returned paths include `kernel_init.rs`, `syscall_gate.rs`, `irq_bridge.rs`, `cap_authority.rs`, `kernel_caps.rs`, `syscall.rs`, `addr_space.rs`, `process.rs`, `user_sched.rs`, `ipc.rs`, `ipc_lifecycle.rs`, `services.rs`, `scheduler.rs`, `system.rs`, `main.rs`, and binary-only support files.
+- `shivacore::` under the kernel path: 9 matches; includes the library root and boot-binary-local source files `main.rs`, `spawn_build.rs`, `identity_gate.rs`, `framebuffer.rs`, `syscall.rs`, `syscall_gate.rs`, `interrupts.rs`, `input_queue.rs`.
+- `macro_rules!` under the kernel path: 2 files, `serial.rs` and `framebuffer.rs`. Macro export/import scope must be preserved during moves.
+- `include!` and `#[path]` searches returned zero matches. This is a bounded GitHub code-search result, not a local compiler-expanded proof.
+
+The search confirms a non-trivial intra-crate graph and macro-bearing binary modules. It does not expose every symbol edge or generated dependency; compiler-driven validation remains mandatory.
