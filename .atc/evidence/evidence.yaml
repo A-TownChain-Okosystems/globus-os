@@ -84,11 +84,13 @@ verification:
     - {suite: "cargo clippy --workspace --all-targets -- -D warnings", result: PASS, exit: 0, findings: 0}
     - {suite: "cargo check --workspace --all-targets", result: PASS, exit: 0, warnings: 0}
   artifacts:
-    - {path: "docs/audits/evidence-c413af90-summary.json", sha256: "8452116b2cbe734d98d44e63fba42af426a6d799e0ca3fce65bd86a2d7bc33eb"}
+    - {path: "docs/audits/evidence-c413af90-summary.json", sha256: "790658b400b3cc8be967126f87137ab6d3137e30e598ccc29e7d6178c47ad85f"}
     - {path: "vollstaendiges Laufprotokoll (nicht committet)", sha256: "a8d20a4f573899bf44915a8b70585478ab0ae2b154be45f401c6ef5842c846ec", note: "nur Hash gebunden; Protokoll verbleibt in der Sandbox"}
   artifacts_note: "kein Boot-Image gebaut; das Boot-Crate braucht Nightly und war nicht Teil dieses Blocks"
   not_verified:
     - "CI-Lauf auf c413af90: keiner. Damit ist dieser Stand TESTED, nicht CI_VERIFIED"
+    - "CI auf c413af90 existiert nicht: c413af90 ist ein Doku-Commit, der erste Lauf danach traegt 0cde7d5d (8 Workflows, 7 success, 1 failure). MAIN_CI_VERIFIED ist damit NICHT erreicht."
+    - "cargo-audit rot: RUSTSEC-2026-0620 curve25519-dalek 4.1.3 (Scalar Multiplication Arithmetic Bug im AVX-512-Backend, 29.11.2026, Patch >= 5.1.0). Zusaetzlich unmaintained: ttf-parser 0.25.1, zbus_names, zvariant. Kern nutzt die serial-Backend-RUSTFLAGS; ob der Host-Build betroffen ist, ist NICHT geprueft und bleibt offen."
     - "QEMU-Bootlauf in diesem Block nicht wiederholt"
     - "key_version = 2 ist spezifiziert, aber NICHT in Rust implementiert; I-1 bis I-4 gesperrt"
     - "13 statische Testattribute bleiben nicht einzeln zugeordnet (RESIDUAL_STATIC_TEST_INVENTORY_2026_11_15)"
