@@ -1,22 +1,51 @@
 # ATCLang – Dokumentationsindex
 
-> Status: INITIAL_BASELINE / REVIEW REQUIRED  
-> Domäne: `ATCLang`
+> Status: ARCHITECTURE BASELINE / REVIEW REQUIRED  
+> Normative SSOT: atclang + atc-standards
 
-## Kernartefakte
-- [README](README.md)
-- [Gesamtarchitektur](GESAMTARCHITEKTUR.md)
-- [Modulspezifikation](MODULSPEZIFIKATION.md)
-- [Abhängigkeitsgraph](ABHAENGIGKEITSGRAPH.md)
-- [Security-Modell](SECURITY_MODELL.md)
-- [Runtime](RUNTIME.md)
-- [Architecture Decisions](ARCHITEKTUR_DECISIONS.md)
+## Bestehende Basisdokumente
+- README.md
+- GESAMTARCHITEKTUR.md
+- MODULSPEZIFIKATION.md
+- ABHAENGIGKEITSGRAPH.md
+- SECURITY_MODELL.md
+- RUNTIME.md
+- ARCHITEKTUR_DECISIONS.md
+- LAYER.md
+- GRENZEN.md
+- ECKDATEN.md
+- BENOETIGTE_FUNKTIONEN.md
 
-## Architekturvertiefung
-- [Layer](LAYER.md)
-- [Grenzen](GRENZEN.md)
-- [Eckdaten](ECKDATEN.md)
-- [Benötigte Funktionen](BENOETIGTE_FUNKTIONEN.md)
+## Sprache und Compiler
+- SPRACHSPEZIFIKATION.md
+- SYNTAX_UND_GRAMMATIK.md
+- SEMANTIK_UND_TYPEN.md
+- COMPILER_PIPELINE.md
+- IR_SPEZIFIKATION.md
+- OPTIMIERUNGS_MODELL.md
+- ATC_VM_BACKEND.md
+- BYTECODE_UND_ARTIFAKT.md
 
-## Normative Quellen
-Sprachspezifikation, Compiler-SSOT, Standardbibliothek und ATC-VM-Bytecodevertrag sind separat als kanonische Quellen zu verlinken. Grammar-/Semantikversion und Compiler-/VM-Konformität bleiben getrennte Prüffelder.
+## Runtime und Qualität
+- RUNTIME_UND_HOST_INTERFACE.md
+- STANDARD_BIBLIOTHEK.md
+- GAS_UND_RESSOURCENMODELL.md
+- DETERMINISMUS_MODELL.md
+- SECURITY_UND_SUPPLY_CHAIN.md
+- KONFORMITAET_UND_TESTS.md
+- REPRODUCIBLE_BUILDS.md
+
+## Audit und Umsetzung
+- IMPLEMENTIERUNGSABGLEICH.md
+- ARCHITEKTUR_KONFLIKTE.md
+- PHASENPLAN.md
+- ARCHITECTURE_TREE.md
+
+## Normative Bezugspunkte
+- ATC-STD-100 v2.0.0
+- ATC-STD-201 v1.0.1
+- ATC-STD-202 v1.2.0
+- ATC-BC-001 v1.0.0-FROZEN
+- ATC-IR-001, ATC-ABI-001, ATC-STDLIB-001 und ATCB-ATVM-EXECUTION-001 – Drafts
+
+Diese Dokumente sind Architektur- und Integrationsdokumentation. Sie ersetzen keine normative Spezifikation und keine Implementierungs-/Release-Evidence.

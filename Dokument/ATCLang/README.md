@@ -1,13 +1,21 @@
 # ATCLang – Dokumentationsbereich
 
-**Architekturrolle:** native Programmiersprache und Compiler für Anwendungen und Smart Contracts im A-TownChain-Ökosystem.
+**Architekturrolle:** Native Programmiersprache und Rust-basierte Compiler-Toolchain für Smart Contracts und Anwendungen im A-TownChain-Ökosystem.
 
-Hierher gehören Sprachspezifikation, Grammatik, Typ- und Effektmodell, Compilerpipeline, Standardbibliothek, Paket-/Modulsystem, Debugging, Toolchain, Sicherheitsmodell, Konformitätstests und Entwicklerdokumentation.
+## Zuständigkeiten
+- ATCLang definiert Sprache, Compiler, Frontend, Semantik, IR, Optimierungs- und Bytecode-Backend sowie Developer Tooling.
+- ATC-VM ist die alleinige kanonische Contract-Ausführungsautorität.
+- atc-standards hält normative Governance und Standards.
+- atclang ist die eigenständige Implementierungs- und Spezifikationsquelle; a-townchain/ai/atclang ist ein Mirror, dessen Drift dokumentiert ist.
 
 ## Verbindliche Grenzen
-- ATCLang ist die Quell- und Vertragsebene, nicht die Blockchain und nicht die VM.
-- Bytecode-Ziel und Ausführungsvertrag müssen mit der kanonischen ATC-VM abgestimmt sein.
-- Compiler, Runtime und VM dürfen keine konkurrierenden Bytecode- oder Semantikdefinitionen führen.
+- ATCLang ist nicht Blockchain und nicht ATC-VM.
+- Keine zweite produktive VM, Ledger-, Konsens- oder State-Transition-Implementierung.
+- Compiler, IR, Bytecode, ABI und Host-Interfaces benötigen versionierte Verträge.
+- Nicht unterstützte Contract-Konstrukte werden fail-closed abgelehnt.
+- Rust ist gemäß ATC-STD-100 v2.0.0 Implementierungssprache der Toolchain und TCB-Komponenten; ATCLang ist native Anwendungs-/Contract-Sprache.
 
-## Geplante Dokumentgruppen
-`language-spec/`, `compiler/`, `stdlib/`, `toolchain/`, `security/`, `conformance-tests/`.
+## Reifegrad
+Die Dokumente unterscheiden normative Spezifikation, Teilimplementierung, lokale Tests, CI-Evidence, VM-E2E und Production Readiness. ATCLang ist laut aktuellem Repository-Release-Gate nicht production-ready.
+
+Siehe DOKUMENTATIONSINDEX.md und ARCHITECTURE_TREE.md.
