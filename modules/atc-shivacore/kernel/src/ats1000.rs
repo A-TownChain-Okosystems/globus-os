@@ -87,8 +87,8 @@ pub trait MemoryManager {
 
 /// Legacy-Kompatibilitaetstrait fuer Dateisystemoperationen (ATS-1002/ATCFS).
 /// Status: Prototypbindung vorhanden; nicht produktiv und nicht microkernel-konform.
-/// Die Kernel-Implementierung ist in-memory, verwendet keinen persistenten Block-Backend-\
-/// Vertrag und muss durch einen versionierten Userspace-VFS-/ATCFS-Service ersetzt werden.
+/// Die Kernel-Implementierung ist in-memory, verwendet keinen persistenten Block-Backend-Vertrag
+/// und muss durch einen versionierten Userspace-VFS-/ATCFS-Service ersetzt werden.
 pub trait FileSystem {
     /// Oeffnet einen Pfad und liefert eine Dateikennung.
     fn open(&mut self, path: &str, mode: u8) -> Option<u64>;
