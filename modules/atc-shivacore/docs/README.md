@@ -17,6 +17,7 @@ Diese Dokumentationssammlung beschreibt ShivaCore als Microkernel von GlobusOS, 
 - [M0 Source-/Dependency-Inventar](SHIVACORE_KERNEL_LAYOUT_M0_INVENTORY.md)
 - [M0 Tree- und CI-Audit](SHIVACORE_KERNEL_LAYOUT_M0_CI_TREE_AUDIT.md)
 - [PR #149 CI-Follow-up](SHIVACORE_KERNEL_LAYOUT_PR149_CI_FOLLOWUP_2026-12-01.md)
+- [Dokumentations-Vollständigkeits-Audit](SHIVACORE_DOCUMENTATION_COMPLETENESS_AUDIT_2026-12-01.md) – Befunde, Prioritäten und Freigabe-Gates
 
 ## Status
 
