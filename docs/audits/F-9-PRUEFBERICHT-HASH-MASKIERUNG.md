@@ -2,6 +2,7 @@
 
 **Status:** UNTERSUCHT. Ergebnis: **kein Rechteverlust.** Mein früherer Befund war ein Fehlalarm.
 **Bezugsstand:** `cb605552`, read-only geprüft. Keine Codeänderung, kein Commit.
+**Abgrenzung Audit-Basis:** `cb605552` ist der **untersuchte** Quellstand dieses Dokuments, nicht der aktuelle `main`. Der aufnehmende Commit und jeder spätere Verifikations-HEAD ersetzen die Audit-Basis nicht; die Aussagen hier gelten ausschließlich für `cb605552`.
 **Auftrag:** Typ und Herkunft des maskierten Wertes, vollständiger Datenfluss, Signaturrelevanz, Kollisionen, negative Tests, keine stille Änderung bestehender Kodierung.
 
 ---
