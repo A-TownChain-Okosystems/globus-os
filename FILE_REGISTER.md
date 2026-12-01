@@ -1,7 +1,7 @@
 # 📋 File Register — globus-os
 
 > **Zweck:** Vollständige Liste aller getrackten Dateien (ohne Build-Artefakte).
-> **Stand:** 01.12.2026, gegen `git ls-files` gemessen: 573 Dateien (566 aus `main` 9ef59263 plus sieben Dokumente aus dem ABI-/Spawn-Audit).
+> **Stand:** 01.12.2026, gegen `git ls-files` gemessen: 574 Dateien (566 aus `main` 9ef59263 plus sieben Dokumente aus dem ABI-/Spawn-Audit).
 > Grundlage sind der untersuchte Quellstand `50ffc556`, die ABI-/Spawn-Dokumente vom 15.11.2026
 > (`docs/decisions/AD-CAPABILITY-RIGHTS-SSOT-001.md`, `E-1-RECHTE-SSOT-FASSUNG-2.md`,
 > `E-2-F1-BIS-F8-KLAERUNGSVORLAGE.md`, `E-2-GATES-G1-BIS-G5-UND-FEHLERSEMANTIK.md`,
@@ -17,7 +17,7 @@
 |---|---|
 | `.atc/ci-forensics/2026-11-15-startup-failure.md` | 65 |
 | `.atc/compliance.yaml` | 12 |
-| `.atc/evidence/evidence.yaml` | 298 |
+| `.atc/evidence/evidence.yaml` | 329 |
 | `.atc/lifecycle.yaml` | 6 |
 | `.atc/ownership.yaml` | 10 |
 | `.atc/repository.yaml` | 21 |
@@ -44,7 +44,7 @@
 | `CONTRIBUTING.md` | 9 |
 | `Cargo.lock` | 5383 |
 | `Cargo.toml` | 39 |
-| `FILE_REGISTER.md` | 590 |
+| `FILE_REGISTER.md` | 591 |
 | `LICENSE` | 202 |
 | `README.md` | 358 |
 | `ROADMAP.md` | 67 |
@@ -77,9 +77,9 @@
 | `docs/architecture/GLOBUSOS_PLATFORM_ARCHITECTURE.md` | 229 |
 | `docs/architecture/SHIVACORE-SYSCALL-ABI-001.md` | 332 |
 | `docs/assets/shivacore-boot-framebuffer.png` | binär |
-| `docs/audits/E-2-SPAWNPROCESS-PRUEFBERICHT.md` | 109 |
-| `docs/audits/F-9-ABSCHLUSS-UND-D8-PRAEZISIERUNG.md` | 97 |
-| `docs/audits/F-9-PRUEFBERICHT-HASH-MASKIERUNG.md` | 109 |
+| `docs/audits/E-2-SPAWNPROCESS-PRUEFBERICHT.md` | 110 |
+| `docs/audits/F-9-ABSCHLUSS-UND-D8-PRAEZISIERUNG.md` | 98 |
+| `docs/audits/F-9-PRUEFBERICHT-HASH-MASKIERUNG.md` | 110 |
 | `docs/audits/GLOBUSOS_MICROKERNEL_MIGRATION_INVENTORY_2026-10-18.md` | 96 |
 | `docs/audits/IMPLEMENTATION-REVIEW-2026-09-16.md` | 18 |
 | `docs/audits/P1-LKM-DEPENDENCY-API-FIX.md` | 31 |
@@ -89,9 +89,10 @@
 | `docs/audits/SHIVACORE-DEPENDENCY-MATRIX-2026-11-15.md` | 104 |
 | `docs/audits/SHIVACORE_ABI_IMPLEMENTATION_2026-10-11.md` | 35 |
 | `docs/audits/SHIVACORE_SERVICE_SPACE_DRIFT_AUDIT_2026-10-11.md` | 128 |
+| `docs/audits/evidence-c413af90-summary.json` | 256 |
 | `docs/audits/globusos_microkernel_migration_inventory_2026-10-18.json` | 583 |
 | `docs/decisions/ABI-E1-E7-ENTSCHEIDUNGSVORLAGE-2026-11-15.md` | 147 |
-| `docs/decisions/AD-CAPABILITY-RIGHTS-SSOT-001.md` | 170 |
+| `docs/decisions/AD-CAPABILITY-RIGHTS-SSOT-001.md` | 172 |
 | `docs/decisions/E-1-RECHTE-SSOT-FASSUNG-2.md` | 149 |
 | `docs/decisions/E-2-F1-BIS-F8-KLAERUNGSVORLAGE.md` | 164 |
 | `docs/decisions/E-2-GATES-G1-BIS-G5-UND-FEHLERSEMANTIK.md` | 161 |
