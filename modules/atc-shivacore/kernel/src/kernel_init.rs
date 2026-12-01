@@ -13,7 +13,6 @@
 //!   L4:  Scheduler::new()            — DA-HEFT Scheduler
 //!   L5:  IpcSubsystem::new()        — IPC-Kanäle
 //!   L6:  AtcFileSystem::new()       — Content-Addressed FS
-//!   L6b: Vfs::new(caps)             — Virtual File System
 //!   L7:  SecurityManager::new()     — MultiSig + AuditLog + Reputation
 //!
 //! Nicht-TCB-Subsysteme (P2P-Netz, Mempool, Contract-VM/Executor, AI) sind
@@ -38,7 +37,6 @@ use crate::process::ProcessManager;
 use crate::scheduler::DaHeftScheduler;
 use crate::security::SecurityManager;
 use crate::timer::{MonotonicClock, SimulatedTimerSource, TimerManager};
-use crate::vfs::Vfs;
 
 /// Kernel-Init-Status für jedes Subsystem
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,8 +66,8 @@ pub enum BootPhase {
     Scheduler, // L4: DA-HEFT Scheduler
     /// L5: IPC-Kanaele.
     Ipc, // L5: IPC Channels
-    /// L6: ATCFS und VFS.
-    FileSystem, // L6: ATCFS + VFS
+    /// L6: ATCFS-Kompatibilitaetsprototyp (bis Userspace-Migration).
+    FileSystem, // L6: ATCFS legacy prototype
     /// L7: Sicherheit, Audit und Mehrfachsignatur.
     Security, // L7: Security/Audit/MultiSig
     /// Alle Phasen durchlaufen.
@@ -86,7 +84,7 @@ impl BootPhase {
             BootPhase::Processes => "L3 ProcessManager",
             BootPhase::Scheduler => "L4 DA-HEFT Scheduler",
             BootPhase::Ipc => "L5 IPC Channels",
-            BootPhase::FileSystem => "L6 ATCFS + VFS",
+            BootPhase::FileSystem => "L6 ATCFS legacy compatibility prototype",
             BootPhase::Security => "L7 Security/Audit/MultiSig",
             BootPhase::Done => "Boot Complete",
         }
@@ -112,13 +110,11 @@ pub struct KernelState {
     // L6: Filesystems
     /// ATC-FS (L6).
     pub fs: AtcFileSystem,
-    /// Die Pfad-Ebene ueber dem Dateisystem (L6).
-    pub vfs: Vfs,
     // L7: Security
     /// Sicherheitsverwaltung (L7).
     pub security: SecurityManager,
-    /// Die eine Capability Authority des Kernels. `processes` und `vfs` teilen
-    /// sich diese Instanz; die Live-Pfade bekommen denselben Arc.
+    /// Die Kernel-Capability-Authority; Prozessverwaltung und privilegierte
+    /// Kernelpfade erhalten dieselbe Instanz.
     pub authority: Arc<CapabilityAuthority>,
     // Boot log
     /// Protokoll je Phase: sie und ihr Ergebnis.
@@ -175,7 +171,6 @@ impl KernelState {
             log.push((BootPhase::FileSystem, InitStatus::Failed));
             return Err(BootError::FsInitFailed);
         }
-        let vfs = Vfs::new(authority.clone());
         log.push((BootPhase::FileSystem, InitStatus::Ready));
 
         // ── L7: Security (MultiSig + AuditLog + Reputation + RateLimiter) ──
@@ -192,7 +187,6 @@ impl KernelState {
             scheduler,
             ipc,
             fs,
-            vfs,
             security,
             authority,
             init_log: log,
@@ -369,9 +363,4 @@ mod tests {
         // Scheduler exists with no tasks
     }
 
-    #[test]
-    fn test_vfs_initialized() {
-        let state = KernelState::boot().unwrap();
-        // VFS root should exist
-    }
 }
