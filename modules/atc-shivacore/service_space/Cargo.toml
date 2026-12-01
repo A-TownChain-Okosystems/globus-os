@@ -27,7 +27,7 @@ libshivacore = { path = "../../../system/shivacore-api" }
 shivacore = { path = "../kernel" }
 globus-devices = { path = "../../../system/devices" }
 spin = "0.12"
-ed25519-dalek = { version = "2.1", default-features = false, features = ["alloc"], optional = true }
+ed25519-dalek = { version = "3.0", default-features = false, features = ["alloc"], optional = true }
 
 [lints]
 workspace = true
