@@ -94,3 +94,16 @@ Eine Komponente wechselt erst zu `VERIFIED`, wenn (a) produktiver Code statt Stu
 ## 7. Folgearbeit
 
 Dieser PR ist die Phase-1-Baseline. Nach Review sollen die eigentlichen Codeänderungen in kleinen, getrennten PRs erfolgen: **P0.1 ABI-/Service-Space-Entkopplung**, **P0.2 IPC-/Adressraum-/Capability-Nachweise**, **P0.3 ATCFS-Integritätskorrektur und VFS-Migrationsplan**. Alte Kernelimplementierungen erst entfernen, wenn deren Ersatz, Call-Sites und Regressionstests nachgewiesen sind.
+
+
+---
+
+## 8. Revalidierung 2026-12-01 — Kernel-VFS aus dem Produktionsbuild entfernt (PR #146)
+
+- **Ausgangs-HEAD:** `b4d506cbff0c0d370fe0ef5507114b66159f175f`.
+- **Korrekturbranch:** `fix/remove-unused-kernel-vfs-2026-12-01`.
+- **Änderung:** `kernel/src/vfs.rs` und `kernel/src/cross_subsystem.rs` sind nur noch mit `cfg(test)` eingebunden. Der Cross-Subsystem-Test-Harness wird nicht mehr in den Produktionskernel exportiert.
+- **Kernel-Boot:** `KernelState` enthält kein `Vfs`-Feld mehr; `KernelState::boot()` instanziiert kein `Vfs` mehr. Die bisherige VFS-Instanz hatte keinen produktiven Consumer und war ein In-Memory-Prototyp.
+- **ATCFS bleibt offen:** `AtcFileSystem` wird weiterhin im Kernel-Bootpfad initialisiert und vom Kernel-Smoke-Test verwendet. Der vereinfachte Hash, RAM-only-Speicher und fehlende Block-/Persistenz-/Recovery-Pfade sind nicht behoben.
+- **Status:** Teilkorrektur auf Branch, nicht gemergt. Die vollständige ATCFS-/VFS-Userspace-Migration bleibt BLOCKED und ist in GlobusOS Issue #145 nachverfolgt.
+- **Evidenz:** Die vollständige Call-Site-Suche fand keine produktiven externen Aufrufer von `Vfs` oder `cross_subsystem::TestHarness`; `KernelState::vfs` wurde nur in der Bootstruktur erzeugt und im leeren Test `test_vfs_initialized` referenziert. Die VFS-eigenen Unit-Tests bleiben über `cfg(test)` erhalten.
