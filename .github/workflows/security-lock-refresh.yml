@@ -29,10 +29,11 @@ jobs:
           cargo test -p shivacore-service-space --lib
           cargo test -p globus-package
           cargo test -p globus-update
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
       - name: RustSec audit
-        run: |
-          cargo install cargo-audit --locked
-          cargo audit --file Cargo.lock
+        run: cargo audit --file Cargo.lock
       - name: Upload generated lockfile
         if: always()
         uses: actions/upload-artifact@v4
