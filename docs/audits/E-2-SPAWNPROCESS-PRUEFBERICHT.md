@@ -2,6 +2,7 @@
 
 **Status:** PRÜFBERICHT, E-2 **nicht entschieden**. `IN REVIEW`.
 **Bezugsstand:** `cb605552`, frischer Klon. Keine Datei im Repo verändert.
+**Abgrenzung Audit-Basis:** `cb605552` ist der **untersuchte** Quellstand dieses Dokuments, nicht der aktuelle `main`. Der aufnehmende Commit und jeder spätere Verifikations-HEAD ersetzen die Audit-Basis nicht; die Aussagen hier gelten ausschließlich für `cb605552`.
 **Abgrenzung:** ausschließlich E-2. E-3 bis E-7 werden nicht vorweggenommen. E-1 und S-4 bleiben unverändert (`ARCHITECTURE_DECIDED`).
 **Kein `IMPLEMENTED`, kein `VERIFIED`, kein `CI_VERIFIED`.**
 
