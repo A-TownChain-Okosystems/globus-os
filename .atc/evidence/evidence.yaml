@@ -4,10 +4,10 @@
 # CLAIMED != PASS · DOCUMENTED != IMPLEMENTED · IMPLEMENTED != VERIFIED
 schema_version: "1.0.0"
 repository: globus-os
-generated: "2026-11-15"
-generated_by: "Aurora (Phase A 15.11.) — Manifest-Audit dokumentiert, Evidenz auf den warnungsfreien Stand gebunden"
-bound_commit: c75bb7697c73045bb99770774722375cc7869a28
-tree_sha: 077d3655475c2c63e9b5730072f02151a8da13d9
+generated: "2026-12-01"
+generated_by: "Aurora (01.12.) — Tests auf c413af90 gefahren, Evidenz neu gebunden"
+bound_commit: c413af90ca4bf929e774473a3dbd8f14a1ff5527
+tree_sha: ed3de821583869f52b7af2f4aeb2b3590a25893a
 maturity_class: C          # A=substanziell B=Rebuild/Produkt C=Plattform/Anwendung
 r_level: null
 implementation:
@@ -16,9 +16,12 @@ implementation:
 tests:
   status: pass_with_evidence       # pass_with_evidence|not_run|not_applicable
   evidence: >-
-    lokale Verifikation auf bound_commit: Gate 2 (cargo test -p globus-identity) 60/60 gruen,
-    Gate 3 (cargo check --workspace --all-targets) Exit 0. Gate 4 (fmt, clippy) ist ROT und
-    vorbestehend (251 Diffs, 32 Befunde) - daraus folgt kein VERIFIED. CI-Lauf weiterhin blockiert.
+    Lokale Verifikation auf bound_commit c413af90 (frischer Klon, Rust 1.100.0 aus rust-toolchain.toml):
+    fmt Exit 0, clippy -D warnings Exit 0 (0 Befunde), check Exit 0 (0 Warnungen),
+    cargo test --workspace --all-targets Exit 0 mit 1892 Tests in 34 Suiten, 0 failed, 0 ignored.
+    Das ist TESTED, nicht CI_VERIFIED: es existiert kein CI-Lauf auf diesem Commit.
+    Zusammenfassung samt SHA-256 des vollstaendigen Laufprotokolls:
+    docs/audits/evidence-c413af90-summary.json.
   # WICHTIG: Die fruehere Fassung band einen CI-PASS an 7f50c9cb (Oktober). Dieser
   # Claim war zum Zeitpunkt dieser Aenderung nicht mehr gueltig: main ist seither
   # weitergelaufen und kein CI-Lauf kann derzeit starten (startup_failure, siehe
@@ -37,10 +40,10 @@ canonical_role:                  # SCR-0080 P0-02: Single-Owner-per-Capability
   capability: os
   canonical: true
 test_run:
-  workflow: lokale Verifikation (kein CI-Lauf moeglich)
+  workflow: lokale Verifikation (kein CI-Lauf auf diesem Commit)
   run_id: null
-  commit: c75bb7697c73045bb99770774722375cc7869a28
-  timestamp: 2026-11-15T01:55:00+00:00
+  commit: c413af90ca4bf929e774473a3dbd8f14a1ff5527
+  timestamp: 2026-12-01T13:35:00+00:00
   result: PASS
   runner: local-sandbox
 # ---------------------------------------------------------------------------
@@ -62,6 +65,34 @@ toolchain:
     llvm: 23.1.5
   override_proof: "im Repo meldet rustc -V: 1.100.0 (overridden by 'rust-toolchain.toml')"
 verification:
+  method: "frischer Klon von bound_commit, Toolchain aus rust-toolchain.toml"
+  head: c413af90ca4bf929e774473a3dbd8f14a1ff5527
+  tree_sha: ed3de821583869f52b7af2f4aeb2b3590a25893a
+  commands:
+    - {cmd: "rustc -V (im Repo)", exit: 0, out: "rustc 1.100.0 (0ef1bc386 2026-11-09)"}
+    - {cmd: "cargo fmt --all -- --check", exit: 0, result: PASS, detail: "0 Diffs"}
+    - {cmd: "cargo clippy --workspace --all-targets -- -D warnings", exit: 0, result: PASS, findings: 0}
+    - {cmd: "cargo check --workspace --all-targets", exit: 0, result: PASS, warnings: 0}
+    - {cmd: "cargo test --workspace --all-targets", exit: 0, passed: 1892, failed: 0, ignored: 0, suites: 34}
+  results:
+    - {suite: "cargo test --workspace --all-targets", passed: 1892, failed: 0, ignored: 0, suites: 34, exit: 0}
+    - {suite: "shivacore (Kernel, --lib)", passed: 826, failed: 0, exit: 0}
+    - {suite: "shivacore-service-space (--lib)", passed: 730, failed: 0, exit: 0}
+    - {suite: "globus-devices (inkl. tests/nvme_dma_path.rs)", passed: 58, failed: 0, exit: 0}
+    - {suite: "globus-identity (--lib)", passed: 60, failed: 0, exit: 0}
+    - {suite: "cargo fmt --all -- --check", result: PASS, exit: 0}
+    - {suite: "cargo clippy --workspace --all-targets -- -D warnings", result: PASS, exit: 0, findings: 0}
+    - {suite: "cargo check --workspace --all-targets", result: PASS, exit: 0, warnings: 0}
+  artifacts:
+    - {path: "docs/audits/evidence-c413af90-summary.json", sha256: "8452116b2cbe734d98d44e63fba42af426a6d799e0ca3fce65bd86a2d7bc33eb"}
+    - {path: "vollstaendiges Laufprotokoll (nicht committet)", sha256: "a8d20a4f573899bf44915a8b70585478ab0ae2b154be45f401c6ef5842c846ec", note: "nur Hash gebunden; Protokoll verbleibt in der Sandbox"}
+  artifacts_note: "kein Boot-Image gebaut; das Boot-Crate braucht Nightly und war nicht Teil dieses Blocks"
+  not_verified:
+    - "CI-Lauf auf c413af90: keiner. Damit ist dieser Stand TESTED, nicht CI_VERIFIED"
+    - "QEMU-Bootlauf in diesem Block nicht wiederholt"
+    - "key_version = 2 ist spezifiziert, aber NICHT in Rust implementiert; I-1 bis I-4 gesperrt"
+    - "13 statische Testattribute bleiben nicht einzeln zugeordnet (RESIDUAL_STATIC_TEST_INVENTORY_2026_11_15)"
+verification_residual_c75bb769:
   method: "frischer Clone von bound_commit, Toolchain aus rust-toolchain.toml"
   head: c75bb7697c73045bb99770774722375cc7869a28
   tree_sha: 077d3655475c2c63e9b5730072f02151a8da13d9
