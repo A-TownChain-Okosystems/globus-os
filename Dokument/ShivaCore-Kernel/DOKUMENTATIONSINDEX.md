@@ -1,11 +1,10 @@
 # ShivaCore Kernel – Dokumentationsindex
 
 > Status: INITIAL_BASELINE / REVIEW REQUIRED  
-> Domäne: `ShivaCore-Kernel`  
-> Keine Implementierungs- oder Releasefreigabe.
+> Domäne: `ShivaCore-Kernel`
 
 ## Kernartefakte
-- [README – Domänenübersicht](README.md)
+- [README](README.md)
 - [Gesamtarchitektur](GESAMTARCHITEKTUR.md)
 - [Modulspezifikation](MODULSPEZIFIKATION.md)
 - [Abhängigkeitsgraph](ABHAENGIGKEITSGRAPH.md)
@@ -13,21 +12,14 @@
 - [Runtime](RUNTIME.md)
 - [Architecture Decisions](ARCHITEKTUR_DECISIONS.md)
 
-## Bestehende ShivaCore-Nachweise
-Die verschobenen Kernel-Migrations-, M0-Inventar-, CI-Audit-, Security- und Vollständigkeitsdokumente liegen zunächst weiterhin unter `Dokument/modules/atc-shivacore/docs/`. Dieser Index ist kein Ersatz für diese Originalnachweise.
+## Architekturvertiefung
+- [Layer](LAYER.md)
+- [Grenzen](GRENZEN.md)
+- [Eckdaten](ECKDATEN.md)
+- [Benötigte Funktionen](BENOETIGTE_FUNKTIONEN.md)
 
-## Statusmatrix
-| Artefakt | Status |
-|---|---|
-| Gesamtarchitektur | BASELINE / REVIEW REQUIRED |
-| Modulspezifikation | CATALOG / OWNERSHIP OPEN |
-| Abhängigkeitsgraph | DOMAIN BASELINE / SYMBOL GRAPH OPEN |
-| Security-Modell | BASELINE / EVIDENCE OPEN |
-| Runtime | CONTRACT BASELINE / BOOT EVIDENCE OPEN |
-| Architecture Decisions | SSOT REVIEW REQUIRED |
-| Dokumentationsindex | INITIALIZED |
+## Bestehende Nachweise
+Kernel-Migrations-, M0-Inventar-, CI-Audit-, Security- und Vollständigkeitsdokumente liegen unter `Dokument/modules/atc-shivacore/docs/`. M0 bleibt laut Audit PARTIAL; diese Baselines heben keine Migrationssperre auf.
 
-Normative Standards-SSOT und Implementierungs-SSOT bleiben maßgeblich. Verifikation benötigt exakte SHAs, Tests und CI-/Boot-Evidenz.
-
----
-Governance: Änderungen mit Owner, Datum, Grund, betroffenen Standards und Evidence nachführen.
+## Reifegrad
+Gesamtarchitektur BASELINE; Module OWNERSHIP OPEN; Dependency SYMBOL GRAPH OPEN; Security EVIDENCE OPEN; Runtime BOOT EVIDENCE OPEN; ADR SSOT REVIEW REQUIRED. Normative Standards-SSOT und Implementierungs-SSOT bleiben maßgeblich.

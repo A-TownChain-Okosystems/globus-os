@@ -1,8 +1,7 @@
 # ATC-VM – Dokumentationsindex
 
 > Status: INITIAL_BASELINE / REVIEW REQUIRED  
-> Domäne: `ATC-VM`  
-> Keine VM-/Protocol-Releasefreigabe.
+> Domäne: `ATC-VM`
 
 ## Kernartefakte
 - [README](README.md)
@@ -13,11 +12,11 @@
 - [Runtime](RUNTIME.md)
 - [Architecture Decisions](ARCHITEKTUR_DECISIONS.md)
 
+## Architekturvertiefung
+- [Layer](LAYER.md)
+- [Grenzen](GRENZEN.md)
+- [Eckdaten](ECKDATEN.md)
+- [Benötigte Funktionen](BENOETIGTE_FUNKTIONEN.md)
+
 ## Normative Quellen
-Bytecode-Container, Instruktionssatz, Stack-/Memory-Semantik, Gas und Host API müssen auf die kanonische ATC-VM-Spezifikation und Implementierungs-SSOT verweisen. ATCLang- und Chain-Dokumente sind Consumer-/Producer-Verträge, keine alternativen VM-Standards.
-
-## Statusmatrix
-Gesamtarchitektur BASELINE; Module OWNERSHIP OPEN; Dependency CODE GRAPH OPEN; Security VERIFIER EVIDENCE OPEN; Runtime CROSS-NODE EVIDENCE OPEN; ADR SSOT REVIEW REQUIRED; Index INITIALIZED.
-
----
-Governance: Änderungen mit Owner, Spec-Version, Standardsreferenz und SHA-gebundener Evidence dokumentieren.
+Container, Instruktionssatz, Stack-/Memory-Semantik, Gas und Host API müssen auf die kanonische ATC-VM-Spezifikation und Implementierungs-SSOT verweisen. Historische Parameter gelten erst nach SSOT-Abgleich.

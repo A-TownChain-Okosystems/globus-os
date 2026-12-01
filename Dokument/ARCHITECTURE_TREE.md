@@ -1,6 +1,8 @@
 # KAI / A-TownChain – Dokumentations-Architekturbaum
 
-Die sieben Domänenordner verwenden ein einheitliches Set von sieben Architekturartefakten. Die Dokumente sind jeweils domänenspezifisch formuliert; sie sind Baselines und keine pauschalen Implementierungsnachweise.
+Die sieben Domänenordner verwenden einen einheitlichen Dokumentensatz. Die Dokumente sind domänenspezifische Architektur-Baselines, keine pauschalen Implementierungsnachweise.
+
+## Struktur
 
 ```text
 Dokument/
@@ -16,15 +18,20 @@ Dokument/
 
 ## Einheitlicher Dokumentensatz je Domäne
 
-| Artefakt | Dateiname |
+| Thema | Dateiname |
 |---|---|
-| Gesamtarchitektur | `GESAMTARCHITEKTUR.md` |
-| Modulspezifikation | `MODULSPEZIFIKATION.md` |
-| Abhängigkeitsgraph | `ABHAENGIGKEITSGRAPH.md` |
-| Security-Modell | `SECURITY_MODELL.md` |
-| Runtime | `RUNTIME.md` |
-| Architecture Decisions | `ARCHITEKTUR_DECISIONS.md` |
-| Dokumentationsindex | `DOKUMENTATIONSINDEX.md` |
+| README / Einstieg | README.md |
+| Gesamtarchitektur | GESAMTARCHITEKTUR.md |
+| Modulspezifikation | MODULSPEZIFIKATION.md |
+| Abhängigkeitsgraph | ABHAENGIGKEITSGRAPH.md |
+| Security-Modell | SECURITY_MODELL.md |
+| Runtime | RUNTIME.md |
+| Architecture Decisions | ARCHITEKTUR_DECISIONS.md |
+| Dokumentationsindex | DOKUMENTATIONSINDEX.md |
+| Layer | LAYER.md |
+| Grenzen | GRENZEN.md |
+| Eckdaten | ECKDATEN.md |
+| Benötigte Funktionen | BENOETIGTE_FUNKTIONEN.md |
 
 ## Domänenrollen
 
@@ -38,16 +45,16 @@ Dokument/
 | Aurora-AI | eigenständiges KI-System |
 | Genesis-Engine | Games-/Software-Entwicklungsplattform |
 
-## Verbindliche Dokumentationsregeln
+## Dokumentationsregeln
 
-1. Standards-SSOT bleibt die normative Quelle; diese Ordnerstruktur ist kein Ersatz dafür.
-2. Implementierungs-SSOT, ABI, Protokoll und Runtime-Semantik dürfen nicht dupliziert werden.
-3. Konzeptionelle Module und Abhängigkeiten sind klar von verifizierten Source-/Symbolbefunden zu trennen.
-4. Architekturentscheidungen gelten nur mit belegter Autorität, Standardversion, Klausel und Freigabe als ACCEPTED.
+1. Standards-SSOT bleibt die normative Quelle; Dokumente duplizieren keine Standards oder Implementierungs-SSOTs.
+2. Konzept, Soll-Funktion, vorhandener Code und verifizierte Funktion strikt unterscheiden.
+3. Zahlenwerte benötigen Standardversion/Klausel oder sind ausdrücklich als Projektvorgabe/offener Prüfpunkt zu kennzeichnen.
+4. Architekturentscheidungen gelten nur mit belegter Autorität, Version, Klausel und Freigabe als ACCEPTED.
 5. CI grün ist nicht gleich E2E_VERIFIED oder VERIFIED.
-6. Jede Verschiebung bestehender Dokumente erfordert Link- und Consumer-Prüfung.
-7. Jeder Domänenindex muss den Status der sieben Artefakte und offene Evidenz sichtbar halten.
+6. Jede Funktion benötigt Owner, Source-Pfad, Vertrag, Tests und SHA-gebundene Evidence.
+7. Ungeklärte Ownership, widersprüchliche Spezifikationen oder fehlende Sicherheitsnachweise bleiben BLOCKED.
 
 ## Status
 
-Alle sieben Domänenordner enthalten jeweils die sieben geforderten Architekturartefakte sowie ihren README-Einstieg. Die Dokumente sind initiale Architektur-Baselines. Source-/Symbolinventare, normative Referenzen, vollständige Abhängigkeitsgraphen, Threat Models und SHA-gebundene Runtime-Evidenzen bleiben domänenspezifische Folgearbeiten.
+Alle sieben Domänenordner besitzen die vier zusätzlichen Dokumente LAYER, GRENZEN, ECKDATEN und BENOETIGTE_FUNKTIONEN. Zusammen mit dem bestehenden Satz sind die Themenbereiche strukturell dokumentiert. Vollständige Source-/Symbolinventare, normative Referenzen, Codegraphen, Threat Models und E2E-Evidenz bleiben Folgearbeiten.

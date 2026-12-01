@@ -1,8 +1,7 @@
 # Genesis Engine – Dokumentationsindex
 
 > Status: INITIAL_BASELINE / REVIEW REQUIRED  
-> Domäne: `Genesis-Engine`  
-> Keine Engine-/Releasefreigabe.
+> Domäne: `Genesis-Engine`
 
 ## Kernartefakte
 - [README](README.md)
@@ -13,11 +12,11 @@
 - [Runtime](RUNTIME.md)
 - [Architecture Decisions](ARCHITEKTUR_DECISIONS.md)
 
-## Quellen und Implementierung
-Die kanonischen Genesis-Engine-Repositories, Source-SSOTs, Asset-/Buildformate und Plattformtargets müssen hier mit exakten Pfaden/Versionen verknüpft werden. Diese Architektur-Baseline beansprucht keine Implementierungs-Ownership über fremde Komponenten.
+## Architekturvertiefung
+- [Layer](LAYER.md)
+- [Grenzen](GRENZEN.md)
+- [Eckdaten](ECKDATEN.md)
+- [Benötigte Funktionen](BENOETIGTE_FUNKTIONEN.md)
 
-## Statusmatrix
-Gesamtarchitektur BASELINE; Module OWNERSHIP OPEN; Dependency ENGINE BUILD GRAPH OPEN; Security PLUGIN/BUILD EVIDENCE OPEN; Runtime PLATFORM/BUILD EVIDENCE OPEN; ADR SSOT REVIEW REQUIRED; Index INITIALIZED.
-
----
-Governance: Änderungen mit Owner, Engine-/API-Version, Standardsreferenz und SHA-gebundener Evidence dokumentieren.
+## Kritische Prüfpunkte
+Plugin-Sandbox, untrusted Asset-/Script-Import, Aurora-Approval-Grenze, Plattformmatrix und reproduzierbare Build-/Exportartefakte benötigen konkrete Implementierungs- und Testnachweise.
