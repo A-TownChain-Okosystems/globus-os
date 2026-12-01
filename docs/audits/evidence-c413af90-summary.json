@@ -252,5 +252,114 @@
   "QEMU-Bootlauf in diesem Block nicht wiederholt",
   "key_version = 2 weiterhin nur spezifiziert, nicht in Rust implementiert",
   "Cargo-Manifest-Warnungen: keine offen (0 Warnungen gemessen)"
- ]
+ ],
+ "ci_evidence": {
+  "head": "0cde7d5d002f356d23f1b87ad43bb93b1bb90677",
+  "note": "c413af90 ist ein reiner Doku-Commit; der erste CI-Lauf danach traegt 0cde7d5d. CI auf c413af90 existiert nicht.",
+  "runs": [
+   {
+    "name": "ATC Test Suite",
+    "conclusion": "success",
+    "run_id": 46657341429,
+    "event": "push",
+    "head_sha": "0cde7d5d002f356d23f1b87ad43bb93b1bb90677"
+   },
+   {
+    "name": "Cargo Security Audit (RustSec)",
+    "conclusion": "failure",
+    "run_id": 46657341052,
+    "event": "push",
+    "head_sha": "0cde7d5d002f356d23f1b87ad43bb93b1bb90677"
+   },
+   {
+    "name": "Code Quality: Push on main",
+    "conclusion": "success",
+    "run_id": 46657343173,
+    "event": "dynamic",
+    "head_sha": "0cde7d5d002f356d23f1b87ad43bb93b1bb90677"
+   },
+   {
+    "name": "CodeQL",
+    "conclusion": "success",
+    "run_id": 46657341033,
+    "event": "push",
+    "head_sha": "0cde7d5d002f356d23f1b87ad43bb93b1bb90677"
+   },
+   {
+    "name": "GlobusOS System CI",
+    "conclusion": "success",
+    "run_id": 46657341119,
+    "event": "push",
+    "head_sha": "0cde7d5d002f356d23f1b87ad43bb93b1bb90677"
+   },
+   {
+    "name": "Repository Governance (ATC-STD-201/202/203)",
+    "conclusion": "success",
+    "run_id": 46657341529,
+    "event": "push",
+    "head_sha": "0cde7d5d002f356d23f1b87ad43bb93b1bb90677"
+   },
+   {
+    "name": "Rust CI",
+    "conclusion": "success",
+    "run_id": 46657341287,
+    "event": "push",
+    "head_sha": "0cde7d5d002f356d23f1b87ad43bb93b1bb90677"
+   },
+   {
+    "name": "SDK Build and Test",
+    "conclusion": "success",
+    "run_id": 46657341081,
+    "event": "push",
+    "head_sha": "0cde7d5d002f356d23f1b87ad43bb93b1bb90677"
+   }
+  ],
+  "summary": {
+   "total": 8,
+   "success": 7,
+   "failure": 1
+  },
+  "failing": {
+   "workflow": "Cargo Security Audit (RustSec)",
+   "run_id": 46657341052,
+   "job": "cargo-audit",
+   "job_id": 142677237493,
+   "step": "cargo audit ueber alle Manifeste",
+   "advisories": [
+    {
+     "id": "RUSTSEC-2026-0620",
+     "crate": "curve25519-dalek",
+     "version": "4.1.3",
+     "severity": "vulnerability",
+     "title": "Scalar Multiplication Arithmetic Bug in AVX-512 Backend",
+     "date": "2026-11-29",
+     "patched": ">=5.1.0"
+    },
+    {
+     "id": "RUSTSEC-2026-0192",
+     "crate": "ttf-parser",
+     "version": "0.25.1",
+     "severity": "unmaintained"
+    },
+    {
+     "id": "RUSTSEC-2026-0371",
+     "crate": "zbus_names",
+     "severity": "unmaintained"
+    },
+    {
+     "id": "RUSTSEC-2026-0370",
+     "crate": "zvariant",
+     "severity": "unmaintained"
+    }
+   ],
+   "log_sha256": "b8c556d51168196154abb1c594a20afa0b8f90fd12b455710118cee7f323d0bc",
+   "log_bytes": 17639
+  }
+ },
+ "status": {
+  "local_gates": "TESTED",
+  "main_ci": "NOT_VERIFIED",
+  "e2e_qemu": "RESIDUAL",
+  "verified": false
+ }
 }
