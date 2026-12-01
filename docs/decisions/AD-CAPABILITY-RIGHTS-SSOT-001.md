@@ -2,6 +2,8 @@
 
 **Status:** E-1 **ARCHITECTURE_DECIDED** durch den Owner am 15.11.2026. **Nicht** IMPLEMENTED, **nicht** VERIFIED.
 **Grundlage:** Fassung 2 (`E-1-RECHTS-SSOT-ENTWURF-V2`) mit den vier bestätigten Festlegungen und der S-4-Entscheidung.
+**Verworfene Fassung:** E-1 Fassung 1 ist **ausdrücklich verworfen** und keine normative Quelle. Ihre Bit-Tabelle belegte Bit 3 und 4 mit `MAP` und `SIGN` und hätte damit `DELEGATE` und `INSPECT` in bereits signierten Tickets umgedeutet. Das ist ein Sicherheitsfehler, kein Formatierungsfehler. Maßgeblich ist allein Fassung 2 in der hier entschiedenen Form.
+
 **Geltungsbereich: ausschließlich E-1.** E-2 bis E-7 sind **nicht** mitentschieden und werden einzeln gegen D-1 bis D-11 geprüft.
 **Repository:** `cb605552` unverändert. Keine Codeänderung, keine Änderung der bestehenden Sicherheitsmodule. Dieses Dokument liegt nicht im Repo; eine Aufnahme ist ein eigener Schritt mit Register und Prüfern.
 **Kein `CI_VERIFIED`.** Ein grüner lokaler Build wäre kein Beleg.
