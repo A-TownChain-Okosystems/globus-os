@@ -586,7 +586,6 @@
     "baseline_main": "b4d506cbff0c0d370fe0ef5507114b66159f175f",
     "correction_branch": "fix/remove-unused-kernel-vfs-2026-12-01",
     "correction_status": "PROPOSED_NOT_MERGED",
-    "correction_head": "d3b87a34337edefd811fb74aa0dc503325f908c2",
     "changes": [
       "kernel/src/vfs.rs is cfg(test)-only",
       "kernel/src/cross_subsystem.rs is cfg(test)-only",
@@ -597,6 +596,7 @@
       "No isolated userspace VFS/ATCFS process proven",
       "No production ATCFS hash, persistent backend or crash recovery"
     ],
-    "linked_issue": 145
+    "linked_issue": 145,
+    "code_commit": "d3b87a34337edefd811fb74aa0dc503325f908c2"
   }
 }
