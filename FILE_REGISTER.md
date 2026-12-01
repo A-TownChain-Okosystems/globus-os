@@ -17,7 +17,7 @@
 |---|---|
 | `.atc/ci-forensics/2026-11-15-startup-failure.md` | 65 |
 | `.atc/compliance.yaml` | 12 |
-| `.atc/evidence/evidence.yaml` | 329 |
+| `.atc/evidence/evidence.yaml` | 331 |
 | `.atc/lifecycle.yaml` | 6 |
 | `.atc/ownership.yaml` | 10 |
 | `.atc/repository.yaml` | 21 |
@@ -89,7 +89,7 @@
 | `docs/audits/SHIVACORE-DEPENDENCY-MATRIX-2026-11-15.md` | 104 |
 | `docs/audits/SHIVACORE_ABI_IMPLEMENTATION_2026-10-11.md` | 35 |
 | `docs/audits/SHIVACORE_SERVICE_SPACE_DRIFT_AUDIT_2026-10-11.md` | 128 |
-| `docs/audits/evidence-c413af90-summary.json` | 256 |
+| `docs/audits/evidence-c413af90-summary.json` | 365 |
 | `docs/audits/globusos_microkernel_migration_inventory_2026-10-18.json` | 583 |
 | `docs/decisions/ABI-E1-E7-ENTSCHEIDUNGSVORLAGE-2026-11-15.md` | 147 |
 | `docs/decisions/AD-CAPABILITY-RIGHTS-SSOT-001.md` | 172 |
