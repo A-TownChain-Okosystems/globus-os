@@ -1,24 +1,27 @@
 # 📋 File Register — globus-os
 
 > **Zweck:** Vollständige Liste aller getrackten Dateien (ohne Build-Artefakte).
-> **Stand:** 15.11.2026, gegen `git ls-files` gemessen: 561 Dateien.
-> Grundlage ist der untersuchte Quellstand `50ffc556` zuzüglich des Architektur-Audits
+> **Stand:** 01.12.2026, gegen `git ls-files` gemessen: 573 Dateien (566 aus `main` 9ef59263 plus sieben Dokumente aus dem ABI-/Spawn-Audit).
+> Grundlage sind der untersuchte Quellstand `50ffc556`, die ABI-/Spawn-Dokumente vom 15.11.2026
+> (`docs/decisions/AD-CAPABILITY-RIGHTS-SSOT-001.md`, `E-1-RECHTE-SSOT-FASSUNG-2.md`,
+> `E-2-F1-BIS-F8-KLAERUNGSVORLAGE.md`, `E-2-GATES-G1-BIS-G5-UND-FEHLERSEMANTIK.md`,
+> `docs/audits/E-2-SPAWNPROCESS-PRUEFBERICHT.md`, `F-9-PRUEFBERICHT-HASH-MASKIERUNG.md`,
+> `F-9-ABSCHLUSS-UND-D8-PRAEZISIERUNG.md`) sowie das Architektur-Audit
 > `docs/audits/SHIVACORE-DEPENDENCY-MATRIX-2026-11-15.md` und der ABI-Contract
-> `docs/architecture/SHIVACORE-SYSCALL-ABI-001.md` sowie die Entscheidungsvorlage
-> `docs/decisions/ABI-E1-E7-ENTSCHEIDUNGSVORLAGE-2026-11-15.md`. Frühere Kopfangaben (540, 555,
-> 557, 558) sind überholt; maßgeblich ist die Tabelle, nicht der Kopf.
+> `docs/architecture/SHIVACORE-SYSCALL-ABI-001.md`. Frühere Kopfangaben (540, 555, 557, 558, 561)
+> sind überholt; maßgeblich ist die Tabelle, nicht der Kopf.
 > **Zeilenzahlen** aus dem committeten Stand, Binärdateien ohne Zahl.
 > **Standards:** ATC-STD-201 · Evidence: `.atc/evidence/evidence.yaml`
 
 | Datei | Zeilen |
-|------|--------|
+|---|---|
+| `.atc/ci-forensics/2026-11-15-startup-failure.md` | 65 |
 | `.atc/compliance.yaml` | 12 |
 | `.atc/evidence/evidence.yaml` | 298 |
 | `.atc/lifecycle.yaml` | 6 |
 | `.atc/ownership.yaml` | 10 |
 | `.atc/repository.yaml` | 21 |
 | `.atc/standards.yaml` | 21 |
-| `.atc/ci-forensics/2026-11-15-startup-failure.md` | 65 |
 | `.cargo/config.toml` | 4 |
 | `.github/dependabot.yml` | 38 |
 | `.github/workflows/auto-format-rust.yml` | 44 |
@@ -29,9 +32,9 @@
 | `.github/workflows/governance-ci.yml` | 21 |
 | `.github/workflows/rust-ci.yml` | 42 |
 | `.github/workflows/sdk.yml` | 19 |
-| `.github/workflows/shivacore-kernel.yml` | 290 |
+| `.github/workflows/shivacore-kernel.yml` | 400 |
 | `.github/workflows/system-ci.yml` | 29 |
-| `.github/workflows/test-suite.yml` | 107 |
+| `.github/workflows/test-suite.yml` | 123 |
 | `.gitignore` | 12 |
 | `AGENTS.md` | 15 |
 | `AGENT_MANIFEST.md` | 158 |
@@ -41,12 +44,7 @@
 | `CONTRIBUTING.md` | 9 |
 | `Cargo.lock` | 5383 |
 | `Cargo.toml` | 39 |
-| `docs/architecture/SHIVACORE-SYSCALL-ABI-001.md` | 332 |
-| `docs/audits/SHIVACORE-DEPENDENCY-MATRIX-2026-11-15.md` | 104 |
-| `docs/decisions/ABI-E1-E7-ENTSCHEIDUNGSVORLAGE-2026-11-15.md` | 147 |
-| `modules/atc-shivacore/boot/rust-toolchain.toml` | 11 |
-| `rust-toolchain.toml` | 18 |
-| `FILE_REGISTER.md` | 575 |
+| `FILE_REGISTER.md` | 590 |
 | `LICENSE` | 202 |
 | `README.md` | 358 |
 | `ROADMAP.md` | 67 |
@@ -54,13 +52,15 @@
 | `STATUS.md` | 79 |
 | `docs/ACCOUNT_WALLET_AURORA_NODE_BINDING.md` | 131 |
 | `docs/AURORA_AI_ARCHITECTURE_1.0.md` | 197 |
-| `docs/BOOT_TO_LOGIN_TEST-2026-11-14.md` | 88 |
+| `docs/BOOT_TO_LOGIN_TEST-2026-11-14.md` | 103 |
 | `docs/CI_STATUS.md` | 49 |
 | `docs/COMPONENT_FUNCTION_CATALOG.md` | 60 |
+| `docs/CPU_TEST_PROFILES.md` | 62 |
 | `docs/ENGINEERING_AUDIT.md` | 9 |
 | `docs/GLOBUSOS_EVIDENCE_BACKED_GAP_MATRIX.md` | 65 |
 | `docs/HARDWARE_COMPATIBILITY.md` | 138 |
 | `docs/HARDWARE_P0_INVENTORY.md` | 54 |
+| `docs/HARDWARE_QUALIFICATION_MATRIX.md` | 267 |
 | `docs/IDENTITY_WALLET_ARCHITECTURE.md` | 180 |
 | `docs/IDENTITY_WALLET_FLOW.md` | 78 |
 | `docs/IMPLEMENTATION_STATUS.md` | 60 |
@@ -75,21 +75,31 @@
 | `docs/WINDOWS_OS_FEATURE_REFERENCE.json` | 298 |
 | `docs/WINDOWS_OS_FEATURE_REFERENCE.md` | 96 |
 | `docs/architecture/GLOBUSOS_PLATFORM_ARCHITECTURE.md` | 229 |
+| `docs/architecture/SHIVACORE-SYSCALL-ABI-001.md` | 332 |
 | `docs/assets/shivacore-boot-framebuffer.png` | binär |
+| `docs/audits/E-2-SPAWNPROCESS-PRUEFBERICHT.md` | 109 |
+| `docs/audits/F-9-ABSCHLUSS-UND-D8-PRAEZISIERUNG.md` | 97 |
+| `docs/audits/F-9-PRUEFBERICHT-HASH-MASKIERUNG.md` | 109 |
 | `docs/audits/GLOBUSOS_MICROKERNEL_MIGRATION_INVENTORY_2026-10-18.md` | 96 |
 | `docs/audits/IMPLEMENTATION-REVIEW-2026-09-16.md` | 18 |
 | `docs/audits/P1-LKM-DEPENDENCY-API-FIX.md` | 31 |
 | `docs/audits/P1-LKM-FOLLOWUP-FINDINGS.md` | 10 |
 | `docs/audits/P1-LKM-REPAIR-PLAN.md` | 20 |
 | `docs/audits/REPOSITORY-AUDIT-2026-09-16.md` | 100 |
+| `docs/audits/SHIVACORE-DEPENDENCY-MATRIX-2026-11-15.md` | 104 |
 | `docs/audits/SHIVACORE_ABI_IMPLEMENTATION_2026-10-11.md` | 35 |
 | `docs/audits/SHIVACORE_SERVICE_SPACE_DRIFT_AUDIT_2026-10-11.md` | 128 |
 | `docs/audits/globusos_microkernel_migration_inventory_2026-10-18.json` | 583 |
+| `docs/decisions/ABI-E1-E7-ENTSCHEIDUNGSVORLAGE-2026-11-15.md` | 147 |
+| `docs/decisions/AD-CAPABILITY-RIGHTS-SSOT-001.md` | 170 |
+| `docs/decisions/E-1-RECHTE-SSOT-FASSUNG-2.md` | 149 |
+| `docs/decisions/E-2-F1-BIS-F8-KLAERUNGSVORLAGE.md` | 164 |
+| `docs/decisions/E-2-GATES-G1-BIS-G5-UND-FEHLERSEMANTIK.md` | 161 |
 | `docs/decisions/IDENTITY-IN-IMAGE-DECISION-2026-11-14.md` | 306 |
 | `docs/desktop/IMPLEMENTATION_PLAN.md` | 178 |
+| `docs/identity/INVENTORY-IDENTITY-WALLET-2026-11-14.md` | 204 |
 | `docs/identity/MULTI_ACCOUNT_TRANSACTION_MODEL.md` | 81 |
 | `docs/identity/SPEC-RECOVERY-001.md` | 1304 |
-| `docs/identity/INVENTORY-IDENTITY-WALLET-2026-11-14.md` | 204 |
 | `docs/specs/SPEC-OVERVIEW.md` | 40 |
 | `docs/virtualization/VM_ARCHITECTURE_AND_ROADMAP.md` | 155 |
 | `governance/doc-debt-baseline.json` | 4 |
@@ -204,7 +214,7 @@
 | `modules/atc-globus-os/governance/world_governance.atc` | 33 |
 | `modules/atc-globus-os/network/globus_discovery.atc` | 18 |
 | `modules/atc-globus-os/network/world_sync.atc` | 18 |
-| `modules/atc-globus-os/package-lock.json` | 4.940 |
+| `modules/atc-globus-os/package-lock.json` | 4940 |
 | `modules/atc-globus-os/package.json` | 20 |
 | `modules/atc-globus-os/src/index.ts` | 7 |
 | `modules/atc-globus-os/tsconfig.json` | 14 |
@@ -227,14 +237,14 @@
 | `modules/atc-globus-registry/src/registry_dashboard.atc` | 44 |
 | `modules/atc-globus-registry/src/registry_sync.atc` | 44 |
 | `modules/atc-globus-shell/.gitignore` | 21 |
-| `modules/atc-globus-shell/ARCHITECTURE.md` | 1.573 |
+| `modules/atc-globus-shell/ARCHITECTURE.md` | 1573 |
 | `modules/atc-globus-shell/CHANGELOG.md` | 659 |
-| `modules/atc-globus-shell/COMPONENT_PLAN.md` | 1.025 |
+| `modules/atc-globus-shell/COMPONENT_PLAN.md` | 1025 |
 | `modules/atc-globus-shell/Cargo.toml` | 11 |
 | `modules/atc-globus-shell/FILE_REGISTER.md` | 224 |
 | `modules/atc-globus-shell/LICENSE` | 14 |
 | `modules/atc-globus-shell/README.md` | 23 |
-| `modules/atc-globus-shell/ROADMAP.md` | 1.126 |
+| `modules/atc-globus-shell/ROADMAP.md` | 1126 |
 | `modules/atc-globus-shell/STATUS.md` | 778 |
 | `modules/atc-globus-shell/src/cli_commands.atc` | 49 |
 | `modules/atc-globus-shell/src/cli_commands.rs` | 73 |
@@ -269,12 +279,13 @@
 | `modules/atc-shivacore/COMPONENT_PLAN.md` | 747 |
 | `modules/atc-shivacore/FILE_REGISTER.md` | 133 |
 | `modules/atc-shivacore/LICENSE` | 17 |
-| `modules/atc-shivacore/README.md` | 1.101 |
+| `modules/atc-shivacore/README.md` | 1101 |
 | `modules/atc-shivacore/ROADMAP.md` | 21 |
 | `modules/atc-shivacore/STATUS.md` | 114 |
 | `modules/atc-shivacore/boot/Cargo.toml` | 16 |
+| `modules/atc-shivacore/boot/rust-toolchain.toml` | 11 |
 | `modules/atc-shivacore/boot/src/main.rs` | 72 |
-| `modules/atc-shivacore/docs/AUDIT_2026-11-06_KERNEL_FIXES.md` | 2.318 |
+| `modules/atc-shivacore/docs/AUDIT_2026-11-06_KERNEL_FIXES.md` | 2318 |
 | `modules/atc-shivacore/docs/BOOT-RAMDISK-INIT-2026-11-09.md` | 78 |
 | `modules/atc-shivacore/docs/M1.2_VMM_IMPLEMENTATION.md` | 138 |
 | `modules/atc-shivacore/docs/M1.2_VMM_SECURITY_REVIEW.md` | 75 |
@@ -316,12 +327,12 @@
 | `modules/atc-shivacore/kernel/src/fault.rs` | 467 |
 | `modules/atc-shivacore/kernel/src/framebuffer.rs` | 232 |
 | `modules/atc-shivacore/kernel/src/gdt.rs` | 99 |
-| `modules/atc-shivacore/kernel/src/hal/cpu.rs` | 232 |
+| `modules/atc-shivacore/kernel/src/hal/cpu.rs` | 375 |
 | `modules/atc-shivacore/kernel/src/hal/mod.rs` | 4 |
 | `modules/atc-shivacore/kernel/src/identity_check.rs` | 125 |
 | `modules/atc-shivacore/kernel/src/identity_file.rs` | 117 |
 | `modules/atc-shivacore/kernel/src/identity_gate.rs` | 31 |
-| `modules/atc-shivacore/kernel/src/input_queue.rs` | 261 |
+| `modules/atc-shivacore/kernel/src/input_queue.rs` | 254 |
 | `modules/atc-shivacore/kernel/src/interrupts.rs` | 2303 |
 | `modules/atc-shivacore/kernel/src/ioapic.rs` | 384 |
 | `modules/atc-shivacore/kernel/src/ipc.rs` | 737 |
@@ -336,7 +347,7 @@
 | `modules/atc-shivacore/kernel/src/keymap.rs` | 420 |
 | `modules/atc-shivacore/kernel/src/lib.rs` | 119 |
 | `modules/atc-shivacore/kernel/src/lkm.rs` | 3625 |
-| `modules/atc-shivacore/kernel/src/main.rs` | 2013 |
+| `modules/atc-shivacore/kernel/src/main.rs` | 2033 |
 | `modules/atc-shivacore/kernel/src/memory.rs` | 124 |
 | `modules/atc-shivacore/kernel/src/memory_manager.rs` | 940 |
 | `modules/atc-shivacore/kernel/src/pci_scan.rs` | 580 |
@@ -350,41 +361,41 @@
 | `modules/atc-shivacore/kernel/src/services.rs` | 347 |
 | `modules/atc-shivacore/kernel/src/spawn.rs` | 328 |
 | `modules/atc-shivacore/kernel/src/spawn_build.rs` | 102 |
-| `modules/atc-shivacore/kernel/src/syscall.rs` | 835 |
+| `modules/atc-shivacore/kernel/src/syscall.rs` | 840 |
 | `modules/atc-shivacore/kernel/src/syscall_gate.rs` | 265 |
 | `modules/atc-shivacore/kernel/src/system.rs` | 1470 |
 | `modules/atc-shivacore/kernel/src/timer.rs` | 571 |
 | `modules/atc-shivacore/kernel/src/user_sched.rs` | 1622 |
 | `modules/atc-shivacore/kernel/src/userspace.rs` | 1408 |
-| `modules/atc-shivacore/kernel/src/vfs.rs` | 1.254 |
+| `modules/atc-shivacore/kernel/src/vfs.rs` | 1254 |
 | `modules/atc-shivacore/kernel/src/vmm.rs` | 1534 |
 | `modules/atc-shivacore/legacy/kernel-src-uncompiled/README.md` | 20 |
 | `modules/atc-shivacore/legacy/kernel-src-uncompiled/block.rs` | 548 |
-| `modules/atc-shivacore/legacy/kernel-src-uncompiled/container.rs` | 2.758 |
-| `modules/atc-shivacore/legacy/kernel-src-uncompiled/cow.rs` | 1.485 |
+| `modules/atc-shivacore/legacy/kernel-src-uncompiled/container.rs` | 2758 |
+| `modules/atc-shivacore/legacy/kernel-src-uncompiled/cow.rs` | 1485 |
 | `modules/atc-shivacore/legacy/kernel-src-uncompiled/devfs.rs` | 922 |
-| `modules/atc-shivacore/legacy/kernel-src-uncompiled/fs_journal.rs` | 1.162 |
+| `modules/atc-shivacore/legacy/kernel-src-uncompiled/fs_journal.rs` | 1162 |
 | `modules/atc-shivacore/legacy/kernel-src-uncompiled/hw_drivers.rs` | 3 |
-| `modules/atc-shivacore/legacy/kernel-src-uncompiled/module_security.rs` | 1.683 |
-| `modules/atc-shivacore/legacy/kernel-src-uncompiled/page_fault.rs` | 1.372 |
-| `modules/atc-shivacore/legacy/kernel-src-uncompiled/power.rs` | 1.154 |
-| `modules/atc-shivacore/legacy/kernel-src-uncompiled/signals.rs` | 2.250 |
-| `modules/atc-shivacore/legacy/kernel-src-uncompiled/smp.rs` | 2.507 |
-| `modules/atc-shivacore/legacy/kernel-src-uncompiled/threads.rs` | 1.468 |
-| `modules/atc-shivacore/legacy/kernel-src-uncompiled/tracing.rs` | 2.255 |
-| `modules/atc-shivacore/legacy/kernel-src-uncompiled/user_io.rs` | 1.324 |
+| `modules/atc-shivacore/legacy/kernel-src-uncompiled/module_security.rs` | 1683 |
+| `modules/atc-shivacore/legacy/kernel-src-uncompiled/page_fault.rs` | 1372 |
+| `modules/atc-shivacore/legacy/kernel-src-uncompiled/power.rs` | 1154 |
+| `modules/atc-shivacore/legacy/kernel-src-uncompiled/signals.rs` | 2250 |
+| `modules/atc-shivacore/legacy/kernel-src-uncompiled/smp.rs` | 2507 |
+| `modules/atc-shivacore/legacy/kernel-src-uncompiled/threads.rs` | 1468 |
+| `modules/atc-shivacore/legacy/kernel-src-uncompiled/tracing.rs` | 2255 |
+| `modules/atc-shivacore/legacy/kernel-src-uncompiled/user_io.rs` | 1324 |
 | `modules/atc-shivacore/service_space/Cargo.toml` | 33 |
-| `modules/atc-shivacore/service_space/src/atcnet.rs` | 1.309 |
+| `modules/atc-shivacore/service_space/src/atcnet.rs` | 1309 |
 | `modules/atc-shivacore/service_space/src/blockchain.rs` | 551 |
-| `modules/atc-shivacore/service_space/src/consensus.rs` | 1.208 |
+| `modules/atc-shivacore/service_space/src/consensus.rs` | 1208 |
 | `modules/atc-shivacore/service_space/src/container_net.rs` | 3166 |
 | `modules/atc-shivacore/service_space/src/contract.rs` | 356 |
 | `modules/atc-shivacore/service_space/src/device_registry.rs` | 1003 |
 | `modules/atc-shivacore/service_space/src/did.rs` | 404 |
-| `modules/atc-shivacore/service_space/src/genesis.rs` | 1.201 |
+| `modules/atc-shivacore/service_space/src/genesis.rs` | 1201 |
 | `modules/atc-shivacore/service_space/src/genesis_bridge.rs` | 1210 |
 | `modules/atc-shivacore/service_space/src/gossip_bridge.rs` | 1533 |
-| `modules/atc-shivacore/service_space/src/hw_drivers.rs` | 1.864 |
+| `modules/atc-shivacore/service_space/src/hw_drivers.rs` | 1864 |
 | `modules/atc-shivacore/service_space/src/identity_key_hal.rs` | 116 |
 | `modules/atc-shivacore/service_space/src/identity_key_service.rs` | 107 |
 | `modules/atc-shivacore/service_space/src/knowledge_graph.rs` | 1099 |
@@ -396,7 +407,7 @@
 | `modules/atc-shivacore/service_space/src/remote_caps.rs` | 914 |
 | `modules/atc-shivacore/service_space/src/security_audit.rs` | 1703 |
 | `modules/atc-shivacore/service_space/src/service_init.rs` | 221 |
-| `modules/atc-shivacore/service_space/src/sockets.rs` | 2.196 |
+| `modules/atc-shivacore/service_space/src/sockets.rs` | 2196 |
 | `modules/atc-shivacore/service_space/src/tcpip.rs` | 1256 |
 | `modules/atc-shivacore/service_space/src/vm.rs` | 877 |
 | `modules/atc-windows-edition/.gitignore` | 23 |
@@ -415,11 +426,12 @@
 | `modules/atc-windows-edition/src/node.rs` | 38 |
 | `modules/atc-windows-edition/src/settings.rs` | 33 |
 | `modules/atc-windows-edition/src/wallet.rs` | 38 |
+| `rust-toolchain.toml` | 18 |
 | `scripts/boot_monitor.py` | 270 |
-| `scripts/check_evidence_binding.py` | 156 |
+| `scripts/check_evidence_binding.py` | 249 |
 | `scripts/check_recovery_spec.py` | 564 |
 | `scripts/doc_debt.py` | 157 |
-| `scripts/qemu_boot.sh` | 91 |
+| `scripts/qemu_boot.sh` | 98 |
 | `sdk/Cargo.toml` | 11 |
 | `sdk/src/lib.rs` | 35 |
 | `system/audio/Cargo.toml` | 8 |
@@ -446,18 +458,21 @@
 | `system/devices/src/block_cache.rs` | 102 |
 | `system/devices/src/block_manager.rs` | 135 |
 | `system/devices/src/boot.rs` | 86 |
+| `system/devices/src/dma_alloc.rs` | 248 |
 | `system/devices/src/driver_lifecycle.rs` | 145 |
 | `system/devices/src/ethernet.rs` | 234 |
 | `system/devices/src/interrupt.rs` | 129 |
 | `system/devices/src/iommu.rs` | 193 |
-| `system/devices/src/lib.rs` | 84 |
+| `system/devices/src/lib.rs` | 88 |
 | `system/devices/src/msi.rs` | 178 |
-| `system/devices/src/nvme.rs` | 221 |
-| `system/devices/src/nvme_controller.rs` | 254 |
+| `system/devices/src/nvme.rs` | 268 |
+| `system/devices/src/nvme_controller.rs` | 240 |
+| `system/devices/src/nvme_mmio.rs` | 221 |
 | `system/devices/src/pci.rs` | 149 |
 | `system/devices/src/registry.rs` | 71 |
-| `system/devices/src/smp.rs` | 116 |
+| `system/devices/src/smp.rs` | 191 |
 | `system/devices/src/timer.rs` | 95 |
+| `system/devices/tests/nvme_dma_path.rs` | 119 |
 | `system/diagnostics/Cargo.toml` | 11 |
 | `system/diagnostics/src/lib.rs` | 178 |
 | `system/entropy-core/Cargo.toml` | 24 |
@@ -527,7 +542,7 @@
 | `system/process/src/lib.rs` | 38 |
 | `system/process/src/scheduler.rs` | 85 |
 | `system/runtime/Cargo.toml` | 20 |
-| `system/runtime/src/core_api.rs` | 127 |
+| `system/runtime/src/core_api.rs` | 136 |
 | `system/runtime/src/error_reporting.rs` | 63 |
 | `system/runtime/src/lib.rs` | 248 |
 | `system/security/Cargo.toml` | 9 |
