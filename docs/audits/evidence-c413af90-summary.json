@@ -1,0 +1,256 @@
+{
+ "evidence": "local-workspace-run",
+ "bound_commit": "c413af90ca4bf929e774473a3dbd8f14a1ff5527",
+ "tree_sha": "ed3de821583869f52b7af2f4aeb2b3590a25893a",
+ "branch": "main",
+ "measured_at": "2026-12-01T13:35:00Z",
+ "runner": "local-sandbox",
+ "toolchain": {
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "source": "rust-toolchain.toml (channel 1.100.0)"
+ },
+ "commands": [
+  {
+   "cmd": "cargo fmt --all -- --check",
+   "exit": 0
+  },
+  {
+   "cmd": "cargo clippy --workspace --all-targets -- -D warnings",
+   "exit": 0,
+   "findings": 0
+  },
+  {
+   "cmd": "cargo check --workspace --all-targets",
+   "exit": 0,
+   "warnings": 0
+  },
+  {
+   "cmd": "cargo test --workspace --all-targets",
+   "exit": 0
+  }
+ ],
+ "totals": {
+  "suites": 34,
+  "passed": 1892,
+  "failed": 0,
+  "ignored": 0
+ },
+ "suites": [
+  {
+   "suite": "shivacore-a4d36b05ff73c715",
+   "passed": 826,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "shivacore_service_space-f421f89b794dec98",
+   "passed": 730,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_identity-9f8cf2b1cd900523",
+   "passed": 60,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_devices-39cc429a84ae3792",
+   "passed": 58,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "libshivacore-868dbcc04fceec66",
+   "passed": 39,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_vfs-9fd82e638cd4044d",
+   "passed": 37,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_graphics-19e74a0e0abbb400",
+   "passed": 23,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_entropy_core-1e5b2b7dfccf5a11",
+   "passed": 21,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_audio-dc693a01397e9674",
+   "passed": 9,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_identity_core-126d1e7421222784",
+   "passed": 9,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_update-53c448146ae27d11",
+   "passed": 9,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_ipc-2224238d1482abcc",
+   "passed": 8,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_package-60cb3d8ac44c06b7",
+   "passed": 8,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_memory-07b29a713a88c29e",
+   "passed": 7,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_runtime-9b769ef0b345309b",
+   "passed": 7,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_virtualization-d50d553922167539",
+   "passed": 7,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "atc_globus_shell-35c60be7808c7ea3",
+   "passed": 5,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "atc_bootloader-adc7c16b96455d85",
+   "passed": 4,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_security-4b67fc1ef1909b66",
+   "passed": 4,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "nvme_dma_path-84b845da9ea40feb",
+   "passed": 3,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_media-001cbe430c090d9f",
+   "passed": 3,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_net-09ef9ddaae1082c9",
+   "passed": 3,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_settings-2f1ad73310b33a99",
+   "passed": 3,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "aurora_core-8f88cb236e9e7e66",
+   "passed": 2,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_diagnostics-71e4aeeea0f3b58e",
+   "passed": 2,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_system_core-13751365fec6d036",
+   "passed": 2,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_wallet_service-13d998d727afc873",
+   "passed": 2,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_process-7b74fbfa5563da59",
+   "passed": 1,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "atc_linux_edition-a15ba4c30673cd92",
+   "passed": 0,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "atc_windows_edition-50a5d2d4aeb99f19",
+   "passed": 0,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "atc_drivers-4323bd7ef26e4e48",
+   "passed": 0,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "issue_record-98075a81f4560e34",
+   "passed": 0,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_os_sdk-6d3c3ac7317a1b1c",
+   "passed": 0,
+   "failed": 0,
+   "ignored": 0
+  },
+  {
+   "suite": "globus_services-33900acef51edce9",
+   "passed": 0,
+   "failed": 0,
+   "ignored": 0
+  }
+ ],
+ "full_log": {
+  "committed": false,
+  "sha256": "a8d20a4f573899bf44915a8b70585478ab0ae2b154be45f401c6ef5842c846ec",
+  "bytes": 151931,
+  "note": "Vollstaendiges Laufprotokoll verbleibt in der Sandbox; gebunden ist nur diese Zusammenfassung plus der SHA-256 des Protokolls."
+ },
+ "not_verified": [
+  "kein CI-Lauf auf c413af90 (nur lokale Verifikation)",
+  "QEMU-Bootlauf in diesem Block nicht wiederholt",
+  "key_version = 2 weiterhin nur spezifiziert, nicht in Rust implementiert",
+  "Cargo-Manifest-Warnungen: keine offen (0 Warnungen gemessen)"
+ ]
+}
