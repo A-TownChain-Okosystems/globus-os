@@ -1,10 +1,14 @@
 // Copyright (c) 2026 Michael Wroblewski / ShivaCore / A-TownChain-Okosystems. All Rights Reserved.
-//! ShivaCore Kernel — ATCFS (Content-Addressed File System) in Rust.
+//! LEGACY PROTOTYPE — ATCFS must not be treated as production storage.
 //!
-//! Portiert atcfs.py (Python) nach Rust.
-//! Content-Adressierung mit SHA3-256, Praefix "atc1".
-//! Owner-basierte Zugriffskontrolle + Manifest-Export fuer On-Chain-Anchoring.
-//! Implementiert das ats1000 FileSystem-Trait.
+//! This implementation currently resides in the ShivaCore kernel crate and is
+//! instantiated by KernelState. That placement violates the intended microkernel
+//! boundary: filesystem policy, namespace, metadata and content storage belong in
+//! a GlobusOS user-space service. The current content hash is a deterministic
+//! test placeholder, not SHA3-256; all state is RAM-only and has no block backend,
+//! mount path, journal or crash-recovery integration. Keep this module only until
+//! the versioned user-space VFS/ATCFS service and regression evidence replace it.
+//! Do not use its CIDs as cryptographic integrity proofs or production identifiers.
 
 extern crate alloc;
 

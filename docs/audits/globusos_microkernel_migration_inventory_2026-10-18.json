@@ -182,7 +182,7 @@
         "modules/atc-shivacore/kernel/src/kernel_init.rs",
         "system/vfs/"
       ],
-      "current_execution_mode": "Kernel module exported and Vfs instantiated during boot; parallel userspace crate exists",
+      "current_execution_mode": "The legacy kernel VFS module is retained only under cfg(test); KernelState no longer stores or initializes Vfs on the correction branch. system/vfs remains a library; a separate userspace service process is not proven.",
       "target_execution_mode": "Userspace VFS/mount/namespace service; kernel retains only safe primitives",
       "dependencies": [
         "IPC",
@@ -194,7 +194,8 @@
       "implementation_status": "BLOCKED",
       "test_status": "NOT_VERIFIED_ON_AUDIT_SHA",
       "residual_risks": [
-        "Kernel boot depends on ATCFS/VFS; removing without call-site and integration plan risks regression"
+        "No isolated userspace VFS process or service-manager integration is proven",
+        "ATCFS remains initialized in the kernel boot path until the replacement service and boot contract are implemented"
       ],
       "pull_request": null,
       "userspace_execution_evidence": "No separate process proof"
@@ -519,11 +520,11 @@
   "confirmed_structural_findings": [
     {
       "path": "modules/atc-shivacore/kernel/src/lib.rs",
-      "finding": "Active public exports include atcfs, vfs, security, ipc, process, scheduler, memory_manager, userspace and syscall; allocator and lkm are cfg(test) in the inspected source."
+      "finding": "On correction branch PR #146, active production exports exclude vfs and cross_subsystem; both are gated by cfg(test). atcfs remains a production export. allocator and lkm are also cfg(test)."
     },
     {
       "path": "modules/atc-shivacore/kernel/src/kernel_init.rs",
-      "finding": "Boot path imports and initializes AtcFileSystem and Vfs; it also initializes process, scheduler, IPC and broad SecurityManager."
+      "finding": "On correction branch PR #146, boot initializes AtcFileSystem but no longer imports, stores or initializes Vfs. The ATCFS kernel prototype remains in the boot path."
     },
     {
       "path": "modules/atc-shivacore/kernel/src/atcfs.rs",
@@ -579,5 +580,23 @@
         "Positive, negative, corruption and recovery tests"
       ]
     }
-  ]
+  ],
+  "revalidation": {
+    "date": "2026-12-01",
+    "baseline_main": "b4d506cbff0c0d370fe0ef5507114b66159f175f",
+    "correction_branch": "fix/remove-unused-kernel-vfs-2026-12-01",
+    "correction_status": "PROPOSED_NOT_MERGED",
+    "changes": [
+      "kernel/src/vfs.rs is cfg(test)-only",
+      "kernel/src/cross_subsystem.rs is cfg(test)-only",
+      "KernelState no longer owns or initializes Vfs"
+    ],
+    "residuals": [
+      "ATCFS remains in production kernel boot path",
+      "No isolated userspace VFS/ATCFS process proven",
+      "No production ATCFS hash, persistent backend or crash recovery"
+    ],
+    "linked_issue": 145,
+    "code_commit": "d3b87a34337edefd811fb74aa0dc503325f908c2"
+  }
 }
