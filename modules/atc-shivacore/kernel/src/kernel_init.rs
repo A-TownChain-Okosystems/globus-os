@@ -362,5 +362,4 @@ mod tests {
         let state = KernelState::boot().unwrap();
         // Scheduler exists with no tasks
     }
-
 }
