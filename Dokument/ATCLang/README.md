@@ -3,19 +3,24 @@
 **Architekturrolle:** Native Programmiersprache und Rust-basierte Compiler-Toolchain für Smart Contracts und Anwendungen im A-TownChain-Ökosystem.
 
 ## Zuständigkeiten
-- ATCLang definiert Sprache, Compiler, Frontend, Semantik, IR, Optimierungs- und Bytecode-Backend sowie Developer Tooling.
-- ATC-VM ist die alleinige kanonische Contract-Ausführungsautorität.
-- atc-standards hält normative Governance und Standards.
-- atclang ist die eigenständige Implementierungs- und Spezifikationsquelle; a-townchain/ai/atclang ist ein Mirror, dessen Drift dokumentiert ist.
 
-## Verbindliche Grenzen
-- ATCLang ist nicht Blockchain und nicht ATC-VM.
-- Keine zweite produktive VM, Ledger-, Konsens- oder State-Transition-Implementierung.
-- Compiler, IR, Bytecode, ABI und Host-Interfaces benötigen versionierte Verträge.
-- Nicht unterstützte Contract-Konstrukte werden fail-closed abgelehnt.
-- Rust ist gemäß ATC-STD-100 v2.0.0 Implementierungssprache der Toolchain und TCB-Komponenten; ATCLang ist native Anwendungs-/Contract-Sprache.
+- `atc-standards`: normative Governance und freigegebene Standards.
+- `atclang`: kanonische Sprach-/Compiler-Spezifikationen und native Rust-Compilerimplementierung.
+- `atc-vm`: alleinige kanonische Contract-Verifikation und -Ausführung.
+- `ATC-SDK`: Client- und Entwicklerintegration.
+- `A-TownChain`: L1-Protokoll, Ledger, Konsens und Blockchain-State.
+
+ATCLang ist weder Blockchain noch ATC-VM. Compiler, IR, Bytecode, Artifact, ABI, Host-Interfaces und Profile benötigen versionierte Verträge. Ein lokaler Entwicklungs-/Differentialinterpreter darf nicht ohne normative Freigabe zur zweiten produktiven VM werden.
+
+## Dokumentationsnavigation
+
+- [Dokumentationsindex](DOKUMENTATIONSINDEX.md)
+- [Architekturbaum](ARCHITECTURE_TREE.md)
+- [Gesamtarchitektur](GESAMTARCHITEKTUR.md)
+- [Vertiefte Dokumentation](00-Governance/README.md)
 
 ## Reifegrad
-Die Dokumente unterscheiden normative Spezifikation, Teilimplementierung, lokale Tests, CI-Evidence, VM-E2E und Production Readiness. ATCLang ist laut aktuellem Repository-Release-Gate nicht production-ready.
 
-Siehe DOKUMENTATIONSINDEX.md und ARCHITECTURE_TREE.md.
+Diese Dokumente beschreiben Zielarchitektur, bestehende Auditbefunde und offene Verträge. Sie behaupten keine vollständige Implementierung. Laut dem zuletzt dokumentierten Compiler-Audit waren Contract-Support und kanonische VM-E2E offen; die Release-Gates müssen vor jeder Implementierungs- oder Produktionsfreigabe erneut auf exakten HEADs geprüft werden.
+
+**Dokumentationsstatus:** ARCHITECTURE BASELINE / REVIEW REQUIRED.

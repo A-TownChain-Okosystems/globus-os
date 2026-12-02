@@ -1,39 +1,52 @@
 # ATCLang – Dokumentationsarchitekturbaum
 
-Diese Struktur ordnet die ATCLang-Architekturdokumentation. Sie ist keine Aufforderung, alle vorgeschlagenen Source-Verzeichnisse anzulegen.
+Diese Struktur organisiert die fachliche Dokumentation. Sie ist kein Auftrag, alle logischen Komponenten sofort als Source-Verzeichnisse oder Cargo-Crates anzulegen.
 
-## Einstieg und Governance
-- README.md
-- DOKUMENTATIONSINDEX.md
-- ARCHITECTURE_TREE.md
-- ARCHITEKTUR_DECISIONS.md
-- ARCHITEKTUR_KONFLIKTE.md
-- IMPLEMENTIERUNGSABGLEICH.md
+```text
+Dokument/ATCLang/
+├── 00-Governance/
+├── 01-Language/
+├── 02-Frontend/
+├── 03-Semantics/
+├── 04-IR-Optimization/
+├── 05-Backend-VM/
+├── 06-Runtime-Stdlib/
+├── 07-Security/
+├── 08-Tooling/
+├── 09-Conformance/
+├── 10-Ecosystem-Integration/
+├── 11-Implementation-Evidence/
+├── README.md
+├── DOKUMENTATIONSINDEX.md
+├── GESAMTARCHITEKTUR.md
+├── MODULSPEZIFIKATION.md
+├── ABHAENGIGKEITSGRAPH.md
+├── SECURITY_MODELL.md
+├── RUNTIME.md
+└── weitere bestehende Überblicks- und Auditdokumente
+```
 
-## Sprache und Frontend
-- SPRACHSPEZIFIKATION.md
-- SYNTAX_UND_GRAMMATIK.md
-- SEMANTIK_UND_TYPEN.md
+## Verantwortungsfluss
 
-## Compiler und Backend
-- COMPILER_PIPELINE.md
-- IR_SPEZIFIKATION.md
-- OPTIMIERUNGS_MODELL.md
-- BYTECODE_UND_ARTIFAKT.md
-- ATC_VM_BACKEND.md
+Language Specification → Frontend → Semantic Analysis → IR → Optimization → ATC-VM Backend → versioniertes Bytecode-/Artifact-Format → unabhängige ATC-VM-Verifikation und Ausführung.
 
-## Runtime und Bibliotheken
-- RUNTIME_UND_HOST_INTERFACE.md
-- STANDARD_BIBLIOTHEK.md
-- GAS_UND_RESSOURCENMODELL.md
+Standardbibliothek und Host-Interfaces sind versionierte Verträge. Developer Tooling konsumiert dieselbe Sprach-/Compilerimplementierung. Conformance und Evidence verbinden Anforderungen, Quellcode, Tests und Release-Artefakte.
 
-## Sicherheit und Qualität
-- DETERMINISMUS_MODELL.md
-- SECURITY_UND_SUPPLY_CHAIN.md
-- KONFORMITAET_UND_TESTS.md
-- REPRODUCIBLE_BUILDS.md
+## SSOT-Grenzen
 
-## Umsetzung
-- PHASENPLAN.md
+- `atc-standards`: normative Governance und freigegebene Standards.
+- `atclang`: kanonische Sprach-/Compiler-Spezifikationen und Compilerimplementierung gemäß Repository-Governance.
+- `atc-vm`: alleinige kanonische Contract-Verifikation und -Ausführung.
+- `ATC-SDK`: Client- und Entwicklerintegration.
+- `A-TownChain`: L1-Protokoll, Ledger und Konsens.
+- Dieses Verzeichnis: Architektur- und Auditdokumentation, keine Implementierungs-SSOT.
 
-Normative Spezifikationen bleiben im atclang-Repository und in atc-standards. Jede Implementierungsaussage benötigt Source-Pfad, Symbol, Blob-SHA und passenden Test-/CI-Nachweis.
+## Architekturregeln
+
+1. Keine zweite produktive VM oder Blockchain-State-Engine.
+2. Keine Tool-spezifischen Parser oder divergierenden Sprachregeln.
+3. Jede IR-Stufe und Transformation besitzt prüfbare Invarianten.
+4. Nicht unterstützte Features und inkompatible Versionen werden fail-closed abgelehnt.
+5. Compiler-Output ist untrusted input für den unabhängigen VM-Verifier.
+6. Source Tree, Dokumentationsbaum, Modulkatalog und Ownership-Matrix müssen synchronisiert werden.
+7. Jede Implementierungsaussage wird an Source-Pfad, Symbol, Blob-SHA, Tests und exakte CI-/Artifact-Evidence gebunden.
