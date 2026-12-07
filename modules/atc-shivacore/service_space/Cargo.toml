@@ -27,7 +27,9 @@ libshivacore = { path = "../../../system/shivacore-api" }
 shivacore = { path = "../kernel" }
 globus-devices = { path = "../../../system/devices" }
 spin = "0.12"
-ed25519-dalek = { version = "2.1", default-features = false, features = ["alloc"], optional = true }
+# Version an system/package und system/update angeglichen: ed25519-dalek 3.0
+# zieht curve25519-dalek 5.x, 4.1.3 ist von RUSTSEC-2026-0620 betroffen.
+ed25519-dalek = { version = "3.0", default-features = false, features = ["alloc"], optional = true }
 
 [lints]
 workspace = true

@@ -127,7 +127,7 @@ Bindungsverfahren), ist spezifiziert, aber nicht umgesetzt.
 | XChaCha20-Poly1305 | `system/identity/src/secure_store.rs` | `chacha20poly1305` 0.10 |
 | BIP39 (24 Wörter, Englisch) | `system/identity` | `bip39` |
 | HMAC-SHA256, SHA-256 | `system/identity` (Ableitung, Adresse) | `hmac`, `sha2` |
-| Ed25519 | `service_space` (`did.rs`, `p2p.rs`, `p2p_secure.rs`), `system/package`, `system/update` | `ed25519-dalek` 2.1 (optional) / 3.0 |
+| Ed25519 | `service_space` (`did.rs`, `p2p.rs`, `p2p_secure.rs`), `system/package`, `system/update` | `ed25519-dalek` 3.0 (optional) / 3.0 |
 | **secp256k1** | **nur** in `modules/atc-shivacore/legacy/kernel-src-uncompiled/module_security.rs` | nicht gebaut, nicht übersetzt |
 | **KEK/DEK-Trennung** | — | **nicht vorhanden** (kein Vorkommen in `system/`) |
 | **CSPRNG im Image** | — | **nicht vorhanden** (kein `RDRAND`/`RDSEED` im Quelltext) |
