@@ -28,7 +28,7 @@ rustup +nightly component list --installed 2>/dev/null | grep -q llvm-tools \
 
 # Die bare-metal-Ziele brauchen eine explizite Target-CPU und einen definierten
 # curve25519-Backend; sonst bricht die Krypto-Schicht beim Bare-Metal-Build ab.
-export RUSTFLAGS='-C target-cpu=x86-64 --cfg curve25519_dalek_backend="serial"'
+export RUSTFLAGS='-C target-cpu=x86-64 --cfg curve25519_dalek_backend="serial" --cfg chacha20_force_soft'
 
 echo "== 1/5 Kernel-ELF bauen =="
 # Das Profil `kernel` erbt `release` und setzt `panic = "abort"`: das Image

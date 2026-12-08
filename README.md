@@ -212,7 +212,7 @@ er frueher den kompletten Workspace in einen Nightly-Build und liess
 seinem Verzeichnis gebaut und erzeugt daraus die BIOS- und UEFI-Images:
 
 ```bash
-RUSTFLAGS='-C target-cpu=x86-64 --cfg curve25519_dalek_backend="serial" \
+RUSTFLAGS='-C target-cpu=x86-64 --cfg curve25519_dalek_backend="serial" --cfg chacha20_force_soft' \
   cargo +nightly build -p shivacore --release --target x86_64-unknown-none --features x86-boot
 
 (cd modules/atc-shivacore/boot && cargo +nightly build --release)

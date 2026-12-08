@@ -98,3 +98,39 @@ Tastatureingabe, Ende des implementierten Stadiums).
   Workspace-Lints.
 - Belegt ist der Lauf unter QEMU ohne KVM (Software-Emulation) und ohne echte
   Hardware.
+
+
+## Befund 08.12.2026: LLVM-Codegen-Absturz im Bare-Metal-Build
+
+**Ausgangslage:** Auf `main` @ `95bce804be58e6e7a471284a850a4f128b347d0c` scheitert
+`cargo build` fuer `x86_64-unknown-none` nach erfolgreichem `cargo check` mit:
+
+```text
+rustc-LLVM ERROR: Do not know how to split the result of this operator!
+```
+
+Der Build-Fehler ist ein LLVM-Codegen-Fehler, kein Rust-Typ- oder Linkerfehler.
+Der Kernel bindet `globus-entropy-core` ein; dieses verwendet `chacha20 = 0.9.1`.
+Diese Version bietet fuer x86/x86_64 den Konfigurationsschalter
+`chacha20_force_soft`, der die SIMD-/CPU-Dispatch-Implementierungen umgeht
+und den portablen Software-Backend-Pfad erzwingt. Das ist fuer das
+`x86_64-unknown-none`-Ziel die konservative, reproduzierbare Auswahl und
+vermeidet den bekannten LLVM-SelectionDAG-Fehler bei nicht passenden
+SIMD-/Target-Feature-Kombinationen.
+
+**Build-Konfiguration:** Der Schalter ist target-spezifisch in
+`.cargo/config.toml` hinterlegt und wird zusaetzlich in den expliziten
+`RUSTFLAGS` der Kernel-QEMU-CI sowie `scripts/qemu_boot.sh` gesetzt,
+da Umgebungsvariable `RUSTFLAGS` die Cargo-Konfigurationsflags ersetzt.
+
+**Sicherheits-/Funktionsgrenze:** Es wird keine Kryptografie ersetzt oder
+selbst implementiert. ChaCha20 bleibt die bestehende RustCrypto-Abhaengigkeit;
+lediglich die Implementierungsvariante wird auf den portablen Softwarepfad
+festgelegt. Host-Builds und andere Targets erhalten diese Target-spezifische
+Vorgabe nicht.
+
+**Abnahme:** Der Fix gilt erst als bestaetigt, wenn der CI-Job `ShivaCore Kernel Boot`
+auf diesem Commit den Kernel-ELF baut und alle BIOS-/QEMU-CPU-Matrixlaeufe
+bestehen. `cargo check` allein ist kein Codegen-Nachweis. Bis zum Abschluss
+dieser CI bleibt der Status `IMPLEMENTED`, nicht `CI_VERIFIED` oder
+`E2E_VERIFIED`.
