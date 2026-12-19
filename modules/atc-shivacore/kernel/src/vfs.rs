@@ -1239,7 +1239,7 @@ mod tests {
         let cap_write = {
             let mut table = caps.lock();
             table
-                .create(Pid(2), ResourceType::FileSystem, 2, Rights::WRITE)
+                .create(Pid(2), ResourceType::FileSystem, 1, Rights::WRITE)
                 .0
         };
 
