@@ -305,10 +305,14 @@ pub unsafe fn map_user_binary(
     binary: &UserBinary,
     addr_space: &UserAddressSpace,
 ) -> Result<(), UserspaceError> {
+    let code_window_end = addr_space
+        .code_base
+        .checked_add(addr_space.code_size)
+        .ok_or(UserspaceError::InvalidAddress)?;
     if binary.code.is_empty()
         || binary.code.len() as u64 > addr_space.code_size
         || binary.entry_point < addr_space.code_base
-        || binary.entry_point >= addr_space.code_base + addr_space.code_size
+        || binary.entry_point >= code_window_end
     {
         return Err(UserspaceError::InvalidBinary);
     }
@@ -359,7 +363,7 @@ pub unsafe fn map_user_binary(
     // seitenbuendigem Einstiegspunkt (typisch: 0x400010) unbuendig sein. Ein
     // Byte-Vergleich wies in diesem Fall jedes gueltige Ramdisk-Programm ab.
     let space_code_page = addr_space.code_base & !0xFFF;
-    if code_base < space_code_page || code_end > addr_space.code_base + addr_space.code_size {
+    if code_base < space_code_page || code_end > code_window_end {
         return Err(UserspaceError::InvalidAddress);
     }
     // Das gesamte Codefenster wird abgebildet, weil die Syscall-
@@ -437,19 +441,20 @@ pub unsafe fn map_user_binary(
     )?;
 
     let stack_pages = addr_space.stack_size.div_ceil(0x1000);
-    if stack_pages == 0 {
-        return Err(UserspaceError::InvalidAddress);
-    }
+    let stack_bytes = stack_pages
+        .checked_mul(0x1000)
+        .filter(|size| *size > 0)
+        .ok_or(UserspaceError::InvalidAddress)?;
     let stack_base = addr_space
         .stack_base
-        .checked_sub(stack_pages * 0x1000)
+        .checked_sub(stack_bytes)
         .ok_or(UserspaceError::InvalidAddress)?;
     map_region(
         mapper,
         frame_allocator,
         physical_memory_offset,
         stack_base,
-        stack_pages * 0x1000,
+        stack_bytes,
         stack_flags(),
     )?;
 
