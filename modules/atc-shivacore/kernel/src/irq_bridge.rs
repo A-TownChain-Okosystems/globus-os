@@ -203,7 +203,10 @@ impl<M: IrqMasking> IrqBridge<M> {
         }
         let line = u32::try_from(cap.resource_id)
             .map_err(|_| BridgeError::Irq(IrqError::NotSubscriber))?;
-        let pending = self.pending.iter().find(|p| p.line == line)
+        let pending = self
+            .pending
+            .iter()
+            .find(|p| p.line == line)
             .ok_or(BridgeError::Irq(IrqError::NotPending))?;
         if pending.pid != cap.owner {
             return Err(BridgeError::Irq(IrqError::NotSubscriber));
@@ -526,7 +529,10 @@ mod tests {
         assert_eq!(bridge.ack(&ack_cap, 4), Err(BridgeError::VectorMismatch));
         assert_eq!(bridge.masking().unmask_calls, 0);
         assert!(bridge.masking().masked[3]);
-        assert_eq!(bridge.table().get(44).unwrap().state, crate::irq::IrqState::Pending);
+        assert_eq!(
+            bridge.table().get(44).unwrap().state,
+            crate::irq::IrqState::Pending
+        );
     }
 
     #[test]
@@ -584,7 +590,13 @@ mod tests {
             bridge.on_interrupt(44, 3),
             Err(BridgeError::Apic(ApicError::ReservedVector))
         );
-        assert_eq!(bridge.table().get(44).unwrap().state, crate::irq::IrqState::Idle);
-        assert_eq!(bridge.on_interrupt(44, 3), Err(BridgeError::Apic(ApicError::ReservedVector)));
+        assert_eq!(
+            bridge.table().get(44).unwrap().state,
+            crate::irq::IrqState::Idle
+        );
+        assert_eq!(
+            bridge.on_interrupt(44, 3),
+            Err(BridgeError::Apic(ApicError::ReservedVector))
+        );
     }
 }
