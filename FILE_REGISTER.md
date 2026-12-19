@@ -68,6 +68,7 @@
 | `docs/LOGIN_WINDOW.md` | 286 |
 | `docs/MEDIA-LICENSING.md` | 60 |
 | `docs/OS_STANDARD_COMPONENTS.md` | 190 |
+| `docs/PHYSICAL_PC_BOOT_MILESTONE.md` | 163 |
 | `docs/REPOSITORY_STANDARD.md` | 37 |
 | `docs/RUSTDOC_GATE.md` | 76 |
 | `docs/SECURITY_CENTER_SPEC.md` | 250 |
