@@ -13,6 +13,11 @@ pub fn physical_memory_offset() -> Option<VirtAddr> {
     (offset != 0).then(|| VirtAddr::new(offset))
 }
 
+/// Uebernimmt den Bootloader-Offset in die Bibliotheksinstanz des Kernels.
+pub fn set_physical_memory_offset(offset: VirtAddr) {
+    PHYSICAL_MEMORY_OFFSET.store(offset.as_u64(), Ordering::Release);
+}
+
 use bootloader_api::info::{MemoryRegionKind, MemoryRegions};
 use x86_64::{
     PhysAddr, VirtAddr,
