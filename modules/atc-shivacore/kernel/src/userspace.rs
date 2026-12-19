@@ -93,19 +93,27 @@ impl UserAddressSpace {
     }
     /// True innerhalb des Codesegments; untere Grenze einbegriffen, obere nicht.
     pub fn in_code(&self, addr: u64) -> bool {
-        addr >= self.code_base && addr < self.code_base + self.code_size
+        self.code_base
+            .checked_add(self.code_size)
+            .is_some_and(|end| addr >= self.code_base && addr < end)
     }
     /// True innerhalb des Datensegments; untere Grenze einbegriffen, obere nicht.
     pub fn in_data(&self, addr: u64) -> bool {
-        addr >= self.data_base && addr < self.data_base + self.data_size
+        self.data_base
+            .checked_add(self.data_size)
+            .is_some_and(|end| addr >= self.data_base && addr < end)
     }
     /// True innerhalb des Stapels; obere Grenze einbegriffen, untere nicht, weil er nach unten waechst.
     pub fn in_stack(&self, addr: u64) -> bool {
-        addr > self.stack_base - self.stack_size && addr <= self.stack_base
+        self.stack_base
+            .checked_sub(self.stack_size)
+            .is_some_and(|start| addr > start && addr <= self.stack_base)
     }
     /// True innerhalb des Haufens; untere Grenze einbegriffen, obere nicht.
     pub fn in_heap(&self, addr: u64) -> bool {
-        addr >= self.heap_base && addr < self.heap_base + self.heap_size
+        self.heap_base
+            .checked_add(self.heap_size)
+            .is_some_and(|end| addr >= self.heap_base && addr < end)
     }
     /// Die tatsaechlich abgebildeten Regionen als [start, ende)-Paare.
     ///
@@ -151,10 +159,16 @@ impl UserAddressSpace {
         let Some(end) = ptr.checked_add(len as u64) else {
             return false;
         };
-        let in_region = |base: u64, size: u64| ptr >= base && end <= base.saturating_add(size);
+        let in_region = |base: u64, size: u64| {
+            base.checked_add(size)
+                .is_some_and(|region_end| ptr >= base && end <= region_end)
+        };
         in_region(self.data_base, self.data_size)
             || in_region(self.heap_base, self.heap_size)
-            || (ptr >= self.stack_base.saturating_sub(self.stack_size) && end <= self.stack_base)
+            || self
+                .stack_base
+                .checked_sub(self.stack_size)
+                .is_some_and(|stack_start| ptr >= stack_start && end <= self.stack_base)
     }
 
     /// Liegt `[ptr, ptr+len)` vollstaendig in einem Bereich, den der Prozess
@@ -171,11 +185,17 @@ impl UserAddressSpace {
         let Some(end) = ptr.checked_add(len as u64) else {
             return false;
         };
-        let in_region = |base: u64, size: u64| ptr >= base && end <= base.saturating_add(size);
+        let in_region = |base: u64, size: u64| {
+            base.checked_add(size)
+                .is_some_and(|region_end| ptr >= base && end <= region_end)
+        };
         in_region(self.code_base, self.code_size)
             || in_region(self.data_base, self.data_size)
             || in_region(self.heap_base, self.heap_size)
-            || (ptr >= self.stack_base.saturating_sub(self.stack_size) && end <= self.stack_base)
+            || self
+                .stack_base
+                .checked_sub(self.stack_size)
+                .is_some_and(|stack_start| ptr >= stack_start && end <= self.stack_base)
     }
 }
 
@@ -971,6 +991,31 @@ mod tests {
         assert!(space.range_writable(stack, 56));
         assert!(!space.range_writable(stack, 65));
         assert!(!space.range_writable(space.code_base, 16));
+    }
+
+    #[test]
+    fn heap_is_a_valid_readable_and_writable_region() {
+        let space = UserAddressSpace::default();
+        assert!(space.range_readable(space.heap_base, 32));
+        assert!(space.range_writable(space.heap_base, 32));
+        assert!(space.in_heap(space.heap_base));
+        assert!(!space.in_heap(space.heap_base + space.heap_size));
+    }
+
+    #[test]
+    fn overflowing_region_layouts_are_never_authorized() {
+        let mut space = UserAddressSpace::default();
+        space.heap_base = u64::MAX - 8;
+        space.heap_size = 64;
+        assert!(!space.in_heap(u64::MAX - 4));
+        assert!(!space.range_writable(u64::MAX - 4, 2));
+        assert!(!space.range_readable(u64::MAX - 4, 2));
+
+        space = UserAddressSpace::default();
+        space.stack_base = 8;
+        space.stack_size = 64;
+        assert!(!space.in_stack(4));
+        assert!(!space.range_writable(4, 1));
     }
 
     // --- PrivilegeLevel tests ---
