@@ -19,6 +19,10 @@
 
 ## P1 — hardware and platform implementation
 
+Reihenfolge und Abnahmekriterium je Stufe stehen in
+[Physical PC Boot & Hardware Enablement — G0–G11](docs/PHYSICAL_PC_BOOT_MILESTONE.md);
+die Phasen sind bindend, die Punkte unten sind die Arbeitspakete dazu.
+
 - [ ] ShivaCore ABI adapter and capability handoff
 - [ ] `globus-init` executable and service supervisor
 - [ ] x86_64 UEFI boot integration
