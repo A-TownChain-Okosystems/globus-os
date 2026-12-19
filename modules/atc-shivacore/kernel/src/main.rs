@@ -1691,6 +1691,19 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     // Der erste Sprung nach Ring 3 passiert ohne Kontextwechsel davor: die
     // Tabelle von PID 1000 muss hier ausdruecklich gesetzt werden.
     shivacore::addr_space::install_raw(cr3_first);
+    // Live-PTE-Smoke-Test auf dem tatsaechlich installierten Prozess-CR3:
+    // Code muss user-lesbar/nicht-schreibbar, Daten/Heap/Stack muessen
+    // user-lesbar und -schreibbar sein; eine nicht gemappte Luecke bleibt zu.
+    let pte_layout_ok = shivacore::addr_space::active_user_range_mapped(0x0040_0000, 1, false)
+        && !shivacore::addr_space::active_user_range_mapped(0x0040_0000, 1, true)
+        && shivacore::addr_space::active_user_range_mapped(0x0050_0000, 1, true)
+        && shivacore::addr_space::active_user_range_mapped(0x0060_0000, 1, true)
+        && shivacore::addr_space::active_user_range_mapped(0x7FFF_E000, 16, true)
+        && !shivacore::addr_space::active_user_range_mapped(0x0080_0000, 1, false);
+    if !pte_layout_ok {
+        panic!("ShivaCore: active user PTE validation smoke test failed");
+    }
+    serial_println!("ShivaCore: active user PTE validation OK (code RO, data/heap/stack RW, gap unmapped).");
     unsafe { userspace::enter_ring3(&user_ctx) }
 
     serial_println!("{}", kernel_state.boot_log());
