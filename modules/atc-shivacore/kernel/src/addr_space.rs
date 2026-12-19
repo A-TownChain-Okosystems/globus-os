@@ -227,6 +227,140 @@ impl AddressSpace {
     }
 }
 
+/// Prueft die tatsaechlich aktive Seitentabelle fuer jede 4-KiB-Seite eines User-Bereichs.
+///
+/// Die Pruefung laeuft gegen CR3 des aktuell laufenden Prozesses. PRESENT und
+/// USER_ACCESSIBLE muessen auf jeder Ebene gesetzt sein; fuer Schreibzugriffe
+/// muss WRITABLE ebenfalls auf jeder Ebene gelten. Huge-Page-Mappings werden
+/// absichtlich abgewiesen: der User-Mapper erzeugt ausschliesslich 4-KiB-PTEs.
+#[cfg(feature = "x86-boot")]
+pub fn active_user_range_mapped(start: u64, len: usize, require_write: bool) -> bool {
+    if len == 0 {
+        return false;
+    }
+    let Some(end) = start.checked_add(len as u64) else {
+        return false;
+    };
+    // User-Virtualadressen muessen im unteren kanonischen 48-Bit-Bereich liegen.
+    const USER_TOP: u64 = 1 << 47;
+    if start == 0 || end > USER_TOP {
+        return false;
+    }
+    let Some(offset) = crate::memory::physical_memory_offset() else {
+        return false;
+    };
+    let (root_frame, _) = Cr3::read();
+    let Some(root_virtual) = offset.as_u64().checked_add(root_frame.start_address().as_u64()) else {
+        return false;
+    };
+    if !is_canonical_address(root_virtual) {
+        return false;
+    }
+
+    // SAFETY: Der Offset stammt aus dem Bootloader-Paging-Setup; CR3 bezeichnet
+    // die aktive, vom Kernel verwaltete Seitentabellenwurzel.
+    let root = unsafe { &*VirtAddr::new(root_virtual).as_ptr::<PageTable>() };
+    let first_page = start & !0xFFF;
+    let last_page = (end - 1) & !0xFFF;
+    let mut page_address = first_page;
+    loop {
+        // SAFETY: Jede Tabellenebene wird erst nach PRESENT-Pruefung dereferenziert.
+        if !unsafe { page_has_user_permissions(root, offset, page_address, require_write) } {
+            return false;
+        }
+        if page_address == last_page {
+            return true;
+        }
+        let Some(next) = page_address.checked_add(0x1000) else {
+            return false;
+        };
+        page_address = next;
+    }
+}
+
+#[cfg(feature = "x86-boot")]
+fn is_canonical_address(address: u64) -> bool {
+    let upper = address >> 48;
+    upper == 0 || upper == 0xFFFF
+}
+
+#[cfg(feature = "x86-boot")]
+fn entry_allows_user(entry: &x86_64::structures::paging::page_table::PageTableEntry, write: bool) -> bool {
+    let flags = entry.flags();
+    flags.contains(PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE)
+        && (!write || flags.contains(PageTableFlags::WRITABLE))
+}
+
+#[cfg(feature = "x86-boot")]
+unsafe fn page_has_user_permissions(
+    root: &PageTable,
+    physical_memory_offset: VirtAddr,
+    address: u64,
+    require_write: bool,
+) -> bool {
+    let page = x86_64::structures::paging::Page::<Size4KiB>::containing_address(VirtAddr::new(address));
+    let p4e = &root[page.p4_index()];
+    if !entry_allows_user(p4e, require_write) || p4e.flags().contains(PageTableFlags::HUGE_PAGE) {
+        return false;
+    }
+    let Some(p3_virtual) = physical_memory_offset.as_u64().checked_add(p4e.addr().as_u64()) else {
+        return false;
+    };
+    if !is_canonical_address(p3_virtual) {
+        return false;
+    }
+    let p3 = unsafe { &*VirtAddr::new(p3_virtual).as_ptr::<PageTable>() };
+    let p3e = &p3[page.p3_index()];
+    if !entry_allows_user(p3e, require_write) || p3e.flags().contains(PageTableFlags::HUGE_PAGE) {
+        return false;
+    }
+    let Some(p2_virtual) = physical_memory_offset.as_u64().checked_add(p3e.addr().as_u64()) else {
+        return false;
+    };
+    if !is_canonical_address(p2_virtual) {
+        return false;
+    }
+    let p2 = unsafe { &*VirtAddr::new(p2_virtual).as_ptr::<PageTable>() };
+    let p2e = &p2[page.p2_index()];
+    if !entry_allows_user(p2e, require_write) || p2e.flags().contains(PageTableFlags::HUGE_PAGE) {
+        return false;
+    }
+    let Some(p1_virtual) = physical_memory_offset.as_u64().checked_add(p2e.addr().as_u64()) else {
+        return false;
+    };
+    if !is_canonical_address(p1_virtual) {
+        return false;
+    }
+    let p1 = unsafe { &*VirtAddr::new(p1_virtual).as_ptr::<PageTable>() };
+    entry_allows_user(&p1[page.p1_index()], require_write)
+}
+
+/// Kopiert einen validierten User-Bereich in den Kernel, ohne ein
+/// Preemption-Fenster zwischen PTE-Pruefung und Kopie zu oeffnen.
+///
+/// Die Funktion fail-closed, wenn CR3/Offset oder eine der Seitenrechte fehlen.
+#[cfg(feature = "x86-boot")]
+pub fn copy_from_active_user(destination: &mut [u8], source: u64) -> bool {
+    if destination.is_empty() {
+        return false;
+    }
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        if !active_user_range_mapped(source, destination.len(), false) {
+            return false;
+        }
+        // SAFETY: Jede betroffene Seite wurde unmittelbar zuvor im aktiven CR3
+        // als PRESENT|USER_ACCESSIBLE geprueft; lokale Interrupts bleiben aus.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                source as *const u8,
+                destination.as_mut_ptr(),
+                destination.len(),
+            );
+        }
+        true
+    })
+}
+
 /// Allocator, der jede Ausgabe mitschreibt.
 ///
 /// Der Mapper legt Zwischentabellen selbst an und fragt dafuer den Allocator,
