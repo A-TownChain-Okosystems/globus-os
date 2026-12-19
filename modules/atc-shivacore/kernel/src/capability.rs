@@ -604,7 +604,11 @@ mod sc006_types {
             t.create_typed(pid(1), ResourceType::Irq, 9, Rights::SUBSCRIBE),
             Err(CapabilityError::RightsExceeded)
         );
-        assert_eq!(t.count(), 0, "partielle Anfrage darf keine Voll-Cap erzeugen");
+        assert_eq!(
+            t.count(),
+            0,
+            "partielle Anfrage darf keine Voll-Cap erzeugen"
+        );
     }
 
     #[test]
