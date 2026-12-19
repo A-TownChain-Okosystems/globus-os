@@ -37,6 +37,10 @@ impl KernelCaps {
     /// Legt die Abo-Capability fuer eine Line an. Der Rechtesatz kommt aus
     /// `create_typed`, also aus SC-006, nicht aus diesem Aufruf.
     pub fn grant(&mut self, line: u32) -> Result<Capability, CapabilityError> {
+        // Ein Kernel-Abonnement ist singleton. Vor einem Wechsel wird die
+        // vorherige Capability widerrufen, damit keine verwaiste IRQ-Autoritaet
+        // in der Tabelle verbleibt.
+        self.revoke_subscription();
         let id = self.table.create_typed(
             Pid(0),
             ResourceType::Irq,
@@ -128,13 +132,13 @@ mod tests {
     }
 
     #[test]
-    fn two_lines_get_two_capabilities() {
+    fn replacing_a_subscription_revokes_the_previous_capability() {
         let mut caps = KernelCaps::new();
-        caps.grant(1).expect("Line 1");
-        // grant setzt den Subskribenten um; das ist gewollt, weil der Kernel
-        // bisher genau eine Line abonniert. Die Tabelle behaelt aber beide.
+        let first = caps.grant(1).expect("Line 1");
         let second = caps.grant(12).expect("Line 12");
-        assert_eq!(second.resource_id, 12);
-        assert_ne!(second.id, CapId(0));
+        assert_ne!(first.id, second.id);
+        assert_eq!(caps.subscriber_cap().unwrap().id, second.id);
+        assert!(caps.table.get(first.id).is_none(), "alte Cap widerrufen");
+        assert!(caps.table.get(second.id).is_some(), "neue Cap aktiv");
     }
 }
