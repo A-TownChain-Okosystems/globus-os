@@ -1703,7 +1703,9 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     if !pte_layout_ok {
         panic!("ShivaCore: active user PTE validation smoke test failed");
     }
-    serial_println!("ShivaCore: active user PTE validation OK (code RO, data/heap/stack RW, gap unmapped).");
+    serial_println!(
+        "ShivaCore: active user PTE validation OK (code RO, data/heap/stack RW, gap unmapped)."
+    );
     unsafe { userspace::enter_ring3(&user_ctx) }
 
     serial_println!("{}", kernel_state.boot_log());
