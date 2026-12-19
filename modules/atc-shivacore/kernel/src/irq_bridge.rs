@@ -208,11 +208,17 @@ impl<M: IrqMasking> IrqBridge<M> {
         if pending.pid != cap.owner {
             return Err(BridgeError::Irq(IrqError::NotSubscriber));
         }
+        if !cap.rights.has(crate::capability::Rights::ACK) {
+            return Err(BridgeError::Irq(IrqError::MissingAck));
+        }
         if pending.vector != vector {
             return Err(BridgeError::VectorMismatch);
         }
-        let line = self.table.ack(cap)?;
+        // Hardware zuerst freigeben. Bei einem APIC-Fehler bleibt der
+        // Tabellenzustand Pending und der ACK kann nach Fehlerbehebung erneut
+        // versucht werden; kein logischer ACK ohne Hardware-Freigabe.
         self.masking.unmask_vector(vector)?;
+        let line = self.table.ack(cap)?;
         // Jede Quittung raeumt den Eintrag, auch die des Kernels selbst. Ohne
         // das bliebe eine bereits quittierte Zustellung in der Fristliste
         // stehen und wuerde beim Ablauf stillschweigend verworfen — die Frist
