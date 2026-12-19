@@ -755,10 +755,8 @@ fn handle_console(pid: Pid, request: SyscallRequest) -> shivacore::syscall::Sysc
             }
             // Live-PTE-Pruefung und Kopie erfolgen atomar gegen lokale Preemption.
             let mut bytes = [0u8; CONSOLE_MAX_BYTES];
-            if !shivacore::addr_space::copy_from_active_user(
-                &mut bytes[..len],
-                request.buffer_ptr,
-            ) {
+            if !shivacore::addr_space::copy_from_active_user(&mut bytes[..len], request.buffer_ptr)
+            {
                 return SyscallResponse::err(AbiError::InvalidPayload);
             }
             // Ungueltiges UTF-8 wird nicht erfunden, sondern leer gelassen:
@@ -824,10 +822,7 @@ fn handle_identity_check(pid: Pid, request: SyscallRequest) -> shivacore::syscal
 
     // Live-PTE-Pruefung aller Seiten vor dem Lesen des Passwortpuffers.
     let mut password = [0u8; IDENTITY_MAX_PASSWORD_BYTES];
-    if !shivacore::addr_space::copy_from_active_user(
-        &mut password[..length],
-        request.buffer_ptr,
-    ) {
+    if !shivacore::addr_space::copy_from_active_user(&mut password[..length], request.buffer_ptr) {
         return SyscallResponse::err(AbiError::InvalidPayload);
     }
     let started = unsafe { core::arch::x86_64::_rdtsc() };
