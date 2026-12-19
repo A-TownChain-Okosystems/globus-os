@@ -94,7 +94,7 @@ impl Rights {
 
     /// True, wenn dieser Satz alle Rechte des anderen enthaelt.
     pub fn has(self, other: Rights) -> bool {
-        (self.0 & other.0) == other.0
+        !other.is_empty() && (self.0 & other.0) == other.0
     }
     /// Setzt unbekannte Bits auf null, statt sie zu behalten.
     pub fn from_bits_truncate(bits: u16) -> Rights {
@@ -498,6 +498,8 @@ mod tests {
         assert!(r.has(Rights::WRITE));
         assert!(!r.has(Rights::EXEC));
         assert!(!Rights::NONE.has(Rights::READ));
+        assert!(!Rights::ALL.has(Rights::NONE));
+        assert!(!Rights::NONE.has(Rights::NONE));
         assert!(Rights::ALL.has(Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE));
     }
 
