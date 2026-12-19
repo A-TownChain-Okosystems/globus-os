@@ -1164,7 +1164,12 @@ mod tests {
         let cap = {
             let mut table = caps.lock();
             table
-                .create(Pid(2), ResourceType::IpcChannel, 1, Rights::READ | Rights::WRITE)
+                .create(
+                    Pid(2),
+                    ResourceType::IpcChannel,
+                    1,
+                    Rights::READ | Rights::WRITE,
+                )
                 .0
         };
 
