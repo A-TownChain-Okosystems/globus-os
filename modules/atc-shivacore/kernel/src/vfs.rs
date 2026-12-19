@@ -219,11 +219,18 @@ pub struct Vfs {
     next_fd: u64,
     /// Die zentrale Authority (SSOT) — der VFS entscheidet keine Rechte selbst.
     caps: Arc<CapabilityAuthority>,
+    /// Stabile Identitaet dieser VFS-Instanz fuer Capability-Bindung.
+    resource_id: u64,
 }
 
 impl Vfs {
     /// Legt das Wurzelverzeichnis an; Rechte entscheidet die uebergebene Authority, nicht der Baum.
     pub fn new(caps: Arc<CapabilityAuthority>) -> Self {
+        Self::new_with_resource_id(caps, 1)
+    }
+
+    /// Erzeugt eine VFS-Instanz mit expliziter Capability-Ressourcenidentitaet.
+    pub fn new_with_resource_id(caps: Arc<CapabilityAuthority>, resource_id: u64) -> Self {
         let mut vfs = Vfs {
             inodes: BTreeMap::new(),
             next_inode: 1,
@@ -231,6 +238,7 @@ impl Vfs {
             handles: BTreeMap::new(),
             next_fd: 1,
             caps,
+            resource_id,
         };
 
         // Root-Verzeichnis erstellen (Inode 1)
@@ -270,7 +278,10 @@ impl Vfs {
     fn check_cap(&self, pid: u64, cap_handle: u64, required: Rights) -> bool {
         let table = self.caps.lock();
         if let Some(cap) = table.get(crate::capability::CapId(cap_handle)) {
-            cap.owner == crate::ats1000::Pid(pid as u32) && cap.rights.has(required)
+            cap.owner == crate::ats1000::Pid(pid as u32)
+                && cap.resource_type == crate::capability::ResourceType::FileSystem
+                && cap.resource_id == self.resource_id
+                && cap.rights.has(required)
         } else {
             false
         }
@@ -1128,6 +1139,45 @@ mod tests {
     // ── Capability-Gating-Tests ─────────────────────────────────────────────
 
     #[test]
+    fn test_vfs_rejects_non_filesystem_capability() {
+        let caps = CapabilityAuthority::new_shared();
+        let mut vfs = Vfs::new(caps.clone());
+        let cap = {
+            let mut table = caps.lock();
+            table
+                .create(Pid(2), ResourceType::IpcChannel, 1, Rights::READ | Rights::WRITE)
+                .0
+        };
+
+        assert_eq!(
+            vfs.create_file("/blocked.txt", 2, cap),
+            Err(VfsError::PermissionDenied)
+        );
+    }
+
+    #[test]
+    fn test_vfs_rejects_wrong_filesystem_resource_id() {
+        let caps = CapabilityAuthority::new_shared();
+        let mut vfs = Vfs::new(caps.clone());
+        let cap = {
+            let mut table = caps.lock();
+            table
+                .create(
+                    Pid(2),
+                    ResourceType::FileSystem,
+                    2,
+                    Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
+                )
+                .0
+        };
+
+        assert_eq!(
+            vfs.create_file("/wrong-fs.txt", 2, cap),
+            Err(VfsError::PermissionDenied)
+        );
+    }
+
+    #[test]
     fn test_mkdir_without_write_cap() {
         let caps = CapabilityAuthority::new_shared();
         let mut vfs = Vfs::new(caps.clone());
@@ -1136,7 +1186,7 @@ mod tests {
         let cap_read = {
             let mut table = caps.lock();
             table
-                .create(Pid(2), ResourceType::FileSystem, 2, Rights::READ)
+                .create(Pid(2), ResourceType::FileSystem, 1, Rights::READ)
                 .0
         };
 
@@ -1153,7 +1203,7 @@ mod tests {
         let cap_write = {
             let mut table = caps.lock();
             table
-                .create(Pid(2), ResourceType::FileSystem, 2, Rights::WRITE)
+                .create(Pid(2), ResourceType::FileSystem, 1, Rights::WRITE)
                 .0
         };
 
