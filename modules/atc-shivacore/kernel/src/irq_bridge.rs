@@ -185,13 +185,32 @@ impl<M: IrqMasking> IrqBridge<M> {
         });
         // Sperren, bevor der Subskribent laeuft. Scheitert das, ist die
         // Zustellung nicht abgesichert und der Aufrufer muss sie verwerfen.
-        self.masking.mask_vector(vector)?;
+        if let Err(error) = self.masking.mask_vector(vector) {
+            // Ohne Hardware-Sperre darf die Zustellung nicht als offen gelten.
+            // Rollback verhindert einen logisch blockierten, nie benachrichtigten IRQ.
+            let _ = self.table.reclaim(line);
+            self.pending.retain(|p| p.line != line);
+            return Err(BridgeError::Apic(error));
+        }
         Ok(Some(pid))
     }
 
     /// Quittiert die Zustellung und gibt die Line wieder frei. Die Rechte- und
     /// Eigentuemerpruefung steckt in der Tabelle.
     pub fn ack(&mut self, cap: &Capability, vector: u32) -> Result<u32, BridgeError> {
+        if cap.resource_type != crate::capability::ResourceType::Irq {
+            return Err(BridgeError::Irq(IrqError::NotAnIrqCap));
+        }
+        let line = u32::try_from(cap.resource_id)
+            .map_err(|_| BridgeError::Irq(IrqError::NotSubscriber))?;
+        let pending = self.pending.iter().find(|p| p.line == line)
+            .ok_or(BridgeError::Irq(IrqError::NotPending))?;
+        if pending.pid != cap.owner {
+            return Err(BridgeError::Irq(IrqError::NotSubscriber));
+        }
+        if pending.vector != vector {
+            return Err(BridgeError::VectorMismatch);
+        }
         let line = self.table.ack(cap)?;
         self.masking.unmask_vector(vector)?;
         // Jede Quittung raeumt den Eintrag, auch die des Kernels selbst. Ohne
@@ -495,6 +514,16 @@ mod tests {
     }
 
     #[test]
+    fn ack_with_wrong_vector_does_not_unmask_or_clear_pending_state() {
+        let (mut bridge, ack_cap) = bridge_with_subscriber(44, 7);
+        bridge.on_interrupt(44, 3).unwrap();
+        assert_eq!(bridge.ack(&ack_cap, 4), Err(BridgeError::VectorMismatch));
+        assert_eq!(bridge.masking().unmask_calls, 0);
+        assert!(bridge.masking().masked[3]);
+        assert_eq!(bridge.table().get(44).unwrap().state, crate::irq::IrqState::Pending);
+    }
+
+    #[test]
     fn ack_with_a_non_irq_cap_does_not_unmask() {
         // Ein IRQ-Cap ohne ACK laesst sich ueber die Tabelle nicht bauen:
         // create_typed vergibt fuer ResourceType::Irq immer SUBSCRIBE|ACK.
@@ -542,12 +571,14 @@ mod tests {
     }
 
     #[test]
-    fn failing_mask_is_reported_and_no_notification_counted_as_safe() {
+    fn failing_mask_rolls_back_the_logical_delivery() {
         let (mut bridge, _ack) = bridge_with_subscriber(44, 7);
         bridge.masking.fail_mask = true;
         assert_eq!(
             bridge.on_interrupt(44, 3),
             Err(BridgeError::Apic(ApicError::ReservedVector))
         );
+        assert_eq!(bridge.table().get(44).unwrap().state, crate::irq::IrqState::Idle);
+        assert_eq!(bridge.on_interrupt(44, 3), Err(BridgeError::Apic(ApicError::ReservedVector)));
     }
 }
