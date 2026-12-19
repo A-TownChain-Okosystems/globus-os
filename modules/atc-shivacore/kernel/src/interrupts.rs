@@ -755,7 +755,7 @@ fn handle_console(pid: Pid, request: SyscallRequest) -> shivacore::syscall::Sysc
             }
             // Live-PTE-Pruefung und Kopie erfolgen atomar gegen lokale Preemption.
             let mut bytes = [0u8; CONSOLE_MAX_BYTES];
-            if !crate::addr_space::copy_from_active_user(
+            if !shivacore::addr_space::copy_from_active_user(
                 &mut bytes[..len],
                 request.buffer_ptr,
             ) {
@@ -824,7 +824,7 @@ fn handle_identity_check(pid: Pid, request: SyscallRequest) -> shivacore::syscal
 
     // Live-PTE-Pruefung aller Seiten vor dem Lesen des Passwortpuffers.
     let mut password = [0u8; IDENTITY_MAX_PASSWORD_BYTES];
-    if !crate::addr_space::copy_from_active_user(
+    if !shivacore::addr_space::copy_from_active_user(
         &mut password[..length],
         request.buffer_ptr,
     ) {
@@ -2045,7 +2045,7 @@ extern "C" fn syscall_gate_rust(frame: &mut UserTrapFrame) {
 
     // Kopie nur nach Live-PTE-Pruefung aller betroffenen User-Seiten.
     let mut block_bytes = [0u8; libshivacore::SYSCALL_BLOCK_MAX_SIZE];
-    if !crate::addr_space::copy_from_active_user(&mut block_bytes[..block_len], block_ptr) {
+    if !shivacore::addr_space::copy_from_active_user(&mut block_bytes[..block_len], block_ptr) {
         reply(frame, 0, Some(libshivacore::AbiError::InvalidPayload));
         return;
     }
