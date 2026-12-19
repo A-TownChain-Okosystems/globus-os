@@ -358,7 +358,7 @@ fn audit_entry_hash(
     prev_hash: &[u8; 32],
 ) -> [u8; 32] {
     let mut input = Vec::new();
-    input.extend_from_slice(b"SHIVACORE-AUDIT-V2\\0");
+    input.extend_from_slice(b"SHIVACORE-AUDIT-V2\0");
     input.extend_from_slice(&seq.to_be_bytes());
     input.extend_from_slice(&timestamp.to_be_bytes());
 
