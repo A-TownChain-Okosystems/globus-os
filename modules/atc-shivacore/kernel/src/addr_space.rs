@@ -312,12 +312,13 @@ unsafe fn page_has_user_permissions(
     let page =
         x86_64::structures::paging::Page::<Size4KiB>::containing_address(VirtAddr::new(address));
     let p4e = &root[page.p4_index()];
-    if !entry_allows_user(p4e, require_write)
-        || p4e.flags().contains(PageTableFlags::HUGE_PAGE)
-    {
+    if !entry_allows_user(p4e, require_write) || p4e.flags().contains(PageTableFlags::HUGE_PAGE) {
         return false;
     }
-    let Some(p3_virtual) = physical_memory_offset.as_u64().checked_add(p4e.addr().as_u64()) else {
+    let Some(p3_virtual) = physical_memory_offset
+        .as_u64()
+        .checked_add(p4e.addr().as_u64())
+    else {
         return false;
     };
     if !is_canonical_address(p3_virtual) {
@@ -325,12 +326,13 @@ unsafe fn page_has_user_permissions(
     }
     let p3 = unsafe { &*VirtAddr::new(p3_virtual).as_ptr::<PageTable>() };
     let p3e = &p3[page.p3_index()];
-    if !entry_allows_user(p3e, require_write)
-        || p3e.flags().contains(PageTableFlags::HUGE_PAGE)
-    {
+    if !entry_allows_user(p3e, require_write) || p3e.flags().contains(PageTableFlags::HUGE_PAGE) {
         return false;
     }
-    let Some(p2_virtual) = physical_memory_offset.as_u64().checked_add(p3e.addr().as_u64()) else {
+    let Some(p2_virtual) = physical_memory_offset
+        .as_u64()
+        .checked_add(p3e.addr().as_u64())
+    else {
         return false;
     };
     if !is_canonical_address(p2_virtual) {
@@ -338,12 +340,13 @@ unsafe fn page_has_user_permissions(
     }
     let p2 = unsafe { &*VirtAddr::new(p2_virtual).as_ptr::<PageTable>() };
     let p2e = &p2[page.p2_index()];
-    if !entry_allows_user(p2e, require_write)
-        || p2e.flags().contains(PageTableFlags::HUGE_PAGE)
-    {
+    if !entry_allows_user(p2e, require_write) || p2e.flags().contains(PageTableFlags::HUGE_PAGE) {
         return false;
     }
-    let Some(p1_virtual) = physical_memory_offset.as_u64().checked_add(p2e.addr().as_u64()) else {
+    let Some(p1_virtual) = physical_memory_offset
+        .as_u64()
+        .checked_add(p2e.addr().as_u64())
+    else {
         return false;
     };
     if !is_canonical_address(p1_virtual) {
