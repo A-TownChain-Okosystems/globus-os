@@ -1139,6 +1139,25 @@ mod tests {
     // ── Capability-Gating-Tests ─────────────────────────────────────────────
 
     #[test]
+    fn test_vfs_accepts_matching_filesystem_resource_id() {
+        let caps = CapabilityAuthority::new_shared();
+        let mut vfs = Vfs::new_with_resource_id(caps.clone(), 2);
+        let cap = {
+            let mut table = caps.lock();
+            table
+                .create(
+                    Pid(2),
+                    ResourceType::FileSystem,
+                    2,
+                    Rights::READ | Rights::WRITE,
+                )
+                .0
+        };
+
+        assert_eq!(vfs.create_file("/matching-fs.txt", 2, cap), Ok(()));
+    }
+
+    #[test]
     fn test_vfs_rejects_non_filesystem_capability() {
         let caps = CapabilityAuthority::new_shared();
         let mut vfs = Vfs::new(caps.clone());
