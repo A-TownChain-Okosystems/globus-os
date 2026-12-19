@@ -262,13 +262,7 @@ impl AuditLog {
         let prev_hash = *self.last_hash.lock();
 
         let entry_hash = audit_entry_hash(
-            seq,
-            timestamp,
-            &actor_did,
-            &action,
-            &resource,
-            result,
-            &prev_hash,
+            seq, timestamp, &actor_did, &action, &resource, result, &prev_hash,
         );
 
         *self.last_hash.lock() = entry_hash;
@@ -1029,7 +1023,10 @@ mod tests {
         assert!(log.verify_chain());
 
         log.entries.lock()[0].result = AuditResult::Allowed;
-        assert!(!log.verify_chain(), "result mutation must invalidate digest");
+        assert!(
+            !log.verify_chain(),
+            "result mutation must invalidate digest"
+        );
     }
 
     #[test]
