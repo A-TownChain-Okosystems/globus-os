@@ -280,8 +280,13 @@ pub fn active_user_range_mapped(start: u64, len: usize, require_write: bool) -> 
 
 #[cfg(feature = "x86-boot")]
 fn is_canonical_address(address: u64) -> bool {
+    let sign_bit = (address >> 47) & 1;
     let upper = address >> 48;
-    upper == 0 || upper == 0xFFFF
+    if sign_bit == 0 {
+        upper == 0
+    } else {
+        upper == 0xFFFF
+    }
 }
 
 #[cfg(feature = "x86-boot")]
