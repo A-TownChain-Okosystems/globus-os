@@ -342,37 +342,88 @@ pub unsafe fn map_user_binary(
     if code_base < space_code_page || code_end > addr_space.code_base + addr_space.code_size {
         return Err(UserspaceError::InvalidAddress);
     }
-    let code_pages = ((code_end - code_base + 0xFFF) / 0x1000).max(1);
+    // Das gesamte Codefenster wird abgebildet, weil die Syscall-
+    // Zeigerpruefung genau dieses Fenster als lesbar ausweist. Nur die
+    // tatsaechlichen Binary-Bytes werden beschrieben.
+    let code_region_end = addr_space
+        .code_base
+        .checked_add(addr_space.code_size)
+        .ok_or(UserspaceError::InvalidAddress)?;
+    let code_map_base = addr_space.code_base & !0xFFF;
+    let code_map_end = code_region_end
+        .checked_add(0xFFF)
+        .ok_or(UserspaceError::InvalidAddress)?
+        & !0xFFF;
+    let code_map_size = code_map_end
+        .checked_sub(code_map_base)
+        .filter(|size| *size > 0)
+        .ok_or(UserspaceError::InvalidAddress)?;
     map_region(
         mapper,
         frame_allocator,
         physical_memory_offset,
-        code_base,
-        code_pages * 0x1000,
+        code_map_base,
+        code_map_size,
         code_flags(),
     )?;
 
-    // Erst pruefen, dann abbilden: ohne diese Grenze waechst ein zu grosser
-    // Datenanteil in Stapel oder Haufen des Prozesses hinein.
-    if !addr_space.data_fits(binary.data.len() as u64) {
+    // Daten- und Heapfenster sind fuer UserAddressSpace::range_* gueltige
+    // Zeigerbereiche. Deshalb muessen die kompletten Fenster gemappt sein,
+    // nicht nur die momentan belegten ELF-Datenbytes.
+    if !addr_space.data_fits(binary.data.len() as u64) || addr_space.data_size == 0 {
         return Err(UserspaceError::InvalidAddress);
     }
-
-    // Die Datenregion wird immer abgebildet, auch bei leerem Datensegment:
-    // sonst waere "Daten ohne NX" im Betrieb nicht messbar, weil die Seite
-    // schlicht fehlt. Der Inhalt wird weiterhin nur bei Bedarf kopiert.
-    let data_pages = ((binary.data.len() as u64 + 0xFFF) / 0x1000).max(1);
+    let data_map_base = addr_space.data_base & !0xFFF;
+    let data_map_end = addr_space
+        .data_base
+        .checked_add(addr_space.data_size)
+        .and_then(|end| end.checked_add(0xFFF))
+        .ok_or(UserspaceError::InvalidAddress)?
+        & !0xFFF;
+    let data_map_size = data_map_end
+        .checked_sub(data_map_base)
+        .filter(|size| *size > 0)
+        .ok_or(UserspaceError::InvalidAddress)?;
     map_region(
         mapper,
         frame_allocator,
         physical_memory_offset,
-        addr_space.data_base,
-        data_pages * 0x1000,
+        data_map_base,
+        data_map_size,
         data_flags(),
     )?;
 
-    let stack_pages = (addr_space.stack_size + 0xFFF) / 0x1000;
-    let stack_base = addr_space.stack_base - stack_pages * 0x1000;
+    if addr_space.heap_size == 0 {
+        return Err(UserspaceError::InvalidAddress);
+    }
+    let heap_map_base = addr_space.heap_base & !0xFFF;
+    let heap_map_end = addr_space
+        .heap_base
+        .checked_add(addr_space.heap_size)
+        .and_then(|end| end.checked_add(0xFFF))
+        .ok_or(UserspaceError::InvalidAddress)?
+        & !0xFFF;
+    let heap_map_size = heap_map_end
+        .checked_sub(heap_map_base)
+        .filter(|size| *size > 0)
+        .ok_or(UserspaceError::InvalidAddress)?;
+    map_region(
+        mapper,
+        frame_allocator,
+        physical_memory_offset,
+        heap_map_base,
+        heap_map_size,
+        data_flags(),
+    )?;
+
+    let stack_pages = addr_space.stack_size.div_ceil(0x1000);
+    if stack_pages == 0 {
+        return Err(UserspaceError::InvalidAddress);
+    }
+    let stack_base = addr_space
+        .stack_base
+        .checked_sub(stack_pages * 0x1000)
+        .ok_or(UserspaceError::InvalidAddress)?;
     map_region(
         mapper,
         frame_allocator,
@@ -400,8 +451,8 @@ pub unsafe fn map_user_binary(
     // Code is writable only during image installation. Drop W before
     // Ring-3 entry, so user code pages are strictly read-only+user (W^X).
     for page in Page::range_inclusive(
-        Page::<Size4KiB>::containing_address(VirtAddr::new(code_base)),
-        Page::<Size4KiB>::containing_address(VirtAddr::new(code_base + code_pages * 0x1000 - 1)),
+        Page::<Size4KiB>::containing_address(VirtAddr::new(code_map_base)),
+        Page::<Size4KiB>::containing_address(VirtAddr::new(code_map_base + code_map_size - 1)),
     ) {
         let flush = unsafe {
             mapper.update_flags(
