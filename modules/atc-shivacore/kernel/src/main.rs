@@ -160,6 +160,9 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     serial_println!("ShivaCore: GDT/IDT/PIC OK (K-Sprint 1).");
 
     let mut mapper = unsafe { memory::init(phys_mem_offset) };
+    // Der PTE-Walker liegt in der shivacore-Bibliothek und benoetigt denselben
+    // Bootloader-Offset wie der lokale Boot-Mapper.
+    shivacore::memory::set_physical_memory_offset(phys_mem_offset);
     // Adressraeume je Prozess: hier gemerkt, spaeter dem Scheduler uebergeben.
     let (boot_cr3_frame, boot_cr3_flags) = shivacore::addr_space::active();
     let cr3_total_before_test = boot_cr3_frame;
