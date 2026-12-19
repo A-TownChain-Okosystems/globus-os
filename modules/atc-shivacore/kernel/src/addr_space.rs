@@ -250,7 +250,10 @@ pub fn active_user_range_mapped(start: u64, len: usize, require_write: bool) -> 
         return false;
     };
     let (root_frame, _) = Cr3::read();
-    let Some(root_virtual) = offset.as_u64().checked_add(root_frame.start_address().as_u64()) else {
+    let Some(root_virtual) = offset
+        .as_u64()
+        .checked_add(root_frame.start_address().as_u64())
+    else {
         return false;
     };
     if !is_canonical_address(root_virtual) {
@@ -290,7 +293,10 @@ fn is_canonical_address(address: u64) -> bool {
 }
 
 #[cfg(feature = "x86-boot")]
-fn entry_allows_user(entry: &x86_64::structures::paging::page_table::PageTableEntry, write: bool) -> bool {
+fn entry_allows_user(
+    entry: &x86_64::structures::paging::page_table::PageTableEntry,
+    write: bool,
+) -> bool {
     let flags = entry.flags();
     flags.contains(PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE)
         && (!write || flags.contains(PageTableFlags::WRITABLE))
@@ -303,9 +309,12 @@ unsafe fn page_has_user_permissions(
     address: u64,
     require_write: bool,
 ) -> bool {
-    let page = x86_64::structures::paging::Page::<Size4KiB>::containing_address(VirtAddr::new(address));
+    let page =
+        x86_64::structures::paging::Page::<Size4KiB>::containing_address(VirtAddr::new(address));
     let p4e = &root[page.p4_index()];
-    if !entry_allows_user(p4e, require_write) || p4e.flags().contains(PageTableFlags::HUGE_PAGE) {
+    if !entry_allows_user(p4e, require_write)
+        || p4e.flags().contains(PageTableFlags::HUGE_PAGE)
+    {
         return false;
     }
     let Some(p3_virtual) = physical_memory_offset.as_u64().checked_add(p4e.addr().as_u64()) else {
@@ -316,7 +325,9 @@ unsafe fn page_has_user_permissions(
     }
     let p3 = unsafe { &*VirtAddr::new(p3_virtual).as_ptr::<PageTable>() };
     let p3e = &p3[page.p3_index()];
-    if !entry_allows_user(p3e, require_write) || p3e.flags().contains(PageTableFlags::HUGE_PAGE) {
+    if !entry_allows_user(p3e, require_write)
+        || p3e.flags().contains(PageTableFlags::HUGE_PAGE)
+    {
         return false;
     }
     let Some(p2_virtual) = physical_memory_offset.as_u64().checked_add(p3e.addr().as_u64()) else {
@@ -327,7 +338,9 @@ unsafe fn page_has_user_permissions(
     }
     let p2 = unsafe { &*VirtAddr::new(p2_virtual).as_ptr::<PageTable>() };
     let p2e = &p2[page.p2_index()];
-    if !entry_allows_user(p2e, require_write) || p2e.flags().contains(PageTableFlags::HUGE_PAGE) {
+    if !entry_allows_user(p2e, require_write)
+        || p2e.flags().contains(PageTableFlags::HUGE_PAGE)
+    {
         return false;
     }
     let Some(p1_virtual) = physical_memory_offset.as_u64().checked_add(p2e.addr().as_u64()) else {
