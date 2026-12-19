@@ -254,6 +254,9 @@ impl CapabilityTable {
         resource_id: u64,
         required: Rights,
     ) -> bool {
+        if required.is_empty() {
+            return false;
+        }
         self.by_pid
             .get(&pid)
             .map(|caps| {
@@ -272,6 +275,9 @@ impl CapabilityTable {
 
     /// Check capability by cap_id only (any resource type).
     pub fn check_any(&self, pid: Pid, cap_id: u64, required: Rights) -> bool {
+        if required.is_empty() {
+            return false;
+        }
         self.caps
             .get(&CapId(cap_id))
             .map(|cap| cap.owner == pid && cap.rights.has(required))
@@ -281,9 +287,9 @@ impl CapabilityTable {
     /// Wie `create`, erzwingt aber den SC-006-Rechtesatz des Ressourcentyps.
     ///
     /// Der Kernel vergibt fuer IRQ/Timer/Device genau den von SC-006
-    /// vorgeschriebenen Rechtesatz. Ein IRQ-Cap mit READ oder ein Device-Cap
-    /// mit WRITE wird abgelehnt (RightsExceeded), statt ein zu weites Cap zu
-    /// erzeugen; ein Teil-Satz wird auf den vollen Satz ergaenzt.
+    /// vorgeschriebenen Rechtesatz. Die Anfrage muss exakt diesem Satz
+    /// entsprechen; leere oder partielle Anfragen werden abgelehnt, statt
+    /// stillschweigend zu einer Vollberechtigung erweitert zu werden.
     pub fn create_typed(
         &mut self,
         owner: Pid,
@@ -299,7 +305,7 @@ impl CapabilityTable {
         // Angefragte Rechte ausserhalb des Satzes werden abgelehnt, nicht
         // stillschweigend beschnitten.
         let required = resource_type.required_rights();
-        if (rights.0 & !required.0) != 0 {
+        if rights != required {
             return Err(CapabilityError::RightsExceeded);
         }
         Ok(self.create(owner, resource_type, resource_id, required))
@@ -540,7 +546,12 @@ mod sc006_types {
     fn irq_cap_gets_subscribe_and_ack() {
         let mut t = CapabilityTable::new();
         let id = t
-            .create_typed(pid(1), ResourceType::Irq, 9, Rights::SUBSCRIBE)
+            .create_typed(
+                pid(1),
+                ResourceType::Irq,
+                9,
+                Rights::SUBSCRIBE | Rights::ACK,
+            )
             .expect("IRQ-Cap");
         assert_eq!(
             t.get(id).map(|c| c.rights),
@@ -552,7 +563,12 @@ mod sc006_types {
     fn timer_cap_gets_set_deadline_and_ack() {
         let mut t = CapabilityTable::new();
         let id = t
-            .create_typed(pid(1), ResourceType::Timer, 0, Rights::ACK)
+            .create_typed(
+                pid(1),
+                ResourceType::Timer,
+                0,
+                Rights::SET_DEADLINE | Rights::ACK,
+            )
             .expect("Timer-Cap");
         assert_eq!(
             t.get(id).map(|c| c.rights),
@@ -567,6 +583,34 @@ mod sc006_types {
             .create_typed(pid(1), ResourceType::Device, 0x1f, Rights::ACCESS)
             .expect("Device-Cap");
         assert_eq!(t.get(id).map(|c| c.rights), Some(Rights::ACCESS));
+    }
+
+    #[test]
+    fn typed_cap_rejects_empty_rights_instead_of_granting_full_authority() {
+        let mut t = CapabilityTable::new();
+        assert_eq!(
+            t.create_typed(pid(1), ResourceType::Irq, 9, Rights::NONE),
+            Err(CapabilityError::RightsExceeded)
+        );
+        assert_eq!(t.count(), 0, "leere Anfrage darf keine Capability erzeugen");
+    }
+
+    #[test]
+    fn typed_cap_rejects_partial_rights_instead_of_expanding_them() {
+        let mut t = CapabilityTable::new();
+        assert_eq!(
+            t.create_typed(pid(1), ResourceType::Irq, 9, Rights::SUBSCRIBE),
+            Err(CapabilityError::RightsExceeded)
+        );
+        assert_eq!(t.count(), 0, "partielle Anfrage darf keine Voll-Cap erzeugen");
+    }
+
+    #[test]
+    fn empty_required_rights_never_authorize_capability_checks() {
+        let mut t = CapabilityTable::new();
+        let id = t.create(pid(1), ResourceType::Memory, 0x1000, Rights::ALL);
+        assert!(!t.check(pid(1), ResourceType::Memory, 0x1000, Rights::NONE));
+        assert!(!t.check_any(pid(1), id.0, Rights::NONE));
     }
 
     #[test]
