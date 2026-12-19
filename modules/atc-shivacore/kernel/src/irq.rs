@@ -192,7 +192,12 @@ mod sc006_irq_delivery {
 
     fn irq_cap(table: &mut CapabilityTable, owner: u32, line: u64) -> crate::capability::CapId {
         table
-            .create_typed(pid(owner), ResourceType::Irq, line, Rights::NONE)
+            .create_typed(
+                pid(owner),
+                ResourceType::Irq,
+                line,
+                Rights::SUBSCRIBE | Rights::ACK,
+            )
             .expect("IRQ-Cap")
     }
 
