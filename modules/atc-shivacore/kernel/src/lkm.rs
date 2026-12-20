@@ -3613,8 +3613,7 @@ mod tests {
         let mut reg = ModuleRegistry::new();
         let exporter = ModuleDescriptor::new("exporter", "1.0.0")
             .with_export("owned_symbol", SymbolType::Function);
-        let importer = ModuleDescriptor::new("importer", "1.0.0")
-            .import_symbol("owned_symbol");
+        let importer = ModuleDescriptor::new("importer", "1.0.0").import_symbol("owned_symbol");
 
         reg.register(exporter).unwrap();
         reg.register(importer).unwrap();
