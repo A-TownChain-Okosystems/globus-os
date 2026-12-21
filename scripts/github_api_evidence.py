@@ -66,6 +66,12 @@ class GitHubAPI:
                 status = exc.code
                 body = exc.read()
                 headers = exc.headers
+                error_body = body.decode("utf-8", "replace")
+                self.request_log.append({
+                    "url": url, "http_status": status, "timestamp": timestamp,
+                    "error_body": error_body[:4000],
+                    "error_body_truncated": len(error_body) > 4000,
+                })
                 if status in TRANSIENT_STATUS or (
                     status == 403 and headers and
                     (headers.get("Retry-After") or headers.get("X-RateLimit-Remaining") == "0")
@@ -79,12 +85,12 @@ class GitHubAPI:
                         self.sleeper(min(8, max(0, delay)))
                         attempt += 1
                         continue
-                self.request_log.append({
-                    "url": url, "http_status": status, "timestamp": timestamp,
-                    "error_body": body.decode("utf-8", "replace")[:2000],
-                })
                 raise EvidenceError(f"ERROR / UNKNOWN: GitHub HTTP {status}: {body.decode('utf-8', 'replace')[:500]}")
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                self.request_log.append({
+                    "url": url, "http_status": None, "timestamp": timestamp,
+                    "transport_error": str(exc),
+                })
                 if attempt < self.retries:
                     self.sleeper(min(8, 2 ** attempt))
                     attempt += 1
@@ -171,8 +177,13 @@ class GitHubAPI:
 def validate_run_evidence(api, repo, run_id, expected_sha, expected_branch, expected_workflow_id=None):
     if not re.fullmatch(r"[0-9a-f]{40}", expected_sha or ""):
         raise EvidenceError("ERROR / UNKNOWN: expected SHA must be a full 40-character commit")
-    if not repo or "/" not in repo or not run_id:
-        raise EvidenceError("ERROR / UNKNOWN: repository or run ID missing")
+    if (
+        not repo or len(repo.split("/")) != 2 or
+        not str(run_id or "").isdigit() or
+        not expected_branch or
+        expected_workflow_id is None or not str(expected_workflow_id).isdigit()
+    ):
+        raise EvidenceError("ERROR / UNKNOWN: repository, numeric run/workflow ID, or expected branch missing")
     run_url = f"{API_ROOT}/repos/{repo}/actions/runs/{int(run_id)}"
     run, _ = api._request(run_url)
     if not isinstance(run, dict):
@@ -292,10 +303,17 @@ def main():
         )
         return 0
     except PendingEvidence as exc:
-        print(str(exc), file=sys.stderr)
+        print(json.dumps({
+            "outcome": "PENDING", "error": str(exc),
+            "requests": api.request_log if "api" in locals() else [],
+        }, indent=2), file=sys.stderr)
         return 3
     except EvidenceError as exc:
-        print(str(exc), file=sys.stderr)
+        print(json.dumps({
+            "outcome": "EMPTY / INCOMPLETE" if str(exc).startswith(("EMPTY", "INCOMPLETE")) else "ERROR / UNKNOWN",
+            "error": str(exc),
+            "requests": api.request_log if "api" in locals() else [],
+        }, indent=2), file=sys.stderr)
         return 2
 
 
