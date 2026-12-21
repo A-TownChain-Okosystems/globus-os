@@ -59,6 +59,20 @@ class GitHubAPIEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceError, "empty"):
             self.validate(api)
 
+    def test_contract_permitted_zero_results_are_distinct(self):
+        api, _ = self.api([FakeResponse({"total_count": 0, "items": []})])
+        items, meta = api.get_paginated(
+            "https://api.github.com/repos/example/repo/labels?per_page=100&page=1",
+            "items", allow_zero=True,
+        )
+        self.assertEqual(items, [])
+        self.assertEqual(meta["expected_total"], 0)
+
+    def test_required_count_cannot_be_omitted(self):
+        api, _ = self.api([FakeResponse(good_run()), FakeResponse({"jobs": good_jobs()["jobs"]})])
+        with self.assertRaisesRegex(EvidenceError, "missing total_count"):
+            self.validate(api)
+
     def test_empty_object_and_wrong_json_type_fail_closed(self):
         for payload in ({}, [], {"jobs": "not-a-list"}):
             api, _ = self.api([FakeResponse(good_run()), FakeResponse(payload)])
@@ -132,6 +146,18 @@ class GitHubAPIEvidenceTests(unittest.TestCase):
         )
         api, _ = self.api([first])
         with self.assertRaisesRegex(EvidenceError, "endpoint drift"):
+            api.get_paginated(
+                "https://api.github.com/repos/example/repo/actions/runs/77/jobs?per_page=100&page=1",
+                "jobs",
+            )
+
+    def test_pagination_query_filter_drift_fails(self):
+        first = FakeResponse(
+            {"total_count": 2, "jobs": [good_jobs()["jobs"][0]]},
+            {"Link": '<https://api.github.com/repos/example/repo/actions/runs/77/jobs?per_page=50&page=2>; rel="next"'},
+        )
+        api, _ = self.api([first])
+        with self.assertRaisesRegex(EvidenceError, "query drift"):
             api.get_paginated(
                 "https://api.github.com/repos/example/repo/actions/runs/77/jobs?per_page=100&page=1",
                 "jobs",
