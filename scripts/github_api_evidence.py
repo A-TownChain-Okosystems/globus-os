@@ -71,8 +71,12 @@ class GitHubAPI:
                     (headers.get("Retry-After") or headers.get("X-RateLimit-Remaining") == "0")
                 ):
                     if attempt < self.retries:
-                        delay = min(8, int(headers.get("Retry-After", 2 ** attempt))) if headers else 2 ** attempt
-                        self.sleeper(delay)
+                        retry_after = headers.get("Retry-After") if headers else None
+                        try:
+                            delay = int(retry_after) if retry_after is not None else 2 ** attempt
+                        except (TypeError, ValueError):
+                            delay = 2 ** attempt
+                        self.sleeper(min(8, max(0, delay)))
                         attempt += 1
                         continue
                 self.request_log.append({
