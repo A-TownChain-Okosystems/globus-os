@@ -153,7 +153,7 @@ class GitHubAPI:
                 or not current_page[0].isdigit()
                 or int(current_page[0]) != expected_page
             ):
-                raise EvidenceError("ERROR / UNKNOWN: pagination filter/page sequence drift detected")
+                raise EvidenceError("ERROR / UNKNOWN: pagination query drift or page sequence error")
             data, headers = self._request(current)
             if not isinstance(data, dict):
                 raise EvidenceError("ERROR / UNKNOWN: expected JSON object")
