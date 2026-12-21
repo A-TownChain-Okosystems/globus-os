@@ -136,6 +136,12 @@ class GitHubAPI:
                 origin.scheme, origin.netloc, origin.path
             ):
                 raise EvidenceError("ERROR / UNKNOWN: pagination endpoint drift detected")
+            original_query = urllib.parse.parse_qs(origin.query, keep_blank_values=True)
+            current_query = urllib.parse.parse_qs(parsed_current.query, keep_blank_values=True)
+            original_query.pop("page", None)
+            current_page = current_query.pop("page", ["1"])
+            if current_query != original_query or not current_page[0].isdigit():
+                raise EvidenceError("ERROR / UNKNOWN: pagination filter/query drift detected")
             data, headers = self._request(current)
             if not isinstance(data, dict):
                 raise EvidenceError("ERROR / UNKNOWN: expected JSON object")
@@ -194,9 +200,18 @@ def validate_run_evidence(api, repo, run_id, expected_sha, expected_branch, expe
 
     jobs_url = f"{API_ROOT}/repos/{repo}/actions/runs/{int(run_id)}/jobs?per_page=100&page=1"
     jobs, pagination = api.get_paginated(jobs_url, "jobs", allow_zero=False)
+    if pagination["expected_total"] is None:
+        raise EvidenceError("ERROR / UNKNOWN: jobs response missing total_count")
     job_evidence = []
     for job in jobs:
-        if not isinstance(job, dict) or not all(k in job for k in ("id", "name", "status", "conclusion", "steps")):
+        if (
+            not isinstance(job, dict)
+            or not all(k in job for k in ("id", "name", "status", "conclusion", "steps"))
+            or not isinstance(job["id"], int)
+            or not isinstance(job["name"], str) or not job["name"]
+            or not isinstance(job["status"], str)
+            or not isinstance(job["steps"], list)
+        ):
             raise EvidenceError("ERROR / UNKNOWN: malformed job object")
         if job["status"] != "completed":
             raise PendingEvidence(f"PENDING: job {job.get('name')} status={job['status']}")
@@ -209,7 +224,13 @@ def validate_run_evidence(api, repo, run_id, expected_sha, expected_branch, expe
             raise EvidenceError(f"EMPTY / INCOMPLETE: job {job.get('name')} has no step evidence")
         step_evidence = []
         for step in steps:
-            if not isinstance(step, dict) or not all(k in step for k in ("name", "status", "conclusion", "number")):
+            if (
+                not isinstance(step, dict)
+                or not all(k in step for k in ("name", "status", "conclusion", "number"))
+                or not isinstance(step["number"], int)
+                or not isinstance(step["name"], str) or not step["name"]
+                or not isinstance(step["status"], str)
+            ):
                 raise EvidenceError(f"ERROR / UNKNOWN: malformed step in job {job.get('name')}")
             if step["status"] != "completed":
                 raise PendingEvidence(
