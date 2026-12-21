@@ -1,0 +1,50 @@
+name: Completed Workflow Evidence Validation
+
+on:
+  pull_request:
+    paths:
+      - "scripts/github_api_evidence.py"
+      - "scripts/test_github_api_evidence.py"
+      - ".github/workflows/governance-evidence.yml"
+  workflow_run:
+    workflows: ["Repository Governance (ATC-STD-201/202/203)"]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  unit-tests:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python API evidence regression tests
+        run: python3 -m unittest discover -s scripts -p 'test_github_api_evidence.py' -v
+
+  validate-completed-run:
+    if: github.event_name == 'workflow_run'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Validate exact-SHA Run to Job to Step evidence
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.event.workflow_run.repository.full_name }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          EXPECTED_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          EXPECTED_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EXPECTED_WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          EVIDENCE_OUTPUT: github-api-evidence.json
+        run: python3 scripts/github_api_evidence.py
+      - name: Upload validated evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: github-api-evidence-${{ github.event.workflow_run.id }}
+          path: github-api-evidence.json
+          if-no-files-found: error
+          retention-days: 90
