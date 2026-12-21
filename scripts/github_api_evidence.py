@@ -129,6 +129,7 @@ class GitHubAPI:
         origin = urllib.parse.urlparse(url)
         items = []
         page = 0
+        expected_page = 1
         expected_total = None
         current = url
         seen = set()
@@ -146,8 +147,13 @@ class GitHubAPI:
             current_query = urllib.parse.parse_qs(parsed_current.query, keep_blank_values=True)
             original_query.pop("page", None)
             current_page = current_query.pop("page", ["1"])
-            if current_query != original_query or not current_page[0].isdigit():
-                raise EvidenceError("ERROR / UNKNOWN: pagination filter/query drift detected")
+            if (
+                current_query != original_query
+                or len(current_page) != 1
+                or not current_page[0].isdigit()
+                or int(current_page[0]) != expected_page
+            ):
+                raise EvidenceError("ERROR / UNKNOWN: pagination filter/page sequence drift detected")
             data, headers = self._request(current)
             if not isinstance(data, dict):
                 raise EvidenceError("ERROR / UNKNOWN: expected JSON object")
@@ -165,6 +171,7 @@ class GitHubAPI:
                 raise EvidenceError("EMPTY / INCOMPLETE: unexpected empty page")
             items.extend(batch)
             current = self._next_link(headers)
+            expected_page += 1
         if not items and not allow_zero:
             raise EvidenceError("EMPTY / INCOMPLETE: required evidence collection is empty")
         if expected_total is not None and len(items) != expected_total:
