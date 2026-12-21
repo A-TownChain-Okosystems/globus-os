@@ -98,6 +98,8 @@ class GitHubAPI:
                 raise EvidenceError(f"ERROR / UNKNOWN: retry exhaustion after HTTP {status}")
             if status < 200 or status >= 300:
                 raise EvidenceError(f"ERROR / UNKNOWN: GitHub HTTP {status}")
+            if not body:
+                raise EvidenceError("EMPTY / INCOMPLETE: empty HTTP response body")
             try:
                 data = json.loads(body.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -114,6 +116,7 @@ class GitHubAPI:
         return None
 
     def get_paginated(self, url, collection_key, allow_zero=False):
+        origin = urllib.parse.urlparse(url)
         items = []
         page = 0
         expected_total = None
@@ -124,6 +127,11 @@ class GitHubAPI:
             if page > MAX_PAGES or current in seen:
                 raise EvidenceError("INCOMPLETE: pagination limit or cycle detected")
             seen.add(current)
+            parsed_current = urllib.parse.urlparse(current)
+            if (parsed_current.scheme, parsed_current.netloc, parsed_current.path) != (
+                origin.scheme, origin.netloc, origin.path
+            ):
+                raise EvidenceError("ERROR / UNKNOWN: pagination endpoint drift detected")
             data, headers = self._request(current)
             if not isinstance(data, dict):
                 raise EvidenceError("ERROR / UNKNOWN: expected JSON object")
