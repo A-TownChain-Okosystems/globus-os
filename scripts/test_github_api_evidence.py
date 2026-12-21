@@ -120,6 +120,23 @@ class GitHubAPIEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceError, "retrieved 1"):
             self.validate(api)
 
+    def test_empty_http_body_is_incomplete(self):
+        api, _ = self.api([FakeResponse(b"")])
+        with self.assertRaisesRegex(EvidenceError, "empty HTTP response body"):
+            api._request("https://api.github.com/test")
+
+    def test_pagination_endpoint_drift_fails(self):
+        first = FakeResponse(
+            {"total_count": 2, "jobs": [good_jobs()["jobs"][0]]},
+            {"Link": '<https://api.github.com/repos/other/repo/actions/runs/77/jobs?page=2>; rel="next"'},
+        )
+        api, _ = self.api([first])
+        with self.assertRaisesRegex(EvidenceError, "endpoint drift"):
+            api.get_paginated(
+                "https://api.github.com/repos/example/repo/actions/runs/77/jobs?per_page=100&page=1",
+                "jobs",
+            )
+
     def test_malformed_json_fails(self):
         api, _ = self.api([FakeResponse(b"{not-json")])
         with self.assertRaisesRegex(EvidenceError, "malformed JSON"):
