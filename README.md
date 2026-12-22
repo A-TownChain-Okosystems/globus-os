@@ -104,6 +104,47 @@ UEFI / firmware
  → Aurora / desktop / applications
 ```
 
+## Repository structure
+
+```text
+system/     GlobusOS subsystem crates (library contracts and services)
+modules/    ShivaCore kernel, boot image builder, edition modules
+sdk/        application SDK
+docs/       normative documentation, audits and inventories
+scripts/    build, boot and verification helpers
+tests/      workspace-level test assets
+```
+
+## Requirements
+
+The pinned toolchain in `rust-toolchain.toml` is the supported one; the repository's CI runs on it. The kernel image builder additionally needs nightly, which is why `modules/atc-shivacore/boot` is excluded from the workspace instead of dragging every workspace build into a nightly toolchain.
+
+## Build and test
+
+```bash
+cargo fmt --all -- --check
+cargo check --workspace --all-targets
+cargo test --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+These four commands are the gates the repository's workflows run, and they are runnable locally on a normal host build. Exact pass counts are not repeated here: they change with every commit, and the authoritative record for a given commit is its CI run and the audit documents in `docs/audits/`.
+
+## Kernel image and boot smoke test
+
+The kernel image is built separately from the workspace, because the boot image builder depends on the `bootloader` crate, whose build script requires nightly:
+
+```bash
+RUSTFLAGS='-C target-cpu=x86-64 --cfg curve25519_dalek_backend="serial" --cfg chacha20_force_soft' \
+  cargo +nightly build -p shivacore --release --target x86_64-unknown-none --features x86-boot
+
+(cd modules/atc-shivacore/boot && cargo +nightly build --release)
+modules/atc-shivacore/boot/target/release/boot \
+  target/x86_64-unknown-none/release/shivacore images
+```
+
+Expected result: an `x86_64-unknown-none` kernel ELF plus `images/shivacore-bios.img` and `images/shivacore-uefi.img`. `scripts/qemu_boot.sh` performs the same steps and boots both images in QEMU, checking the serial log for the boot markers. The smoke test proves that the kernel reaches its boot milestones; it does not exercise PCI, MMIO, IOMMU, MSI or NVMe device models.
+
 ## Architecture and governance
 
 See [`docs/SYSTEM_ARCHITECTURE.md`](docs/SYSTEM_ARCHITECTURE.md) for the normative system decomposition and trust boundaries and [`docs/OS_STANDARD_COMPONENTS.md`](docs/OS_STANDARD_COMPONENTS.md) for complete OS component coverage. Development follows `ATC-STD-000` and the applicable organization standards. `APPROVED`, `IMPLEMENTED`, `AUDITED` and `PRODUCTION_READY` remain independent states.
@@ -124,235 +165,20 @@ The VM remains the boundary between chain execution and the Rust system/network 
 
 Security-sensitive issues must not be disclosed through public GitHub Issues. Follow `SECURITY.md` and the organization disclosure process.
 
-## License
+## Documentation and canonical status
 
-Apache License 2.0. See [`LICENSE`](LICENSE).
-
-
-
-
-
-
-
-
-
-## Overview
-GlobusOS is the operating-system userspace layer built on ShivaCore.
-
-## Purpose
-Provides the user-facing OS services, identity, wallet, applications and system integration required by the A-TownChain ecosystem.
-
-## Status
-**Status:** `development`  
-**Version:** `0.1.0`
-
-## Architecture
-Components include the system services, ShivaCore integration modules and SDK. Data flow and dependencies are defined by the workspace manifests and canonical architecture documentation.
-
-## Features
-- Identity and wallet integration
-- System services and media
-- ShivaCore integration
-- Application SDK
-
-## Repository Structure
-```text
-├── system
-├── modules
-├── sdk
-├── scripts
-├── docs
-└── tests
-```
-
-## Requirements
-Rust stable and the repository's workspace toolchain are required.
-
-## Installation
-```bash
-git clone https://github.com/A-TownChain-Okosystems/globus-os.git
-cd globus-os
-cargo check -p shivacore -p shivacore-service-space
-```
-`cargo check --workspace` is not usable in this repository for the same reason the
-workspace-wide test command is not: the bare-metal crate's `bootloader` dependency has
-no host build.
-
-## Configuration
-Configuration is defined by the workspace manifests and system-specific configuration files.
-
-## Usage
-Build and test the workspace with Cargo commands documented by the repository workflows.
-
-## Development
-```bash
-cargo fmt --all -- --check
-cargo check --workspace
-cargo clippy -p shivacore -p shivacore-service-space --all-targets -- -D warnings
-```
-
-The push and pull request workflows run the same gates. They currently cannot start
-because the GitHub account's e-mail address is unverified; the commands above are the
-local equivalent.
-
-## Testing
-```bash
-cargo test --workspace --all-targets      # 1687 tests, alle Crates
-cargo test -p shivacore --lib             # 698 tests
-cargo test -p shivacore-service-space --lib  # 552 tests
-cargo test -p libshivacore                # 14 Tests (Syscall-ABI 2.0.0)
-```
-Expected result as of 2026-11-07: 1687 passed across 30 suites (targets), zero failures, run on
-the stable toolchain.
-
-Der Boot-Image-Builder (`modules/atc-shivacore/boot`) ist **kein Workspace-Mitglied**.
-Er haengt am `bootloader`-Crate, dessen Build-Skript Nightly verlangt; als Mitglied zog
-er frueher den kompletten Workspace in einen Nightly-Build und liess
-`cargo test --workspace` auf Stable abbrechen, bevor ein Test lief. Er wird deshalb in
-seinem Verzeichnis gebaut und erzeugt daraus die BIOS- und UEFI-Images:
-
-```bash
-RUSTFLAGS='-C target-cpu=x86-64 --cfg curve25519_dalek_backend="serial" --cfg chacha20_force_soft' \
-  cargo +nightly build -p shivacore --release --target x86_64-unknown-none --features x86-boot
-
-(cd modules/atc-shivacore/boot && cargo +nightly build --release)
-modules/atc-shivacore/boot/target/release/boot \
-  target/x86_64-unknown-none/release/shivacore images
-```
-Expected result: an `x86_64-unknown-none` kernel ELF plus `images/shivacore-bios.img` and
-`images/shivacore-uefi.img`. `scripts/qemu_boot.sh` fuehrt dieselben Schritte aus und
-bootet beide Images.
-
-## Security
-
-Security-sensitive issues must not be disclosed through public GitHub Issues. Follow `SECURITY.md` and the organization disclosure process.
-
-## License
-
-Apache License 2.0. See [`LICENSE`](LICENSE).
-
-
-
-
-
-
-
-
-
-## Overview
-GlobusOS is the operating-system userspace layer built on ShivaCore.
-
-## Purpose
-Provides the user-facing OS services, identity, wallet, applications and system integration required by the A-TownChain ecosystem.
-
-## Status
-**Status:** `development`  
-**Version:** `0.1.0`
-
-## Architecture
-Components include the system services, ShivaCore integration modules and SDK. Data flow and dependencies are defined by the workspace manifests and canonical architecture documentation.
-
-## Features
-- Identity and wallet integration
-- System services and media
-- ShivaCore integration
-- Application SDK
-
-## Repository Structure
-```text
-├── system
-├── modules
-├── sdk
-├── scripts
-├── docs
-└── tests
-```
-
-## Requirements
-Rust stable and the repository's workspace toolchain are required.
-
-## Installation
-```bash
-git clone https://github.com/A-TownChain-Okosystems/globus-os.git
-cd globus-os
-cargo check -p shivacore -p shivacore-service-space
-```
-`cargo check --workspace` is not usable in this repository for the same reason the
-workspace-wide test command is not: the bare-metal crate's `bootloader` dependency has
-no host build.
-
-## Configuration
-Configuration is defined by the workspace manifests and system-specific configuration files.
-
-## Usage
-Build and test the workspace with Cargo commands documented by the repository workflows.
-
-## Development
-```bash
-cargo fmt --all -- --check
-cargo check --workspace
-cargo clippy -p shivacore -p shivacore-service-space --all-targets -- -D warnings
-```
-
-The push and pull request workflows run the same gates. They currently cannot start
-because the GitHub account's e-mail address is unverified; the commands above are the
-local equivalent.
-
-## Testing
-```bash
-cargo test -p shivacore --lib               # 574 tests
-cargo test -p shivacore-service-space --lib # 552 tests
-```
-Expected result: 574 passed in `shivacore` and 552 passed in `shivacore-service-space`,
-zero failures, as of 2026-11-06.
-
-`cargo test --workspace --all-targets` is not a usable gate here: the bare-metal crate
-pulls in `bootloader`, whose build script does not run for a host test build, so the
-command aborts before a single test executes. The kernel image is built separately:
-
-```bash
-RUSTFLAGS='-C target-cpu=x86-64 --cfg curve25519_dalek_backend="serial"' \
-  cargo +nightly build -p shivacore --release --target x86_64-unknown-none --features x86-boot
-```
-Expected result: an `x86_64-unknown-none` kernel ELF, about 145 KB. A QEMU boot run is
-not part of the current evidence.
-
-## Security
-Security issues must not be disclosed publicly; use the repository's official security reporting process and ATC-STD-203.
-
-## Documentation
-Canonical documentation is maintained in `docs/` and the repository's governance files.
-
-## Governance
-Changes follow ATC governance, evidence and review requirements.
-
-## Standards & Compliance
-Applicable standards include ATC-STD-000, ATC-STD-201, ATC-STD-202 and ATC-STD-203.
-
-## Roadmap
-See `ROADMAP.md` for the canonical development roadmap.
-
-## Contributing
-Contributions must pass the applicable CI and governance gates.
-
-## License
-Apache-2.0.
-
-## Maintainers
-A-TownChain-Okosystems / ShivaCoreDev.
-
-## Repository Metadata
-Canonical repository: `A-TownChain-Okosystems/globus-os`.
-
-## Canonical status and inventories
-
-Use these documents together; they have different purposes:
+Canonical documentation is maintained in `docs/` and the repository's governance files. Use these documents together; they have different purposes:
 
 - [Implementation status and release gates](docs/IMPLEMENTATION_STATUS.md) — current declared state, blockers, acceptance checkpoints, and exact-SHA evidence requirements.
 - [Component and function catalog](docs/COMPONENT_FUNCTION_CATALOG.md) — subsystem ownership, responsibility, declared state, and verification boundary.
 - [Standard OS component coverage](docs/OS_STANDARD_COMPONENTS.md) — breadth/coverage baseline, not a claim of completed implementation.
 - [System architecture](docs/SYSTEM_ARCHITECTURE.md) — normative decomposition and trust boundaries.
+- [Hardware P0 inventory](docs/HARDWARE_P0_INVENTORY.md) — open hardware blockers with their file-level scope.
+- [Audits](docs/audits/) — exact-SHA findings, including `GOS-PCI-001` (PCIe resource manager and MMIO foundation) and `GOS-PCI-002` (PCIe hardware enablement).
 - [Roadmap](ROADMAP.md) — milestone ordering and planned work.
-- [CI root-cause register PR #52](https://github.com/A-TownChain-Okosystems/globus-os/pull/52) — exact-head failure findings for selected open PRs; the register remains a draft proposal until merged.
 
 **Evidence rule:** implementation, verification, and residual risk are separate states. Never mark a subsystem verified solely because its interface exists or a different commit passed CI.
+
+## License
+
+Apache License 2.0. See [`LICENSE`](LICENSE).

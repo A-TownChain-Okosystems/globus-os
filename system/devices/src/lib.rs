@@ -46,6 +46,8 @@ pub mod nvme_driver;
 pub mod nvme_mmio;
 /// PCI-Konfigurationsraum und Geraeteerkennung.
 pub mod pci;
+/// Groessenermittlung einer BAR ueber den Konfigurationsvertrag.
+pub mod pci_bar_probe;
 /// Ressourcenverwaltung der PCI-BARs.
 pub mod pci_resource;
 /// Erkannte Geraete und Treiberbindung.
