@@ -35,7 +35,9 @@ use crate::pci::{
     BarKind, MAX_BAR_INDEX, PciAddress, PciBar, PciConfigAccess, PciError, validate_bar,
 };
 
-/// Erstes BAR-Register im Konfigurationskopf (Typ 0 und Typ 1).
+/// Offset des Header-Type-Bytes im DWORD bei 0x0C.
+const HEADER_TYPE_REGISTER: u16 = 0x0C;
+/// Erstes BAR-Register im Konfigurationskopf.
 pub const BAR_BASE_OFFSET: u16 = 0x10;
 
 /// Wert, mit dem eine BAR beschrieben wird, um ihre Groesse zu erfahren.
@@ -58,6 +60,10 @@ pub enum BarProbeError {
     SizeNotDeterminable,
     /// Der BAR-Typ ist reserviert (Bits 2:1 = 01 oder 11).
     ReservedBarType,
+    /// Der PCI-Header-Typ ist nicht unterstuetzt.
+    UnsupportedHeaderType(u8),
+    /// Der Header besitzt an diesem Index keine BAR.
+    BarIndexOutOfRange,
     /// Eine 64-Bit-BAR im letzten Slot haette keinen oberen Partner.
     MissingUpperHalf,
     /// Der vorgefundene Wert liess sich nicht zurueckschreiben.
@@ -66,10 +72,27 @@ pub enum BarProbeError {
     Invalid(PciError),
 }
 
-/// Offset des BAR-Registers `index`.
-fn register_offset(index: u8) -> Result<u16, BarProbeError> {
-    if index > MAX_BAR_INDEX {
-        return Err(BarProbeError::Invalid(PciError::InvalidBar));
+/// Anzahl der BAR-Slots aus dem tatsaechlichen PCI-Header-Typ.
+fn bar_slot_count<A: PciConfigAccess>(
+    access: &A,
+    address: PciAddress,
+) -> Result<u8, BarProbeError> {
+    let header = access
+        .read_u32(address, HEADER_TYPE_REGISTER)
+        .map_err(BarProbeError::Access)?;
+    let header_type = ((header >> 16) as u8) & 0x7F;
+    match header_type {
+        0 => Ok(6), // Endpoint / normaler Header
+        1 => Ok(2), // PCI-to-PCI Bridge
+        2 => Ok(1), // CardBus Bridge
+        other => Err(BarProbeError::UnsupportedHeaderType(other)),
+    }
+}
+
+/// Offset des BAR-Registers `index`, begrenzt auf den Header.
+fn register_offset(index: u8, slot_count: u8) -> Result<u16, BarProbeError> {
+    if index >= slot_count || index > MAX_BAR_INDEX {
+        return Err(BarProbeError::BarIndexOutOfRange);
     }
     Ok(BAR_BASE_OFFSET + u16::from(index) * 4)
 }
@@ -85,13 +108,20 @@ fn probe_register<A: PciConfigAccess>(
     offset: u16,
     original: u32,
 ) -> Result<u32, BarProbeError> {
-    access
-        .write_u32(address, offset, ALL_ONES)
-        .map_err(BarProbeError::Access)?;
-    let mask = access.read_u32(address, offset);
+    // Selbst bei einem fehlgeschlagenen Probe-Write wird die urspruengliche
+    // Konfiguration zurueckgeschrieben: ein Backend kann einen Fehler erst
+    // melden, nachdem ein Teil des Zugriffs bereits wirksam wurde.
+    let write_result = access.write_u32(address, offset, ALL_ONES);
+    let mask = if write_result.is_ok() {
+        Some(access.read_u32(address, offset))
+    } else {
+        None
+    };
     let restored = access.write_u32(address, offset, original);
     restored.map_err(|_| BarProbeError::RestoreFailed)?;
-    mask.map_err(BarProbeError::Access)
+    write_result.map_err(BarProbeError::Access)?;
+    mask.expect("Maske wird nur nach erfolgreichem Probe-Write gelesen")
+        .map_err(BarProbeError::Access)
 }
 
 /// Ermittelt Groesse, Art und Basis einer BAR.
@@ -116,7 +146,8 @@ pub fn probe_bar<A: PciConfigAccess>(
     if !address.valid() {
         return Err(BarProbeError::Access(PciError::InvalidAddress));
     }
-    let offset = register_offset(index)?;
+    let slot_count = bar_slot_count(access, address)?;
+    let offset = register_offset(index, slot_count)?;
     let original = access
         .read_u32(address, offset)
         .map_err(BarProbeError::Access)?;
@@ -160,15 +191,24 @@ pub fn probe_bar<A: PciConfigAccess>(
         (0, u64::from(original & address_bits))
     };
 
+    // Die unteren Attributbits werden auch waehrend des Groessenlaufs
+    // zurueckgegeben. Sie sind keine Adressbits und muessen vor der
+    // Zweierkomplement-Groessenberechnung entfernt werden.
+    let address_mask = match kind {
+        BarKind::Io => low_mask & IO_ADDRESS_BITS,
+        BarKind::Memory32 | BarKind::Memory64 => low_mask & MEMORY_ADDRESS_BITS,
+    };
     // Bits oberhalb der Breite einer 32-Bit- oder Port-BAR gehoeren nicht zu
     // ihrer Adresse und zaehlen deshalb als nicht schreibbar.
     let size_mask = match kind {
-        BarKind::Memory64 => (u64::from(upper_mask) << 32) | u64::from(low_mask),
-        BarKind::Memory32 | BarKind::Io => 0xFFFF_FFFF_0000_0000 | u64::from(low_mask),
+        BarKind::Memory64 => (u64::from(upper_mask) << 32) | u64::from(address_mask),
+        BarKind::Memory32 | BarKind::Io => {
+            0xFFFF_FFFF_0000_0000 | u64::from(address_mask)
+        }
     };
-    // Ein Geraet, das den Groessenlauf ignoriert, liest 0xFFFF_FFFF zurueck;
-    // eines ohne schreibbare Adressbits liest 0. Aus beidem folgt keine Groesse.
-    if size_mask == u64::MAX || (low_mask == 0 && upper_mask == 0) {
+    // Ein Geraet, das den Groessenlauf ignoriert, liefert nach Abzug der
+    // Attributbits weiterhin eine Vollmaske; ohne Adressbits bleibt 0.
+    if size_mask == u64::MAX || (address_mask == 0 && upper_mask == 0) {
         return Err(BarProbeError::SizeNotDeterminable);
     }
     let size = (!size_mask).wrapping_add(1);
@@ -197,9 +237,13 @@ pub fn probe_bars<A: PciConfigAccess>(
     access: &mut A,
     address: PciAddress,
 ) -> Result<Vec<PciBar>, BarProbeError> {
+    if !address.valid() {
+        return Err(BarProbeError::Access(PciError::InvalidAddress));
+    }
+    let slot_count = bar_slot_count(access, address)?;
     let mut bars = Vec::new();
     let mut index = 0u8;
-    while index <= MAX_BAR_INDEX {
+    while index < slot_count {
         match probe_bar(access, address, index) {
             Ok(bar) => {
                 let slots = if bar.kind == BarKind::Memory64 { 2 } else { 1 };
@@ -276,7 +320,15 @@ mod tests {
                 return if self.deaf {
                     ALL_ONES
                 } else {
-                    self.mask() as u32
+                    let attributes = match self.kind {
+                        BarKind::Io => 0x1,
+                        BarKind::Memory32 => 0x0,
+                        BarKind::Memory64 => 0x4,
+                    };
+                    (self.mask() as u32 & match self.kind {
+                        BarKind::Io => IO_ADDRESS_BITS,
+                        BarKind::Memory32 | BarKind::Memory64 => MEMORY_ADDRESS_BITS,
+                    }) | attributes
                 };
             }
             if let Some(raw) = self.raw_low {
@@ -315,6 +367,7 @@ mod tests {
         fail_write_at: Cell<Option<u16>>,
         fail_restore_at: Cell<Option<u16>>,
         fail_mask_read: Cell<bool>,
+        header_type: Cell<u8>,
     }
 
     impl FakeConfig {
@@ -326,6 +379,7 @@ mod tests {
                 fail_write_at: Cell::new(None),
                 fail_restore_at: Cell::new(None),
                 fail_mask_read: Cell::new(false),
+                header_type: Cell::new(0),
             }
         }
 
@@ -361,6 +415,9 @@ mod tests {
         fn read_u32(&self, address: PciAddress, offset: u16) -> Result<u32, PciError> {
             if address != self.address {
                 return Err(PciError::InvalidAddress);
+            }
+            if offset == HEADER_TYPE_REGISTER {
+                return Ok(u32::from(self.header_type.get()) << 16);
             }
             let bars = self.bars.borrow();
             if self.fail_mask_read.get() && bars.iter().any(|bar| bar.probing) {
@@ -619,5 +676,54 @@ mod tests {
             0,
             "kein Schreibzugriff auf eine ungueltige Adresse"
         );
+    }
+
+    #[test]
+    fn pci_probe_016_header_type_limits_bar_slots_for_pci_bridge() {
+        let mut config = FakeConfig::new(vec![
+            FakeBar::memory32(0, 0xFE00_0000, 0x1000),
+            FakeBar::memory32(2, 0xFE10_0000, 0x1000),
+        ]);
+        config.header_type.set(1);
+        let bars = probe_bars(&mut config, FUNCTION).expect("Bridge-BARs");
+        assert_eq!(bars.iter().map(|bar| bar.index).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(
+            probe_bar(&mut config, FUNCTION, 2),
+            Err(BarProbeError::BarIndexOutOfRange)
+        );
+    }
+
+    #[test]
+    fn pci_probe_017_cardbus_header_exposes_only_one_bar() {
+        let mut config = FakeConfig::new(vec![
+            FakeBar::memory32(0, 0xFE00_0000, 0x1000),
+            FakeBar::memory32(1, 0xFE10_0000, 0x1000),
+        ]);
+        config.header_type.set(2);
+        let bars = probe_bars(&mut config, FUNCTION).expect("CardBus-BAR");
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].index, 0);
+    }
+
+    #[test]
+    fn pci_probe_018_rejects_unknown_header_type_without_probing() {
+        let mut config = FakeConfig::new(vec![FakeBar::memory32(0, 0xFE00_0000, 0x1000)]);
+        config.header_type.set(3);
+        assert_eq!(
+            probe_bars(&mut config, FUNCTION),
+            Err(BarProbeError::UnsupportedHeaderType(3))
+        );
+        assert_eq!(config.writes(), 0);
+    }
+
+    #[test]
+    fn pci_probe_019_probe_mask_attribute_bits_do_not_change_bar_size() {
+        let mut memory = FakeConfig::new(vec![FakeBar::memory32(0, 0xFE00_0000, 0x4000)]);
+        let bar = probe_bar(&mut memory, FUNCTION, 0).expect("Memory-BAR");
+        assert_eq!(bar.size, 0x4000);
+
+        let mut io = FakeConfig::new(vec![FakeBar::io(0, 0xC000, 0x100)]);
+        let bar = probe_bar(&mut io, FUNCTION, 0).expect("I/O-BAR");
+        assert_eq!(bar.size, 0x100);
     }
 }
