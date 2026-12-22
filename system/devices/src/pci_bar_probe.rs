@@ -206,9 +206,9 @@ pub fn probe_bar<A: PciConfigAccess>(
             0xFFFF_FFFF_0000_0000 | u64::from(address_mask)
         }
     };
-    // Ein Geraet, das den Groessenlauf ignoriert, liefert nach Abzug der
-    // Attributbits weiterhin eine Vollmaske; ohne Adressbits bleibt 0.
-    if size_mask == u64::MAX || (address_mask == 0 && upper_mask == 0) {
+    // Ein Geraet, das den Groessenlauf ignoriert, liefert rohe Vollbits
+    // einschliesslich der Attributpositionen. Vor dem Maskieren erkennen.
+    if low_mask == ALL_ONES || size_mask == u64::MAX || (address_mask == 0 && upper_mask == 0) {
         return Err(BarProbeError::SizeNotDeterminable);
     }
     let size = (!size_mask).wrapping_add(1);
