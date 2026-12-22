@@ -22,6 +22,14 @@ pub struct DmaRegion {
     pub writable: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Abbildung samt dem Geraet, dem sie gehoert.
+pub struct DmaMapping {
+    /// Abgebildete Region.
+    pub region: DmaRegion,
+    /// Geraet, das die Abbildung angefordert hat.
+    pub owner: DeviceId,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Fehler der IOMMU.
 pub enum IommuError {
     /// Die Region ist leer oder laeuft ueber.
@@ -34,28 +42,42 @@ pub enum IommuError {
     DeviceAlreadyAssigned,
     /// Das Geraet ist der Domain nicht zugeordnet.
     DeviceNotAssigned,
+    /// Zu dieser Adresse gibt es in der Domain keine Abbildung.
+    UnknownMapping,
 }
 
 /// Was ein Treiber mit einer DMA-Domain tun darf.
 ///
-/// Der Verwaltungspfad (`create_domain`, `assign_device`, `map`) liegt auf
+/// Der Verwaltungspfad (`create_domain`, `assign_device`) liegt auf
 /// [`SoftwareIommu`] und ist damit nicht Teil dessen, was ein Treiber ueber
-/// `&mut impl Iommu` erreichen kann. Eine Abbildung entsteht nur fuer ein
-/// Geraet, das der Domain zugeordnet ist.
+/// `&mut impl Iommu` erreichen kann. Jede Abbildung gehoert dem Geraet, das sie
+/// angefordert hat, und nur dieses Geraet kann sie wieder aufheben.
 pub trait Iommu {
     /// Bildet eine Region fuer ein Geraet in einer Domain ab.
     ///
     /// # Errors
     /// [`IommuError::DeviceNotAssigned`], wenn das Geraet der Domain nicht
-    /// zugeordnet ist, sonst wie [`SoftwareIommu::map`].
+    /// zugeordnet ist, [`IommuError::InvalidRegion`] bei unbrauchbarer Region,
+    /// [`IommuError::MappingDenied`] bei Ueberlappung.
     fn map_for(
         &mut self,
         device: DeviceId,
         domain: DmaDomainId,
         region: DmaRegion,
     ) -> Result<(), IommuError>;
-    /// Hebt die Abbildung an dieser Adresse auf.
-    fn unmap(&mut self, domain: DmaDomainId, iova: u64) -> Result<(), IommuError>;
+    /// Hebt die Abbildung eines Geraets an dieser Adresse auf.
+    ///
+    /// # Errors
+    /// [`IommuError::DomainNotFound`] bei unbekannter Domain,
+    /// [`IommuError::UnknownMapping`], wenn dort keine Abbildung liegt, und
+    /// [`IommuError::MappingDenied`], wenn sie einem anderen Geraet gehoert.
+    /// In jedem Fehlerfall bleibt der Abbildungszustand unveraendert.
+    fn unmap_for(
+        &mut self,
+        device: DeviceId,
+        domain: DmaDomainId,
+        iova: u64,
+    ) -> Result<(), IommuError>;
 }
 
 /// Granularitaet, auf die Abbildungen ausgerichtet sein muessen (4 KiB).
@@ -92,7 +114,7 @@ pub struct SoftwareIommu {
 struct DomainState {
     id: DmaDomainId,
     devices: Vec<DeviceId>,
-    mappings: Vec<DmaRegion>,
+    mappings: Vec<DmaMapping>,
 }
 
 impl SoftwareIommu {
@@ -152,33 +174,6 @@ impl SoftwareIommu {
         state.devices.sort();
         Ok(())
     }
-    /// Bildet eine Region in einer Domain ab.
-    ///
-    /// Eine Domain ohne zugeordnetes Geraet bekommt keine Abbildung; der
-    /// Treiberpfad ist [`Iommu::map_for`].
-    ///
-    /// # Errors
-    /// [`IommuError::DeviceNotAssigned`] bei einer Domain ohne Geraet,
-    /// [`IommuError::InvalidRegion`] bei unbrauchbarer Region,
-    /// [`IommuError::MappingDenied`] bei Ueberlappung.
-    pub fn map(&mut self, domain: DmaDomainId, region: DmaRegion) -> Result<(), IommuError> {
-        validate_region(region)?;
-        let state = self.domain_mut(domain)?;
-        if state.devices.is_empty() {
-            return Err(IommuError::DeviceNotAssigned);
-        }
-        let end = region.iova + region.length;
-        if state
-            .mappings
-            .iter()
-            .any(|m| region.iova < m.iova + m.length && m.iova < end)
-        {
-            return Err(IommuError::MappingDenied);
-        }
-        state.mappings.push(region);
-        state.mappings.sort_by_key(|m| m.iova);
-        Ok(())
-    }
 }
 
 impl Iommu for SoftwareIommu {
@@ -191,23 +186,48 @@ impl Iommu for SoftwareIommu {
         if !self.domain(domain)?.devices.contains(&device) {
             return Err(IommuError::DeviceNotAssigned);
         }
-        self.map(domain, region)
-    }
-
-    fn unmap(&mut self, domain: DmaDomainId, iova: u64) -> Result<(), IommuError> {
+        validate_region(region)?;
+        let end = region.iova + region.length;
         let state = self.domain_mut(domain)?;
-        let before = state.mappings.len();
-        state.mappings.retain(|m| m.iova != iova);
-        if before == state.mappings.len() {
+        if state
+            .mappings
+            .iter()
+            .any(|m| region.iova < m.region.iova + m.region.length && m.region.iova < end)
+        {
             return Err(IommuError::MappingDenied);
         }
+        state.mappings.push(DmaMapping {
+            region,
+            owner: device,
+        });
+        state.mappings.sort_by_key(|m| m.region.iova);
+        Ok(())
+    }
+
+    fn unmap_for(
+        &mut self,
+        device: DeviceId,
+        domain: DmaDomainId,
+        iova: u64,
+    ) -> Result<(), IommuError> {
+        let state = self.domain_mut(domain)?;
+        let index = state
+            .mappings
+            .iter()
+            .position(|m| m.region.iova == iova)
+            .ok_or(IommuError::UnknownMapping)?;
+        if state.mappings[index].owner != device {
+            // Ein fremdes Geraet hebt nichts auf; der Zustand bleibt stehen.
+            return Err(IommuError::MappingDenied);
+        }
+        state.mappings.remove(index);
         Ok(())
     }
 }
 
 impl SoftwareIommu {
-    /// Alle Abbildungen einer Domain.
-    pub fn mappings(&self, domain: DmaDomainId) -> Result<&[DmaRegion], IommuError> {
+    /// Alle Abbildungen einer Domain samt Eigentuemer.
+    pub fn mappings(&self, domain: DmaDomainId) -> Result<&[DmaMapping], IommuError> {
         Ok(&self.domain(domain)?.mappings)
     }
 }
@@ -238,7 +258,8 @@ mod tests {
             Err(IommuError::DeviceAlreadyAssigned)
         );
         iommu
-            .map(
+            .map_for(
+                DeviceId(7),
                 DmaDomainId(1),
                 DmaRegion {
                     iova: 0x1000,
@@ -249,7 +270,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            iommu.map(
+            iommu.map_for(
+                DeviceId(7),
                 DmaDomainId(1),
                 DmaRegion {
                     iova: 0x1000,
@@ -304,13 +326,18 @@ mod tests {
         let domain = DmaDomainId(1);
         iommu.create_domain(domain).unwrap();
         iommu.assign_device(domain, DeviceId(1)).unwrap();
-        iommu.map(domain, region(0x1000, 0x8000, 0x2000)).unwrap();
+        iommu
+            .map_for(DeviceId(1), domain, region(0x1000, 0x8000, 0x2000))
+            .unwrap();
         assert_eq!(
-            iommu.map(domain, region(0x2000, 0x9000, 0x1000)),
+            iommu.map_for(DeviceId(1), domain, region(0x2000, 0x9000, 0x1000)),
             Err(IommuError::MappingDenied)
         );
         // Direkt anschliessend ist kein Konflikt.
-        assert_eq!(iommu.map(domain, region(0x3000, 0xa000, 0x1000)), Ok(()));
+        assert_eq!(
+            iommu.map_for(DeviceId(1), domain, region(0x3000, 0xa000, 0x1000)),
+            Ok(())
+        );
         assert_eq!(iommu.mappings(domain).unwrap().len(), 2);
     }
 
@@ -319,13 +346,14 @@ mod tests {
         let mut iommu = SoftwareIommu::default();
         let domain = DmaDomainId(1);
         iommu.create_domain(domain).unwrap();
+        iommu.assign_device(domain, DeviceId(1)).unwrap();
         for misaligned in [
             region(0x1800, 0x8000, 0x1000),
             region(0x1000, 0x8800, 0x1000),
             region(0x1000, 0x8000, 0x800),
         ] {
             assert_eq!(
-                iommu.map(domain, misaligned),
+                iommu.map_for(DeviceId(1), domain, misaligned),
                 Err(IommuError::InvalidRegion),
                 "{misaligned:?}"
             );
@@ -334,17 +362,71 @@ mod tests {
     }
 
     #[test]
-    fn iommu_004_map_without_device_is_rejected() {
+    fn iommu_004_foreign_device_cannot_unmap() {
         let mut iommu = SoftwareIommu::default();
         let domain = DmaDomainId(1);
         iommu.create_domain(domain).unwrap();
-        // Der Verwaltungspfad bildet nichts in eine Domain ohne Geraet ab.
+        iommu.assign_device(domain, DeviceId(7)).unwrap();
+        iommu.assign_device(domain, DeviceId(8)).unwrap();
+        let first = region(0x1000, 0x8000, 0x1000);
+        let second = region(0x2000, 0xa000, 0x1000);
+        assert_eq!(iommu.map_for(DeviceId(7), domain, first), Ok(()));
+        assert_eq!(iommu.map_for(DeviceId(8), domain, second), Ok(()));
+
+        // Geraet 8 darf die Abbildung von Geraet 7 nicht aufheben.
         assert_eq!(
-            iommu.map(domain, region(0x1000, 0x8000, 0x1000)),
-            Err(IommuError::DeviceNotAssigned)
+            iommu.unmap_for(DeviceId(8), domain, first.iova),
+            Err(IommuError::MappingDenied)
         );
-        assert!(iommu.mappings(domain).unwrap().is_empty());
-        iommu.assign_device(domain, DeviceId(1)).unwrap();
-        assert_eq!(iommu.map(domain, region(0x1000, 0x8000, 0x1000)), Ok(()));
+        assert_eq!(
+            iommu.mappings(domain).unwrap(),
+            &[
+                DmaMapping {
+                    region: first,
+                    owner: DeviceId(7)
+                },
+                DmaMapping {
+                    region: second,
+                    owner: DeviceId(8)
+                },
+            ]
+        );
+
+        // Das eigene Geraet hebt die eigene Abbildung auf.
+        assert_eq!(iommu.unmap_for(DeviceId(7), domain, first.iova), Ok(()));
+        assert_eq!(
+            iommu.mappings(domain).unwrap(),
+            &[DmaMapping {
+                region: second,
+                owner: DeviceId(8)
+            }]
+        );
+    }
+
+    #[test]
+    fn iommu_005_unknown_domain_or_mapping_is_rejected() {
+        let mut iommu = SoftwareIommu::default();
+        let domain = DmaDomainId(1);
+        iommu.create_domain(domain).unwrap();
+        iommu.assign_device(domain, DeviceId(7)).unwrap();
+        let first = region(0x1000, 0x8000, 0x1000);
+        iommu.map_for(DeviceId(7), domain, first).unwrap();
+
+        assert_eq!(
+            iommu.unmap_for(DeviceId(7), DmaDomainId(2), first.iova),
+            Err(IommuError::DomainNotFound)
+        );
+        assert_eq!(
+            iommu.unmap_for(DeviceId(7), domain, 0x5000),
+            Err(IommuError::UnknownMapping)
+        );
+        // Fehlgeschlagene Freigaben veraendern den Zustand nicht.
+        assert_eq!(
+            iommu.mappings(domain).unwrap(),
+            &[DmaMapping {
+                region: first,
+                owner: DeviceId(7)
+            }]
+        );
     }
 }
