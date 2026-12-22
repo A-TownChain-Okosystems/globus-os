@@ -99,7 +99,7 @@ fn register_offset(index: u8, slot_count: u8) -> Result<u16, BarProbeError> {
 
 /// Ermittelt die Maske eines BAR-Registers und stellt den alten Wert wieder her.
 ///
-/// Die Wiederherstellung passiert auch dann, wenn das Zuruecklesen scheitert;
+/// Die Wiederherstellung passiert auch dann, wenn Probe-Write oder Zuruecklesen scheitern;
 /// ein gescheitertes Zurueckschreiben wird vorrangig gemeldet, weil es den
 /// Geraetezustand veraendert hinterlaesst.
 fn probe_register<A: PciConfigAccess>(
@@ -132,6 +132,8 @@ fn probe_register<A: PciConfigAccess>(
 /// # Errors
 /// [`BarProbeError::NotImplemented`], wenn der Slot leer ist,
 /// [`BarProbeError::ReservedBarType`] bei reservierten Typbits,
+/// [`BarProbeError::UnsupportedHeaderType`] bei unbekanntem Header,
+/// [`BarProbeError::BarIndexOutOfRange`] bei einem Slot ausserhalb des Headers,
 /// [`BarProbeError::MissingUpperHalf`] bei einer 64-Bit-BAR im letzten Slot,
 /// [`BarProbeError::SizeNotDeterminable`], wenn das Geraet keine Maske liefert,
 /// [`BarProbeError::RestoreFailed`], wenn der alte Wert nicht zurueckgeschrieben
