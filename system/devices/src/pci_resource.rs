@@ -67,6 +67,8 @@ pub enum PciResourceError {
     Duplicate,
     /// Die Kennung gehoert zu keiner Reservierung.
     UnknownReservation,
+    /// Der Kennungsraum ist erschoepft; es wird nichts mehr reserviert.
+    IdSpaceExhausted,
 }
 
 /// Verwaltet die BAR-Regionen eines Geraeteadressraums.
@@ -149,8 +151,14 @@ impl PciResourceManager {
                 return Err(PciResourceError::Conflict);
             }
         }
+        // Ein Ueberlauf des Zaehlers wuerde Kennungen wiederverwenden; ist der
+        // Kennungsraum erschoepft, wird nichts reserviert.
+        let next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or(PciResourceError::IdSpaceExhausted)?;
         let id = ReservationId(self.next_id);
-        self.next_id = self.next_id.wrapping_add(1);
+        self.next_id = next_id;
         self.reservations.push(Reservation {
             id,
             owner,
@@ -425,5 +433,17 @@ mod tests {
             manager().reserve(owner(1, 0), bar(0, BarKind::Memory32, WINDOW_START, 0x1000)),
             Ok(ReservationId(0))
         );
+    }
+
+    #[test]
+    fn exhausted_reservation_id_space_is_rejected() {
+        let mut m = manager();
+        m.next_id = u64::MAX;
+        assert_eq!(
+            m.reserve(owner(1, 0), bar(0, BarKind::Memory32, WINDOW_START, 0x1000)),
+            Err(PciResourceError::IdSpaceExhausted)
+        );
+        assert!(m.reservations().is_empty());
+        assert_eq!(m.next_id, u64::MAX);
     }
 }

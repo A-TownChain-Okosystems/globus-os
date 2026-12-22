@@ -27,6 +27,8 @@ pub enum DmaAllocError {
     OutOfMemory,
     /// Der Puffer gehoert nicht zu diesem Pool oder wurde bereits freigegeben.
     NotOwned,
+    /// Der Kennungsraum ist erschoepft; es wird kein Puffer mehr vergeben.
+    IdSpaceExhausted,
 }
 
 /// Ein zugewiesener DMA-Puffer.
@@ -126,6 +128,11 @@ impl FrameAllocator {
         if needed > self.pages {
             return Err(DmaAllocError::OutOfMemory);
         }
+        // Die Kennung wird vor dem Belegen der Seiten vergeben: ist der
+        // Kennungsraum erschoepft, bleibt der Pool unveraendert. Ein
+        // Ueberlauf des Zaehlers wuerde Kennungen wiederverwenden.
+        let id = self.next_id;
+        let next_id = id.checked_add(1).ok_or(DmaAllocError::IdSpaceExhausted)?;
         let mut start = 0usize;
         while start + needed <= self.pages {
             let frei = (start..start + needed).all(|i| !self.used[i]);
@@ -133,8 +140,7 @@ impl FrameAllocator {
                 for slot in self.used.iter_mut().skip(start).take(needed) {
                     *slot = true;
                 }
-                let id = self.next_id;
-                self.next_id = self.next_id.wrapping_add(1);
+                self.next_id = next_id;
                 self.records.push(AllocationRecord {
                     id,
                     start,
@@ -338,5 +344,18 @@ mod tests {
         assert_eq!(region.physical, block.physical);
         assert_eq!(region.length, block.length);
         assert!(crate::iommu::validate_region(region).is_ok());
+    }
+
+    #[test]
+    fn exhausted_id_space_is_rejected() {
+        let mut a = FrameAllocator::new(BASE, 2).unwrap();
+        a.next_id = u64::MAX;
+        assert_eq!(
+            a.allocate(PAGE_SIZE).unwrap_err(),
+            DmaAllocError::IdSpaceExhausted
+        );
+        // Der Pool bleibt unveraendert: keine Seite belegt, keine Kennung neu.
+        assert_eq!(a.free_pages(), 2);
+        assert_eq!(a.next_id, u64::MAX);
     }
 }
