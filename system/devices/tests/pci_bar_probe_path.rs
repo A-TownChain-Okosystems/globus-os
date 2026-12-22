@@ -66,6 +66,10 @@ impl PciConfigAccess for FakeDevice {
         if address != FUNCTION {
             return Err(PciError::InvalidAddress);
         }
+        if offset == 0x0C {
+            // Type-0-Header: sechs BAR-Slots.
+            return Ok(0);
+        }
         let state = self.state.borrow();
         let Some((position, upper)) = state.slot(offset) else {
             return Ok(0);
