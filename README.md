@@ -10,7 +10,7 @@
 **Version:** `0.1.0`  
 **License:** `Apache-2.0`
 
-## System role
+## Purpose and Scope
 
 GlobusOS is the complete operating-system userspace/platform layer above **ShivaCore**. ShivaCore remains the reusable kernel/TCB; GlobusOS provides the system services, device integration, storage, networking, graphics, audio, package lifecycle, identity, wallet integration and recovery required to turn the kernel into an operating system.
 
