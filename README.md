@@ -115,11 +115,11 @@ scripts/    build, boot and verification helpers
 tests/      workspace-level test assets
 ```
 
-## Requirements
+## Installation and Requirements
 
 The pinned toolchain in `rust-toolchain.toml` is the supported one; the repository's CI runs on it. The kernel image builder additionally needs nightly, which is why `modules/atc-shivacore/boot` is excluded from the workspace instead of dragging every workspace build into a nightly toolchain.
 
-## Build and test
+## Testing and Build
 
 ```bash
 cargo fmt --all -- --check
