@@ -23,6 +23,7 @@
 //! geschieht: erkennen, binden, hochfahren, Geometrie lesen, Auftraege
 //! fail-closed pruefen und abweisen.
 
+use crate::DeviceId;
 use crate::block::{BlockDevice, BlockError, BlockGeometry, BlockRequest, validate_request};
 use crate::dma_alloc::{DmaAllocError, DmaAllocation, FrameAllocator};
 use crate::driver_lifecycle::{Driver, DriverError};
@@ -187,10 +188,15 @@ impl<M: NvmeMmio> NvmeDriver<M> {
     /// Hardware es meldet ([`Self::poll_ready`]). Schlaegt ein Schritt fehl,
     /// werden die belegten Seiten und die Abbildung zurueckgegeben, damit ein
     /// zweiter Versuch denselben Speicher wieder findet.
+    ///
+    /// Abgebildet wird ueber [`Iommu::map_for`] fuer genau dieses Geraet. Ist
+    /// das Geraet der Domain nicht zugeordnet, schlaegt die Abbildung fehl und
+    /// die belegten Seiten gehen zurueck.
     pub fn bring_up(
         &mut self,
         frames: &mut FrameAllocator,
         iommu: &mut impl Iommu,
+        device: DeviceId,
         domain: DmaDomainId,
         iova: u64,
     ) -> Result<(), NvmeDriverError> {
@@ -203,7 +209,7 @@ impl<M: NvmeMmio> NvmeDriver<M> {
         let page = u64::from(self.config.page_size);
         let allocation = frames.allocate(page * 2)?;
         let region = allocation.region(iova, true);
-        if let Err(error) = iommu.map(domain, region) {
+        if let Err(error) = iommu.map_for(device, domain, region) {
             let _ = frames.free(allocation);
             return Err(NvmeDriverError::Iommu(error));
         }
@@ -362,6 +368,7 @@ mod tests {
     const POOL: u64 = 0x1000_0000;
     const IOVA: u64 = 0x4000;
     const DOMAIN: DmaDomainId = DmaDomainId(3);
+    const DEVICE: DeviceId = DeviceId(3);
 
     fn config() -> NvmeControllerConfig {
         NvmeControllerConfig {
@@ -405,6 +412,7 @@ mod tests {
     fn iommu() -> SoftwareIommu {
         let mut iommu = SoftwareIommu::default();
         iommu.create_domain(DOMAIN).expect("Domain");
+        iommu.assign_device(DOMAIN, DEVICE).expect("Geraet");
         iommu
     }
 
@@ -423,7 +431,7 @@ mod tests {
         let mut frames = frames();
         let mut iommu = iommu();
         driver
-            .bring_up(&mut frames, &mut iommu, DOMAIN, IOVA)
+            .bring_up(&mut frames, &mut iommu, DEVICE, DOMAIN, IOVA)
             .expect("Hochfahren");
         driver.poll_ready().expect("Bereitschaft");
         (driver, frames, iommu)
@@ -489,7 +497,7 @@ mod tests {
         let mut frames = frames();
         let mut iommu = iommu();
         driver
-            .bring_up(&mut frames, &mut iommu, DOMAIN, IOVA)
+            .bring_up(&mut frames, &mut iommu, DEVICE, DOMAIN, IOVA)
             .expect("Hochfahren");
 
         // Der Controller steht auf "Einschalten laeuft", nicht auf bereit.
@@ -505,7 +513,7 @@ mod tests {
         // Ein zweites Hochfahren wuerde die Queue-Adressen ueberschreiben.
         assert_eq!(
             driver
-                .bring_up(&mut frames, &mut iommu, DOMAIN, IOVA)
+                .bring_up(&mut frames, &mut iommu, DEVICE, DOMAIN, IOVA)
                 .unwrap_err(),
             NvmeDriverError::AlreadyUp
         );
@@ -519,7 +527,7 @@ mod tests {
         let mut iommu = SoftwareIommu::default();
         assert_eq!(
             driver
-                .bring_up(&mut frames, &mut iommu, DOMAIN, IOVA)
+                .bring_up(&mut frames, &mut iommu, DEVICE, DOMAIN, IOVA)
                 .unwrap_err(),
             NvmeDriverError::Iommu(IommuError::DomainNotFound)
         );
@@ -647,7 +655,7 @@ mod tests {
         );
         assert_eq!(
             driver
-                .bring_up(&mut frames, &mut iommu, DOMAIN, IOVA)
+                .bring_up(&mut frames, &mut iommu, DEVICE, DOMAIN, IOVA)
                 .unwrap_err(),
             NvmeDriverError::Closed
         );

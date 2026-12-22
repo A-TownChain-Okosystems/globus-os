@@ -7,7 +7,7 @@
 
 use globus_devices::DeviceId;
 use globus_devices::dma_alloc::{FrameAllocator, PAGE_SIZE};
-use globus_devices::iommu::{DmaDomainId, Iommu, SoftwareIommu};
+use globus_devices::iommu::{DmaDomainId, SoftwareIommu};
 use globus_devices::nvme::{NvmeCommand, NvmeCompletion, NvmeDmaBuffer, NvmeQueue, NvmeQueueId};
 use globus_devices::nvme_controller::{
     AdminQueueAddresses, CC, CC_EN, CSTS, CSTS_RDY, ControllerState, NvmeController,
@@ -111,6 +111,7 @@ fn unusable_buffer_is_rejected_before_it_reaches_the_queue() {
     let mut iommu = SoftwareIommu::default();
     let domain = DmaDomainId(9);
     iommu.create_domain(domain).expect("Domain");
+    iommu.assign_device(domain, DeviceId(9)).expect("Geraet");
     let mut frames = FrameAllocator::new(POOL_BASE, 8).expect("Pool");
     let a = frames.allocate(PAGE_SIZE).expect("Seite");
     iommu.map(domain, a.region(IOVA_BASE, true)).expect("erste");

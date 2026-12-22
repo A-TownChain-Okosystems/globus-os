@@ -36,14 +36,24 @@ pub enum IommuError {
     DeviceNotAssigned,
 }
 
-/// Abbildung von Geraeteadressen auf Speicher.
+/// Was ein Treiber mit einer DMA-Domain tun darf.
+///
+/// Der Verwaltungspfad (`create_domain`, `assign_device`, `map`) liegt auf
+/// [`SoftwareIommu`] und ist damit nicht Teil dessen, was ein Treiber ueber
+/// `&mut impl Iommu` erreichen kann. Eine Abbildung entsteht nur fuer ein
+/// Geraet, das der Domain zugeordnet ist.
 pub trait Iommu {
-    /// Legt eine DMA-Domain an.
-    fn create_domain(&mut self, domain: DmaDomainId) -> Result<(), IommuError>;
-    /// Ordnet ein Geraet einer Domain zu.
-    fn assign_device(&mut self, domain: DmaDomainId, device: DeviceId) -> Result<(), IommuError>;
-    /// Bildet eine Region in einer Domain ab.
-    fn map(&mut self, domain: DmaDomainId, region: DmaRegion) -> Result<(), IommuError>;
+    /// Bildet eine Region fuer ein Geraet in einer Domain ab.
+    ///
+    /// # Errors
+    /// [`IommuError::DeviceNotAssigned`], wenn das Geraet der Domain nicht
+    /// zugeordnet ist, sonst wie [`SoftwareIommu::map`].
+    fn map_for(
+        &mut self,
+        device: DeviceId,
+        domain: DmaDomainId,
+        region: DmaRegion,
+    ) -> Result<(), IommuError>;
     /// Hebt die Abbildung an dieser Adresse auf.
     fn unmap(&mut self, domain: DmaDomainId, iova: u64) -> Result<(), IommuError>;
 }
@@ -100,8 +110,15 @@ impl SoftwareIommu {
     }
 }
 
-impl Iommu for SoftwareIommu {
-    fn create_domain(&mut self, domain: DmaDomainId) -> Result<(), IommuError> {
+impl SoftwareIommu {
+    /// Legt eine DMA-Domain an.
+    ///
+    /// Verwaltungspfad: nicht Teil des [`Iommu`]-Vertrags, den ein Treiber
+    /// erhaelt.
+    ///
+    /// # Errors
+    /// [`IommuError::MappingDenied`], wenn die Domain bereits existiert.
+    pub fn create_domain(&mut self, domain: DmaDomainId) -> Result<(), IommuError> {
         if self.domains.iter().any(|d| d.id == domain) {
             return Err(IommuError::MappingDenied);
         }
@@ -113,7 +130,20 @@ impl Iommu for SoftwareIommu {
         self.domains.sort_by_key(|d| d.id);
         Ok(())
     }
-    fn assign_device(&mut self, domain: DmaDomainId, device: DeviceId) -> Result<(), IommuError> {
+    /// Ordnet ein Geraet einer Domain zu.
+    ///
+    /// Verwaltungspfad: nicht Teil des [`Iommu`]-Vertrags, den ein Treiber
+    /// erhaelt.
+    ///
+    /// # Errors
+    /// [`IommuError::DeviceAlreadyAssigned`], wenn das Geraet bereits einer
+    /// anderen Domain gehoert, [`IommuError::DomainNotFound`] bei unbekannter
+    /// Domain.
+    pub fn assign_device(
+        &mut self,
+        domain: DmaDomainId,
+        device: DeviceId,
+    ) -> Result<(), IommuError> {
         if self.domains.iter().any(|d| d.devices.contains(&device)) {
             return Err(IommuError::DeviceAlreadyAssigned);
         }
@@ -122,9 +152,21 @@ impl Iommu for SoftwareIommu {
         state.devices.sort();
         Ok(())
     }
-    fn map(&mut self, domain: DmaDomainId, region: DmaRegion) -> Result<(), IommuError> {
+    /// Bildet eine Region in einer Domain ab.
+    ///
+    /// Eine Domain ohne zugeordnetes Geraet bekommt keine Abbildung; der
+    /// Treiberpfad ist [`Iommu::map_for`].
+    ///
+    /// # Errors
+    /// [`IommuError::DeviceNotAssigned`] bei einer Domain ohne Geraet,
+    /// [`IommuError::InvalidRegion`] bei unbrauchbarer Region,
+    /// [`IommuError::MappingDenied`] bei Ueberlappung.
+    pub fn map(&mut self, domain: DmaDomainId, region: DmaRegion) -> Result<(), IommuError> {
         validate_region(region)?;
         let state = self.domain_mut(domain)?;
+        if state.devices.is_empty() {
+            return Err(IommuError::DeviceNotAssigned);
+        }
         let end = region.iova + region.length;
         if state
             .mappings
@@ -137,6 +179,21 @@ impl Iommu for SoftwareIommu {
         state.mappings.sort_by_key(|m| m.iova);
         Ok(())
     }
+}
+
+impl Iommu for SoftwareIommu {
+    fn map_for(
+        &mut self,
+        device: DeviceId,
+        domain: DmaDomainId,
+        region: DmaRegion,
+    ) -> Result<(), IommuError> {
+        if !self.domain(domain)?.devices.contains(&device) {
+            return Err(IommuError::DeviceNotAssigned);
+        }
+        self.map(domain, region)
+    }
+
     fn unmap(&mut self, domain: DmaDomainId, iova: u64) -> Result<(), IommuError> {
         let state = self.domain_mut(domain)?;
         let before = state.mappings.len();
@@ -152,27 +209,6 @@ impl SoftwareIommu {
     /// Alle Abbildungen einer Domain.
     pub fn mappings(&self, domain: DmaDomainId) -> Result<&[DmaRegion], IommuError> {
         Ok(&self.domain(domain)?.mappings)
-    }
-
-    /// Bildet eine Region nur ab, wenn das Geraet dieser Domain zugeordnet ist.
-    ///
-    /// Das ist der autorisierte Pfad: eine Domain ohne zugeordnetes Geraet
-    /// bekommt keine Abbildung. [`Iommu::map`] bleibt der ungepruefte
-    /// Verwaltungspfad fuer den Domain-Aufbau.
-    ///
-    /// # Errors
-    /// [`IommuError::DeviceNotAssigned`], wenn das Geraet nicht zu dieser
-    /// Domain gehoert, sonst wie [`Iommu::map`].
-    pub fn map_for(
-        &mut self,
-        device: DeviceId,
-        domain: DmaDomainId,
-        region: DmaRegion,
-    ) -> Result<(), IommuError> {
-        if !self.domain(domain)?.devices.contains(&device) {
-            return Err(IommuError::DeviceNotAssigned);
-        }
-        self.map(domain, region)
     }
 }
 
@@ -267,6 +303,7 @@ mod tests {
         let mut iommu = SoftwareIommu::default();
         let domain = DmaDomainId(1);
         iommu.create_domain(domain).unwrap();
+        iommu.assign_device(domain, DeviceId(1)).unwrap();
         iommu.map(domain, region(0x1000, 0x8000, 0x2000)).unwrap();
         assert_eq!(
             iommu.map(domain, region(0x2000, 0x9000, 0x1000)),
@@ -294,5 +331,20 @@ mod tests {
             );
         }
         assert!(iommu.mappings(domain).unwrap().is_empty());
+    }
+
+    #[test]
+    fn iommu_004_map_without_device_is_rejected() {
+        let mut iommu = SoftwareIommu::default();
+        let domain = DmaDomainId(1);
+        iommu.create_domain(domain).unwrap();
+        // Der Verwaltungspfad bildet nichts in eine Domain ohne Geraet ab.
+        assert_eq!(
+            iommu.map(domain, region(0x1000, 0x8000, 0x1000)),
+            Err(IommuError::DeviceNotAssigned)
+        );
+        assert!(iommu.mappings(domain).unwrap().is_empty());
+        iommu.assign_device(domain, DeviceId(1)).unwrap();
+        assert_eq!(iommu.map(domain, region(0x1000, 0x8000, 0x1000)), Ok(()));
     }
 }
