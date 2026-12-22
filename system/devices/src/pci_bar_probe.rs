@@ -204,9 +204,7 @@ pub fn probe_bar<A: PciConfigAccess>(
     // ihrer Adresse und zaehlen deshalb als nicht schreibbar.
     let size_mask = match kind {
         BarKind::Memory64 => (u64::from(upper_mask) << 32) | u64::from(address_mask),
-        BarKind::Memory32 | BarKind::Io => {
-            0xFFFF_FFFF_0000_0000 | u64::from(address_mask)
-        }
+        BarKind::Memory32 | BarKind::Io => 0xFFFF_FFFF_0000_0000 | u64::from(address_mask),
     };
     // Ein Geraet, das den Groessenlauf ignoriert, liefert rohe Vollbits
     // einschliesslich der Attributpositionen. Vor dem Maskieren erkennen.
@@ -327,10 +325,12 @@ mod tests {
                         BarKind::Memory32 => 0x0,
                         BarKind::Memory64 => 0x4,
                     };
-                    (self.mask() as u32 & match self.kind {
-                        BarKind::Io => IO_ADDRESS_BITS,
-                        BarKind::Memory32 | BarKind::Memory64 => MEMORY_ADDRESS_BITS,
-                    }) | attributes
+                    (self.mask() as u32
+                        & match self.kind {
+                            BarKind::Io => IO_ADDRESS_BITS,
+                            BarKind::Memory32 | BarKind::Memory64 => MEMORY_ADDRESS_BITS,
+                        })
+                        | attributes
                 };
             }
             if let Some(raw) = self.raw_low {
@@ -688,7 +688,10 @@ mod tests {
         ]);
         config.header_type.set(1);
         let bars = probe_bars(&mut config, FUNCTION).expect("Bridge-BARs");
-        assert_eq!(bars.iter().map(|bar| bar.index).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(
+            bars.iter().map(|bar| bar.index).collect::<Vec<_>>(),
+            vec![0]
+        );
         assert_eq!(
             probe_bar(&mut config, FUNCTION, 2),
             Err(BarProbeError::BarIndexOutOfRange)
