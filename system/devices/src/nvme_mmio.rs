@@ -24,6 +24,9 @@ pub const MAX_BAR_BYTES: usize = 64 * 1024;
 /// Wert eines Lesezugriffs auf ein nicht gemapptes Register.
 pub const UNMAPPED_READ: u32 = 0xFFFF_FFFF;
 
+/// Wert eines 64-Bit-Lesezugriffs, bei dem nicht beide Register gemappt sind.
+pub const UNMAPPED_READ64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+
 /// Fehler beim Aufbau eines Registerfensters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarError {
@@ -100,6 +103,10 @@ impl BarWindow {
         }
         Some(index)
     }
+
+    fn word(&self, offset: u64) -> Option<u32> {
+        Self::index(offset, self.regs.len()).map(|index| self.regs[index])
+    }
 }
 
 impl NvmeMmio for BarWindow {
@@ -107,19 +114,37 @@ impl NvmeMmio for BarWindow {
         self.peek32(offset)
     }
 
+    /// Liest beide Register nur, wenn beide im Fenster liegen.
+    ///
+    /// Ein Zugriff, bei dem nur die untere Haelfte gemappt ist, liefert
+    /// [`UNMAPPED_READ64`] statt einer Mischung aus echtem und ungemapptem
+    /// Wert.
     fn read64(&self, offset: u64) -> u64 {
-        let low = u64::from(self.peek32(offset));
-        let high = u64::from(self.peek32(offset.wrapping_add(4)));
-        (high << 32) | low
+        let Some(low) = self.word(offset) else {
+            return UNMAPPED_READ64;
+        };
+        let Some(high) = offset.checked_add(4).and_then(|next| self.word(next)) else {
+            return UNMAPPED_READ64;
+        };
+        (u64::from(high) << 32) | u64::from(low)
     }
 
     fn write32(&mut self, offset: u64, value: u32) {
         let _ = self.poke32(offset, value);
     }
 
+    /// Schreibt beide Haelften nur, wenn beide im Fenster liegen.
     fn write64(&mut self, offset: u64, value: u64) {
+        let Some(upper) = offset.checked_add(4) else {
+            return;
+        };
+        if Self::index(offset, self.regs.len()).is_none()
+            || Self::index(upper, self.regs.len()).is_none()
+        {
+            return;
+        }
         let _ = self.poke32(offset, value as u32);
-        let _ = self.poke32(offset.wrapping_add(4), (value >> 32) as u32);
+        let _ = self.poke32(upper, (value >> 32) as u32);
     }
 }
 
@@ -196,6 +221,22 @@ mod tests {
         assert_eq!(w.read32(0x20), 0x5566_7788);
         assert_eq!(w.read32(0x24), 0x1122_3344);
         assert_eq!(w.read64(0x20), 0x1122_3344_5566_7788);
+    }
+
+    #[test]
+    fn sixty_four_bit_access_is_all_or_nothing() {
+        let mut w = BarWindow::new(64).unwrap();
+        w.poke32(0x3c, 0xAAAA_AAAA);
+
+        // Nur die untere Haelfte liegt im Fenster: der Zugriff ist ungueltig.
+        assert_eq!(w.read64(0x3c), UNMAPPED_READ64);
+        w.write64(0x3c, 0);
+        assert_eq!(w.peek32(0x3c), 0xAAAA_AAAA);
+
+        // Ein Offset am Ende des Wertebereichs laeuft nicht ins Fenster zurueck.
+        w.write64(u64::MAX - 3, 1);
+        assert_eq!(w.peek32(0), 0);
+        assert_eq!(w.read64(u64::MAX - 3), UNMAPPED_READ64);
     }
 
     #[test]
