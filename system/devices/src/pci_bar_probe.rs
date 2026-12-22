@@ -442,7 +442,7 @@ mod tests {
                 return Err(PciError::InvalidAddress);
             }
             self.writes.set(self.writes.get() + 1);
-            if self.fail_write_at.get() == Some(offset) {
+            if self.fail_write_at.get() == Some(offset) && value == ALL_ONES {
                 return Err(PciError::ConfigAccessFailed);
             }
             if self.fail_restore_at.get() == Some(offset) && value != ALL_ONES {
