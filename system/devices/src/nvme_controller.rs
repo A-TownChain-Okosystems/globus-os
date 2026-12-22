@@ -167,6 +167,34 @@ impl NvmeController {
         self.state = ControllerState::Enabling;
         Ok(())
     }
+    /// Schaltet den Controller ab und bestaetigt, dass er kein DMA mehr ausfuehrt.
+    ///
+    /// Nach dem Loeschen von `CC.EN` muss `CSTS.RDY` fallen. Bleibt die
+    /// Bereitschaft stehen, ist nicht nachweisbar, dass der Controller das
+    /// Queue-DMA eingestellt hat; der Aufrufer darf den Queue-Speicher dann
+    /// nicht freigeben. Eine echte Wartezeit mit Zeitgrenze gehoert in die
+    /// Poll-Schleife des Aufrufers — hier wird einmal bestaetigt, wie auch
+    /// [`Self::poll_ready`] einmal abfragt.
+    ///
+    /// Ein Controller, der nie eingeschaltet wurde, hat kein DMA laufen; das
+    /// Abschalten ist dann bereits erledigt.
+    ///
+    /// # Errors
+    /// [`NvmeControllerError::Timeout`], wenn die Bereitschaft nach dem
+    /// Abschalten bestehen bleibt.
+    pub fn disable(&mut self, mmio: &mut impl NvmeMmio) -> Result<(), NvmeControllerError> {
+        if self.state == ControllerState::Reset {
+            return Ok(());
+        }
+        let cc = mmio.read32(CC) & !CC_EN;
+        mmio.write32(CC, cc);
+        if mmio.read32(CSTS) & CSTS_RDY != 0 {
+            return Err(NvmeControllerError::Timeout);
+        }
+        self.state = ControllerState::Reset;
+        self.admin = None;
+        Ok(())
+    }
     /// Fragt den Status ab und meldet Ready, Fatal oder Timeout.
     pub fn poll_ready(&mut self, mmio: &impl NvmeMmio) -> Result<(), NvmeControllerError> {
         if self.state != ControllerState::Enabling {
@@ -235,6 +263,44 @@ mod tests {
         assert_eq!(c.state(), ControllerState::Enabling);
         m.write32(CSTS, CSTS_RDY);
         c.poll_ready(&m).unwrap();
+        assert_eq!(c.state(), ControllerState::Ready);
+    }
+
+    /// Controller mit eingeschalteten Queues, der Bereitschaft meldet.
+    fn ready_controller() -> (NvmeController, BarWindow) {
+        let mut m = window();
+        let mut c = NvmeController::new(config()).unwrap();
+        c.configure_admin_queues(
+            &mut m,
+            AdminQueueAddresses {
+                submission: 0x10000,
+                completion: 0x20000,
+            },
+        )
+        .unwrap();
+        c.enable(&mut m).unwrap();
+        m.write32(CSTS, CSTS_RDY);
+        c.poll_ready(&m).unwrap();
+        (c, m)
+    }
+
+    #[test]
+    fn disable_clears_enable_and_confirms_the_stop() {
+        let (mut c, mut m) = ready_controller();
+        // Die Hardware nimmt die Bereitschaft zurueck.
+        m.write32(CSTS, 0);
+        c.disable(&mut m).unwrap();
+        assert_eq!(c.state(), ControllerState::Reset);
+        assert_eq!(m.read32(CC) & CC_EN, 0);
+        // Ein Controller, der nie eingeschaltet wurde, ist schon abgeschaltet.
+        assert_eq!(c.disable(&mut m), Ok(()));
+    }
+
+    #[test]
+    fn disable_reports_a_controller_that_stays_ready() {
+        let (mut c, mut m) = ready_controller();
+        // `RDY` bleibt stehen: der Stopp ist nicht nachweisbar.
+        assert_eq!(c.disable(&mut m), Err(NvmeControllerError::Timeout));
         assert_eq!(c.state(), ControllerState::Ready);
     }
 }
