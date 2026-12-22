@@ -32,6 +32,8 @@ pub mod ethernet;
 pub mod interrupt;
 /// Speicherabbildung fuer Geraete.
 pub mod iommu;
+/// Einheitlicher Vertrag fuer Geraeteregister.
+pub mod mmio;
 /// Message-Signalled Interrupts.
 pub mod msi;
 /// NVMe-Kommandos und Queues.
@@ -44,6 +46,8 @@ pub mod nvme_driver;
 pub mod nvme_mmio;
 /// PCI-Konfigurationsraum und Geraeteerkennung.
 pub mod pci;
+/// Ressourcenverwaltung der PCI-BARs.
+pub mod pci_resource;
 /// Erkannte Geraete und Treiberbindung.
 pub mod registry;
 /// CPU-Topologie und Startzustand.

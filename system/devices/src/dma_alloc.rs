@@ -32,6 +32,8 @@ pub enum DmaAllocError {
 /// Ein zugewiesener DMA-Puffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DmaAllocation {
+    /// Kennung der Allokation; sie identifiziert den Puffer bei der Freigabe.
+    pub id: u64,
     /// Physische Startadresse, seitengerichtet.
     pub physical: u64,
     /// Belegte Laenge in Byte, Vielfaches der Seitengroesse.
@@ -56,6 +58,22 @@ pub struct FrameAllocator {
     base: u64,
     pages: usize,
     used: Vec<bool>,
+    records: Vec<AllocationRecord>,
+    next_id: u64,
+}
+
+/// Aufzeichnung einer belegten Region.
+///
+/// Die Aufzeichnung ist die Wahrheit ueber eine Allokation: Freigabe vergleicht
+/// die uebergebene Region mit ihr, statt aus Adresse und Laenge neu zu rechnen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AllocationRecord {
+    /// Kennung, die der Aufrufer erhalten hat.
+    id: u64,
+    /// Erste belegte Seite.
+    start: usize,
+    /// Zahl der belegten Seiten.
+    count: usize,
 }
 
 impl FrameAllocator {
@@ -80,6 +98,8 @@ impl FrameAllocator {
             base,
             pages,
             used: vec![false; pages],
+            records: Vec::new(),
+            next_id: 0,
         })
     }
 
@@ -101,7 +121,8 @@ impl FrameAllocator {
         if bytes == 0 {
             return Err(DmaAllocError::InvalidGeometry);
         }
-        let needed = bytes.div_ceil(PAGE_SIZE) as usize;
+        let needed =
+            usize::try_from(bytes.div_ceil(PAGE_SIZE)).map_err(|_| DmaAllocError::OutOfMemory)?;
         if needed > self.pages {
             return Err(DmaAllocError::OutOfMemory);
         }
@@ -112,8 +133,16 @@ impl FrameAllocator {
                 for slot in self.used.iter_mut().skip(start).take(needed) {
                     *slot = true;
                 }
+                let id = self.next_id;
+                self.next_id = self.next_id.wrapping_add(1);
+                self.records.push(AllocationRecord {
+                    id,
+                    start,
+                    count: needed,
+                });
                 let physical = self.base + (start as u64) * PAGE_SIZE;
                 return Ok(DmaAllocation {
+                    id,
                     physical,
                     length: (needed as u64) * PAGE_SIZE,
                 });
@@ -123,29 +152,42 @@ impl FrameAllocator {
         Err(DmaAllocError::OutOfMemory)
     }
 
-    /// Gibt einen Puffer frei, der zu diesem Pool gehoert.
+    /// Gibt einen Puffer frei, der genau so von diesem Pool vergeben wurde.
+    ///
+    /// Freigegeben wird ueber die Kennung der Allokation, nicht ueber einen neu
+    /// berechneten Bereich. Damit sind drei Faelle abgedeckt, die eine reine
+    /// Bereichspruefung durchgelassen haette: die zweite Freigabe derselben
+    /// Kennung, die Freigabe eines Teilstuecks einer laufenden Allokation, und
+    /// eine Allokation mit verfaelschter Laenge, deren `start + count` den
+    /// Wertebereich ueberlaeuft.
     pub fn free(&mut self, allocation: DmaAllocation) -> Result<(), DmaAllocError> {
-        if allocation.length == 0
-            || !allocation.length.is_multiple_of(PAGE_SIZE)
-            || allocation.physical < self.base
-        {
+        let position = self
+            .records
+            .iter()
+            .position(|record| record.id == allocation.id)
+            .ok_or(DmaAllocError::NotOwned)?;
+        let record = self.records[position];
+        let expected_physical = (record.start as u64)
+            .checked_mul(PAGE_SIZE)
+            .and_then(|offset| self.base.checked_add(offset))
+            .ok_or(DmaAllocError::NotOwned)?;
+        let expected_length = (record.count as u64)
+            .checked_mul(PAGE_SIZE)
+            .ok_or(DmaAllocError::NotOwned)?;
+        if allocation.physical != expected_physical || allocation.length != expected_length {
             return Err(DmaAllocError::NotOwned);
         }
-        let offset = allocation.physical - self.base;
-        if !offset.is_multiple_of(PAGE_SIZE) {
+        let end = record
+            .start
+            .checked_add(record.count)
+            .ok_or(DmaAllocError::NotOwned)?;
+        if end > self.pages {
             return Err(DmaAllocError::NotOwned);
         }
-        let start = (offset / PAGE_SIZE) as usize;
-        let count = (allocation.length / PAGE_SIZE) as usize;
-        if start >= self.pages || start + count > self.pages {
-            return Err(DmaAllocError::NotOwned);
-        }
-        if !(start..start + count).all(|i| self.used[i]) {
-            return Err(DmaAllocError::NotOwned);
-        }
-        for slot in self.used.iter_mut().skip(start).take(count) {
+        for slot in self.used.iter_mut().skip(record.start).take(record.count) {
             *slot = false;
         }
+        self.records.swap_remove(position);
         Ok(())
     }
 }
@@ -225,15 +267,67 @@ mod tests {
     fn foreign_buffer_is_rejected() {
         let mut a = FrameAllocator::new(BASE, 2).unwrap();
         let fremd = DmaAllocation {
+            id: u64::MAX,
             physical: BASE + 8,
             length: PAGE_SIZE,
         };
         assert_eq!(a.free(fremd).unwrap_err(), DmaAllocError::NotOwned);
         let ausserhalb = DmaAllocation {
+            id: u64::MAX,
             physical: BASE + 4 * PAGE_SIZE,
             length: PAGE_SIZE,
         };
         assert_eq!(a.free(ausserhalb).unwrap_err(), DmaAllocError::NotOwned);
+    }
+
+    #[test]
+    fn dma_001_allocation_has_a_unique_identity() {
+        let mut a = FrameAllocator::new(BASE, 4).unwrap();
+        let first = a.allocate(PAGE_SIZE).unwrap();
+        let second = a.allocate(PAGE_SIZE).unwrap();
+        assert_ne!(first.id, second.id);
+        assert_eq!(first.physical, BASE);
+        assert!(first.physical.is_multiple_of(PAGE_SIZE));
+        assert!(first.length.is_multiple_of(PAGE_SIZE));
+        a.free(first).unwrap();
+        a.free(second).unwrap();
+        assert_eq!(a.free_pages(), 4);
+        // Eine neue Allokation bekommt keine bereits vergebene Kennung.
+        let third = a.allocate(PAGE_SIZE).unwrap();
+        assert!(third.id > second.id);
+        assert_ne!(third.id, first.id);
+    }
+
+    #[test]
+    fn dma_002_free_with_overflowing_length_is_rejected() {
+        let mut a = FrameAllocator::new(BASE, 2).unwrap();
+        let block = a.allocate(PAGE_SIZE).unwrap();
+        // Verfaelschte Laenge: `start + count` haette hier den Wertebereich
+        // verlassen und die Bereichspruefung umgangen.
+        let forged = DmaAllocation {
+            id: block.id,
+            physical: block.physical,
+            length: u64::MAX - (PAGE_SIZE - 1),
+        };
+        assert_eq!(a.free(forged).unwrap_err(), DmaAllocError::NotOwned);
+        // Die echte Allokation ist unberuehrt und laesst sich freigeben.
+        assert_eq!(a.free(block), Ok(()));
+        assert_eq!(a.free_pages(), 2);
+    }
+
+    #[test]
+    fn dma_003_partial_and_double_free_are_rejected() {
+        let mut a = FrameAllocator::new(BASE, 4).unwrap();
+        let block = a.allocate(2 * PAGE_SIZE).unwrap();
+        let half = DmaAllocation {
+            id: block.id,
+            physical: block.physical,
+            length: PAGE_SIZE,
+        };
+        assert_eq!(a.free(half).unwrap_err(), DmaAllocError::NotOwned);
+        assert_eq!(a.free(block), Ok(()));
+        assert_eq!(a.free(block).unwrap_err(), DmaAllocError::NotOwned);
+        assert_eq!(a.free_pages(), 4);
     }
 
     #[test]

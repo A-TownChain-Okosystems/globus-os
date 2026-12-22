@@ -1,0 +1,354 @@
+//! Einheitlicher Vertrag fuer den Zugriff auf Geraeteregister.
+//!
+//! Ein Registerfenster ist eine abgebildete BAR: Basisadresse und Laenge.
+//! Jeder Zugriff wird geprueft, bevor er das Backend erreicht — Breite,
+//! Ausrichtung und Grenzen. Ein Zugriff ausserhalb des Fensters oder auf einer
+//! falschen Wortgrenze ist ein Fehler; er wird nicht stillschweigend auf ein
+//! gueltiges Nachbarregister umgebogen. Damit kann ein halb gueltiger 64-Bit-
+//! Zugriff nicht mehr aus einem echten und einem ungemappten Register
+//! zusammengesetzt werden.
+//!
+//! # Ehrliche Grenze
+//!
+//! [`MmioAccess`] ist der Vertrag, nicht die Abbildung. Das physische Mapping
+//! einer Geraeteadresse in den Kerneladressraum implementiert diesen Vertrag
+//! auf der Plattform; im Baum gibt es dafuer noch kein Backend. [`MappedBar`]
+//! ist die geprueffte Huelle darum und heute gegen ein Speicher-Backend in
+//! Tests belegbar.
+
+/// Granularitaet, auf der ein Registerfenster liegen muss (4 KiB).
+pub const MMIO_GRANULE: u64 = 4096;
+
+/// Breite eines Registerzugriffs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MmioWidth {
+    /// 32 Bit.
+    Word,
+    /// 64 Bit.
+    DoubleWord,
+}
+
+impl MmioWidth {
+    /// Breite des Zugriffs in Byte.
+    pub const fn bytes(self) -> u64 {
+        match self {
+            Self::Word => 4,
+            Self::DoubleWord => 8,
+        }
+    }
+}
+
+/// Fehler eines Registerzugriffs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MmioError {
+    /// Das Fenster hat die Laenge null.
+    EmptyWindow,
+    /// Basis oder Laenge liegt nicht auf der Fenstergranularitaet.
+    InvalidGeometry,
+    /// Der Zugriff liegt ganz oder teilweise ausserhalb des Fensters.
+    OutOfBounds,
+    /// Der Zugriff ist nicht auf seine Breite ausgerichtet.
+    MisalignedAccess,
+}
+
+/// Beschreibung eines abgebildeten Registerfensters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MmioWindow {
+    base: u64,
+    size: u64,
+}
+
+impl MmioWindow {
+    /// Legt ein Fenster ueber `[base, base + size)` an.
+    ///
+    /// # Errors
+    /// [`MmioError::EmptyWindow`] bei Laenge null,
+    /// [`MmioError::InvalidGeometry`] bei unausgerichteter oder ueberlaufender
+    /// Geometrie.
+    pub fn new(base: u64, size: u64) -> Result<Self, MmioError> {
+        if size == 0 {
+            return Err(MmioError::EmptyWindow);
+        }
+        if !base.is_multiple_of(MMIO_GRANULE) || !size.is_multiple_of(MMIO_GRANULE) {
+            return Err(MmioError::InvalidGeometry);
+        }
+        if base.checked_add(size).is_none() {
+            return Err(MmioError::InvalidGeometry);
+        }
+        Ok(Self { base, size })
+    }
+
+    /// Physische Basisadresse des Fensters.
+    pub const fn base(&self) -> u64 {
+        self.base
+    }
+
+    /// Laenge des Fensters in Byte.
+    pub const fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Erste Adresse hinter dem Fenster.
+    pub fn end(&self) -> u64 {
+        self.base + self.size
+    }
+
+    /// Prueft einen Zugriff und liefert die absolute Zieladresse.
+    ///
+    /// # Errors
+    /// [`MmioError::MisalignedAccess`], wenn `offset` nicht auf der Breite
+    /// liegt, [`MmioError::OutOfBounds`], wenn der Zugriff das Fenster ganz
+    /// oder teilweise verlaesst.
+    pub fn address(&self, offset: u64, width: MmioWidth) -> Result<u64, MmioError> {
+        let bytes = width.bytes();
+        if !offset.is_multiple_of(bytes) {
+            return Err(MmioError::MisalignedAccess);
+        }
+        let end = offset.checked_add(bytes).ok_or(MmioError::OutOfBounds)?;
+        if end > self.size {
+            return Err(MmioError::OutOfBounds);
+        }
+        Ok(self.base + offset)
+    }
+}
+
+/// Plattform-Backend fuer Registerzugriffe auf absolute Adressen.
+///
+/// Die Grenzpruefung liegt bei [`MappedBar`]; ein Backend darf davon ausgehen,
+/// dass die Adresse innerhalb eines gueltigen Fensters liegt.
+pub trait MmioAccess {
+    /// Liest ein 32-Bit-Register.
+    fn read32(&self, address: u64) -> u32;
+    /// Schreibt ein 32-Bit-Register.
+    fn write32(&mut self, address: u64, value: u32);
+    /// Liest ein 64-Bit-Register.
+    fn read64(&self, address: u64) -> u64;
+    /// Schreibt ein 64-Bit-Register.
+    fn write64(&mut self, address: u64, value: u64);
+    /// Stellt die Reihenfolge der Registerzugriffe gegenueber dem Geraet sicher.
+    fn fence(&mut self) {}
+}
+
+/// Abgebildetes Registerfenster mit geprueftem Zugriff.
+#[derive(Debug)]
+pub struct MappedBar<A: MmioAccess> {
+    window: MmioWindow,
+    access: A,
+}
+
+impl<A: MmioAccess> MappedBar<A> {
+    /// Bildet ein Fenster ueber einem Backend ab.
+    pub const fn map(access: A, window: MmioWindow) -> Self {
+        Self { window, access }
+    }
+
+    /// Das abgebildete Fenster.
+    pub const fn window(&self) -> MmioWindow {
+        self.window
+    }
+
+    /// Liest ein 32-Bit-Register am Fensteroffset.
+    ///
+    /// # Errors
+    /// [`MmioError::MisalignedAccess`] oder [`MmioError::OutOfBounds`].
+    pub fn read32(&self, offset: u64) -> Result<u32, MmioError> {
+        let address = self.window.address(offset, MmioWidth::Word)?;
+        Ok(self.access.read32(address))
+    }
+
+    /// Schreibt ein 32-Bit-Register am Fensteroffset.
+    ///
+    /// # Errors
+    /// [`MmioError::MisalignedAccess`] oder [`MmioError::OutOfBounds`]; ein
+    /// abgelehnter Zugriff schreibt nichts.
+    pub fn write32(&mut self, offset: u64, value: u32) -> Result<(), MmioError> {
+        let address = self.window.address(offset, MmioWidth::Word)?;
+        self.access.write32(address, value);
+        Ok(())
+    }
+
+    /// Liest ein 64-Bit-Register am Fensteroffset.
+    ///
+    /// # Errors
+    /// [`MmioError::MisalignedAccess`] oder [`MmioError::OutOfBounds`].
+    pub fn read64(&self, offset: u64) -> Result<u64, MmioError> {
+        let address = self.window.address(offset, MmioWidth::DoubleWord)?;
+        Ok(self.access.read64(address))
+    }
+
+    /// Schreibt ein 64-Bit-Register am Fensteroffset.
+    ///
+    /// # Errors
+    /// [`MmioError::MisalignedAccess`] oder [`MmioError::OutOfBounds`]; ein
+    /// abgelehnter Zugriff schreibt keine der beiden Haelften.
+    pub fn write64(&mut self, offset: u64, value: u64) -> Result<(), MmioError> {
+        let address = self.window.address(offset, MmioWidth::DoubleWord)?;
+        self.access.write64(address, value);
+        Ok(())
+    }
+
+    /// Stellt die Reihenfolge der Registerzugriffe gegenueber dem Geraet sicher.
+    ///
+    /// Nach einem Schreibzugriff auf ein Steuerregister muss die Wirkung vor
+    /// dem naechsten Lesezugriff sichtbar sein; genau dafuer ist dieser Punkt
+    /// im Vertrag.
+    pub fn fence(&mut self) {
+        self.access.fence();
+    }
+
+    /// Gibt die Abbildung frei und liefert das Backend zurueck.
+    pub fn unmap(self) -> A {
+        self.access
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    const BASE: u64 = 0xfe00_0000;
+
+    /// Speicher-Backend, das absolute Adressen auf ein Wortfeld abbildet.
+    #[derive(Debug)]
+    struct Ram {
+        base: u64,
+        words: Vec<u32>,
+        fences: usize,
+    }
+
+    impl Ram {
+        fn new(words: usize) -> Self {
+            Self {
+                base: BASE,
+                words: vec![0u32; words],
+                fences: 0,
+            }
+        }
+
+        fn index(&self, address: u64) -> usize {
+            usize::try_from((address - self.base) / 4).expect("Index")
+        }
+    }
+
+    impl MmioAccess for Ram {
+        fn read32(&self, address: u64) -> u32 {
+            self.words[self.index(address)]
+        }
+
+        fn write32(&mut self, address: u64, value: u32) {
+            let index = self.index(address);
+            self.words[index] = value;
+        }
+
+        fn read64(&self, address: u64) -> u64 {
+            let low = u64::from(self.read32(address));
+            let high = u64::from(self.read32(address + 4));
+            (high << 32) | low
+        }
+
+        fn write64(&mut self, address: u64, value: u64) {
+            self.write32(address, value as u32);
+            self.write32(address + 4, (value >> 32) as u32);
+        }
+
+        fn fence(&mut self) {
+            self.fences += 1;
+        }
+    }
+
+    fn window() -> MmioWindow {
+        MmioWindow::new(BASE, 4096).expect("Fenster")
+    }
+
+    fn mapped() -> MappedBar<Ram> {
+        MappedBar::map(Ram::new(1024), window())
+    }
+
+    #[test]
+    fn mmio_001_valid_mapping_roundtrips_registers() {
+        let mut bar = mapped();
+        assert_eq!(bar.window().base(), BASE);
+        assert_eq!(bar.window().end(), BASE + 4096);
+        bar.write32(0x14, 0x0000_0001).expect("Schreiben");
+        assert_eq!(bar.read32(0x14), Ok(1));
+        bar.write64(0x28, 0x1122_3344_5566_7788).expect("Schreiben");
+        assert_eq!(bar.read64(0x28), Ok(0x1122_3344_5566_7788));
+        // Die 64-Bit-Register liegen als zwei 32-Bit-Woerter im Fenster.
+        assert_eq!(bar.read32(0x28), Ok(0x5566_7788));
+        assert_eq!(bar.read32(0x2c), Ok(0x1122_3344));
+    }
+
+    #[test]
+    fn mmio_002_access_outside_window_is_rejected() {
+        let mut bar = mapped();
+        assert_eq!(bar.read32(4096), Err(MmioError::OutOfBounds));
+        assert_eq!(bar.write32(4096, 1), Err(MmioError::OutOfBounds));
+        // Ausgerichtet, aber der Zugriff laeuft ueber das Ende des Wertebereichs.
+        assert_eq!(bar.read32(u64::MAX - 3), Err(MmioError::OutOfBounds));
+        // Ein 64-Bit-Zugriff, der nur mit der ersten Haelfte im Fenster liegt,
+        // wird nicht zusammengesetzt: er ist nicht auf seine Breite ausgerichtet.
+        assert_eq!(bar.read64(4092), Err(MmioError::MisalignedAccess));
+        assert_eq!(bar.write64(4092, 1), Err(MmioError::MisalignedAccess));
+        // Ganz hinter dem Fenster.
+        assert_eq!(bar.read64(4096), Err(MmioError::OutOfBounds));
+        assert_eq!(bar.write64(4096, 1), Err(MmioError::OutOfBounds));
+        // Die gueltige Haelfte bleibt unberuehrt.
+        assert_eq!(bar.read32(4092), Ok(0));
+    }
+
+    #[test]
+    fn mmio_003_unaligned_access_is_rejected() {
+        let mut bar = mapped();
+        assert_eq!(bar.read32(0x2), Err(MmioError::MisalignedAccess));
+        assert_eq!(bar.write32(0x2, 1), Err(MmioError::MisalignedAccess));
+        assert_eq!(bar.read64(0x4), Err(MmioError::MisalignedAccess));
+        assert_eq!(bar.write64(0x24, 1), Err(MmioError::MisalignedAccess));
+        assert_eq!(bar.read32(0x0), Ok(0));
+    }
+
+    #[test]
+    fn mmio_004_mapping_release_returns_the_backend() {
+        let mut bar = mapped();
+        bar.fence();
+        let backend = bar.unmap();
+        assert_eq!(backend.fences, 1);
+        assert_eq!(backend.words.len(), 1024);
+    }
+
+    #[test]
+    fn window_geometry_is_validated() {
+        assert_eq!(MmioWindow::new(BASE, 0), Err(MmioError::EmptyWindow));
+        assert_eq!(
+            MmioWindow::new(BASE + 8, 4096),
+            Err(MmioError::InvalidGeometry)
+        );
+        assert_eq!(MmioWindow::new(BASE, 4094), Err(MmioError::InvalidGeometry));
+        assert_eq!(
+            MmioWindow::new(u64::MAX - 4095, 8192),
+            Err(MmioError::InvalidGeometry)
+        );
+        assert!(MmioWindow::new(0, 4096).is_ok());
+    }
+
+    /// Adressbereiche als Eigenschaft: jeder gueltige Zugriff bleibt im
+    /// Fenster, jeder Zugriff ueber das Ende hinaus wird abgewiesen.
+    #[test]
+    fn every_offset_is_either_inside_or_rejected() {
+        let bar = mapped();
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        for _ in 0..512 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let offset = seed % 8192;
+            let inside = offset + 4 <= bar.window().size();
+            let aligned = offset.is_multiple_of(4);
+            match bar.read32(offset) {
+                Ok(_) => assert!(inside && aligned, "Offset {offset:#x}"),
+                Err(error) => {
+                    assert!(!(inside && aligned), "Offset {offset:#x}: {error:?}");
+                }
+            }
+        }
+    }
+}
