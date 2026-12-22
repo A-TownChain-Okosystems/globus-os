@@ -52,6 +52,21 @@ const MIN_LBADS: u8 = 9;
 /// Groesste Blockgroesse als Zweierpotenz: 2^16 = 65536 Byte.
 const MAX_LBADS: u8 = 16;
 
+/// Fehler eines Schritts der DMA-Bereinigung.
+///
+/// Jeder Schritt, der nicht nachweislich gelingt, haelt den Speicher fest:
+/// Erst wenn der Controller kein DMA mehr ausfuehrt, darf die Abbildung
+/// fallen, und erst wenn sie gefallen ist, duerfen die Seiten zurueck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanupError {
+    /// Der Controller liess sich nicht nachweislich stoppen.
+    Stop(NvmeControllerError),
+    /// Die Abbildung liess sich nicht aufheben.
+    Unmap(IommuError),
+    /// Die Seiten liessen sich nicht freigeben.
+    Free(DmaAllocError),
+}
+
 /// Fehler des NVMe-Treibers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NvmeDriverError {
@@ -77,6 +92,19 @@ pub enum NvmeDriverError {
     Closed,
     /// Der Controller ist bereits hochgefahren.
     AlreadyUp,
+    /// Ein Bereinigungsschritt ist fehlgeschlagen. Abbildung und Seiten
+    /// bleiben reserviert; [`NvmeDriver::release`] setzt beim offenen Schritt
+    /// fort.
+    Cleanup(CleanupError),
+    /// Der Controller ist fehlgeschlagen und die DMA-Bereinigung blieb
+    /// unvollstaendig. Der Speicher bleibt reserviert, bis
+    /// [`NvmeDriver::release`] ihn zurueckgibt.
+    CleanupFailed {
+        /// Fehler des Controllers, der die Bereinigung ausgeloest hat.
+        controller: NvmeControllerError,
+        /// Der Schritt, der dabei fehlgeschlagen ist.
+        cleanup: CleanupError,
+    },
 }
 
 impl From<NvmeControllerError> for NvmeDriverError {
@@ -94,6 +122,80 @@ impl From<DmaAllocError> for NvmeDriverError {
 impl From<IommuError> for NvmeDriverError {
     fn from(error: IommuError) -> Self {
         Self::Iommu(error)
+    }
+}
+
+/// Zustand der DMA-Ressourcen eines Controllers.
+///
+/// Die Varianten folgen dem Freigabepfad — DMA stoppen, Abbildung aufheben,
+/// Seiten freigeben — und jeder erreichte Zustand ist ein Wiederaufnahmepunkt
+/// fuer einen abgebrochenen Versuch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DmaCleanupState {
+    /// Controller laeuft; Abbildung und Seiten sind aktiv.
+    Active,
+    /// Der Controller fuehrt kein DMA mehr aus; die Abbildung steht noch.
+    DmaStopped,
+    /// Die Abbildung ist aufgehoben; die Seiten sind noch belegt.
+    Unmapped,
+    /// Die Seiten sind freigegeben; nichts mehr offen.
+    Released,
+    /// Der Versuch, DMA zu stoppen, ist fehlgeschlagen: ob der Controller
+    /// noch DMA ausfuehrt, ist offen. Abbildung und Seiten bleiben
+    /// reserviert, der naechste [`NvmeDriver::release`] wiederholt den Stopp.
+    RecoveryRequired,
+}
+
+/// Letzter abgeschlossener Schritt der DMA-Bereinigung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CleanupStep {
+    /// Noch nichts bereinigt: der Controller kann DMA ausfuehren.
+    Mapped,
+    /// Der Stopp-Versuch ist fehlgeschlagen; ob noch DMA laeuft, ist offen.
+    Unknown,
+    /// Der Controller hat DMA nachweislich gestoppt.
+    DmaStopped,
+    /// Die Abbildung ist aufgehoben.
+    Unmapped,
+    /// Die Seiten sind freigegeben.
+    Released,
+}
+
+/// Belegte Admin-Queue-Seiten samt ihrer Abbildung.
+///
+/// Der Datensatz ist die Wahrheit ueber den DMA-Puffer: Er nennt Geraet,
+/// Domain und Adresse, damit die Freigabe genau die Abbildung aufhebt, die
+/// angelegt wurde, und er nennt den letzten abgeschlossenen Schritt, damit
+/// ein abgebrochener Versuch dort fortgesetzt wird, statt geraten zu werden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AdminQueueMemory {
+    device: DeviceId,
+    domain: DmaDomainId,
+    iova: u64,
+    allocation: DmaAllocation,
+    step: CleanupStep,
+}
+
+impl AdminQueueMemory {
+    fn new(device: DeviceId, domain: DmaDomainId, iova: u64, allocation: DmaAllocation) -> Self {
+        Self {
+            device,
+            domain,
+            iova,
+            allocation,
+            step: CleanupStep::Mapped,
+        }
+    }
+
+    /// Oeffentlicher Zustand: der erreichte Schritt.
+    fn state(&self) -> DmaCleanupState {
+        match self.step {
+            CleanupStep::Mapped => DmaCleanupState::Active,
+            CleanupStep::Unknown => DmaCleanupState::RecoveryRequired,
+            CleanupStep::DmaStopped => DmaCleanupState::DmaStopped,
+            CleanupStep::Unmapped => DmaCleanupState::Unmapped,
+            CleanupStep::Released => DmaCleanupState::Released,
+        }
     }
 }
 
@@ -149,7 +251,7 @@ pub struct NvmeDriver<M: NvmeMmio> {
     config: NvmeControllerConfig,
     mmio: M,
     controller: NvmeController,
-    admin_memory: Option<DmaAllocation>,
+    admin_memory: Option<AdminQueueMemory>,
     geometry: Option<BlockGeometry>,
     closed: bool,
 }
@@ -185,13 +287,17 @@ impl<M: NvmeMmio> NvmeDriver<M> {
     /// Faehrt den Controller hoch: Admin-Queue-Speicher, Abbildung, Queue-Register, Enable.
     ///
     /// Endet im Zustand `Enabling`. Bereit wird der Controller erst, wenn die
-    /// Hardware es meldet ([`Self::poll_ready`]). Schlaegt ein Schritt fehl,
-    /// werden die belegten Seiten und die Abbildung zurueckgegeben, damit ein
-    /// zweiter Versuch denselben Speicher wieder findet.
+    /// Hardware es meldet ([`Self::poll_ready`]).
     ///
     /// Abgebildet wird ueber [`Iommu::map_for`] fuer genau dieses Geraet. Ist
     /// das Geraet der Domain nicht zugeordnet, schlaegt die Abbildung fehl und
-    /// die belegten Seiten gehen zurueck.
+    /// die belegten Seiten gehen zurueck — DMA hat dann nie stattgefunden.
+    ///
+    /// Scheitert der Controller nach der Abbildung, wird der Speicher
+    /// transaktional zurueckgegeben: erst DMA stoppen und bestaetigen, dann
+    /// die Abbildung aufheben, dann die Seiten freigeben. Bleibt ein Schritt
+    /// offen, meldet der Treiber [`NvmeDriverError::CleanupFailed`] und haelt
+    /// Abbildung und Seiten fest; [`Self::release`] setzt dort fort.
     pub fn bring_up(
         &mut self,
         frames: &mut FrameAllocator,
@@ -210,6 +316,8 @@ impl<M: NvmeMmio> NvmeDriver<M> {
         let allocation = frames.allocate(page * 2)?;
         let region = allocation.region(iova, true);
         if let Err(error) = iommu.map_for(device, domain, region) {
+            // Ohne Abbildung hat kein DMA stattgefunden: die Seiten duerfen
+            // sofort zurueck.
             let _ = frames.free(allocation);
             return Err(NvmeDriverError::Iommu(error));
         }
@@ -222,11 +330,24 @@ impl<M: NvmeMmio> NvmeDriver<M> {
             .configure_admin_queues(&mut self.mmio, addresses)
             .and_then(|()| self.controller.enable(&mut self.mmio));
         if let Err(error) = started {
-            let _ = iommu.unmap(domain, iova);
-            let _ = frames.free(allocation);
-            return Err(NvmeDriverError::Controller(error));
+            // Ab hier ist DMA moeglich. Erst stoppen und bestaetigen, dann die
+            // Abbildung aufheben, erst danach die Seiten freigeben.
+            let mut memory = AdminQueueMemory::new(device, domain, iova, allocation);
+            return match self.cleanup(&mut memory, frames, iommu) {
+                Ok(()) => Err(NvmeDriverError::Controller(error)),
+                Err(cleanup) => {
+                    // Ein Schritt ist offen: Abbildung und Seiten bleiben
+                    // reserviert, damit der Controller nicht auf Speicher
+                    // zugreift, den der Allokator neu vergeben hat.
+                    self.admin_memory = Some(memory);
+                    Err(NvmeDriverError::CleanupFailed {
+                        controller: error,
+                        cleanup,
+                    })
+                }
+            };
         }
-        self.admin_memory = Some(allocation);
+        self.admin_memory = Some(AdminQueueMemory::new(device, domain, iova, allocation));
         Ok(())
     }
 
@@ -265,28 +386,73 @@ impl<M: NvmeMmio> NvmeDriver<M> {
         self.geometry
     }
 
-    /// Belegte Admin-Queue-Seiten.
+    /// Belegte Admin-Queue-Seiten; `None`, solange keine Seite gehalten wird.
     pub fn admin_memory(&self) -> Option<DmaAllocation> {
         self.admin_memory
+            .filter(|memory| memory.step != CleanupStep::Released)
+            .map(|memory| memory.allocation)
     }
 
-    /// Gibt Abbildung und Admin-Queue-Seiten zurueck und schliesst den Treiber.
+    /// Zustand der DMA-Ressourcen; `None`, wenn der Treiber nie hochgefahren ist.
+    pub fn cleanup_state(&self) -> Option<DmaCleanupState> {
+        self.admin_memory.map(|memory| memory.state())
+    }
+
+    /// Stoppt DMA, hebt die Abbildung auf und gibt die Admin-Queue-Seiten zurueck.
+    ///
+    /// Die Freigabe ist transaktional und in dieser Reihenfolge festgelegt:
+    /// erst DMA stoppen und bestaetigen, dann die Abbildung aufheben, erst
+    /// danach die Seiten freigeben. Gelingt ein Schritt nicht, bleibt der
+    /// Speicher reserviert und [`Self::cleanup_state`] meldet
+    /// [`DmaCleanupState::RecoveryRequired`]; ein erneuter Aufruf setzt beim
+    /// offenen Schritt fort. Bereits freigegebene Seiten werden nicht ein
+    /// zweites Mal freigegeben, und eine bereits aufgehobene Abbildung wird
+    /// nicht erneut aufgehoben.
     pub fn release(
         &mut self,
         frames: &mut FrameAllocator,
         iommu: &mut impl Iommu,
-        domain: DmaDomainId,
-        iova: u64,
     ) -> Result<(), NvmeDriverError> {
-        let Some(allocation) = self.admin_memory.take() else {
-            self.closed = true;
-            self.geometry = None;
-            return Ok(());
-        };
-        iommu.unmap(domain, iova)?;
-        frames.free(allocation)?;
         self.closed = true;
         self.geometry = None;
+        let Some(mut memory) = self.admin_memory else {
+            return Ok(());
+        };
+        let result = self.cleanup(&mut memory, frames, iommu);
+        self.admin_memory = Some(memory);
+        result.map_err(NvmeDriverError::Cleanup)
+    }
+
+    /// Fuehrt die Bereinigung ab dem erreichten Schritt aus.
+    ///
+    /// Ein Fehler laesst den Schritt stehen und gibt nichts frei: der
+    /// naechste Aufruf beginnt genau dort wieder.
+    fn cleanup(
+        &mut self,
+        memory: &mut AdminQueueMemory,
+        frames: &mut FrameAllocator,
+        iommu: &mut impl Iommu,
+    ) -> Result<(), CleanupError> {
+        if matches!(memory.step, CleanupStep::Mapped | CleanupStep::Unknown) {
+            if let Err(error) = self.controller.disable(&mut self.mmio) {
+                // Ohne bestaetigten Stopp bleibt offen, ob DMA laeuft.
+                memory.step = CleanupStep::Unknown;
+                return Err(CleanupError::Stop(error));
+            }
+            memory.step = CleanupStep::DmaStopped;
+        }
+        if memory.step == CleanupStep::DmaStopped {
+            if let Err(error) = iommu.unmap_for(memory.device, memory.domain, memory.iova) {
+                return Err(CleanupError::Unmap(error));
+            }
+            memory.step = CleanupStep::Unmapped;
+        }
+        if memory.step == CleanupStep::Unmapped {
+            if let Err(error) = frames.free(memory.allocation) {
+                return Err(CleanupError::Free(error));
+            }
+            memory.step = CleanupStep::Released;
+        }
         Ok(())
     }
 
@@ -361,8 +527,8 @@ impl<M: NvmeMmio> BlockDevice for NvmeDriver<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::iommu::SoftwareIommu;
-    use crate::nvme_controller::{CSTS, CSTS_RDY};
+    use crate::iommu::{DmaRegion, SoftwareIommu};
+    use crate::nvme_controller::{CC, CC_EN, CSTS, CSTS_CFS, CSTS_RDY};
     use crate::nvme_mmio::BarWindow;
 
     const POOL: u64 = 0x1000_0000;
@@ -398,11 +564,74 @@ mod tests {
         }
     }
 
-    /// Treiber mit Registerfenster, in dem der Controller Bereitschaft meldet.
-    fn bound_driver() -> NvmeDriver<BarWindow> {
-        let mut mmio = BarWindow::new(8192).expect("Fenster");
-        mmio.poke32(CSTS, CSTS_RDY);
+    /// Registerfenster mit Controller-Verhalten: `CSTS.RDY` folgt `CC.EN`.
+    ///
+    /// [`BarWindow`] allein kennt keinen Controller; ohne dieses Verhalten
+    /// bliebe `RDY` nach dem Abschalten stehen und jeder Freigabepfad saehe
+    /// einen Controller, der nicht stoppt. Genau diesen Fall stellt
+    /// [`Self::stuck`] her.
+    #[derive(Debug, Clone)]
+    struct ControllerWindow {
+        window: BarWindow,
+        stops_dma: bool,
+    }
+
+    impl ControllerWindow {
+        fn new() -> Self {
+            Self {
+                window: BarWindow::new(8192).expect("Fenster"),
+                stops_dma: true,
+            }
+        }
+
+        /// Controller meldet einen fatalen Fehler, laesst sich aber abstellen.
+        fn fatal() -> Self {
+            let mut window = Self::new();
+            window.window.poke32(CSTS, CSTS_CFS);
+            window
+        }
+
+        /// Controller meldet einen fatalen Fehler und behaelt `RDY` bei.
+        fn stuck() -> Self {
+            let mut window = Self::new();
+            window.window.poke32(CSTS, CSTS_CFS | CSTS_RDY);
+            Self {
+                stops_dma: false,
+                ..window
+            }
+        }
+    }
+
+    impl NvmeMmio for ControllerWindow {
+        fn read32(&self, offset: u64) -> u32 {
+            self.window.read32(offset)
+        }
+        fn read64(&self, offset: u64) -> u64 {
+            self.window.read64(offset)
+        }
+        fn write32(&mut self, offset: u64, value: u32) {
+            self.window.write32(offset, value);
+            if offset == CC {
+                if value & CC_EN != 0 {
+                    self.window.poke32(CSTS, CSTS_RDY);
+                } else if self.stops_dma {
+                    self.window.poke32(CSTS, 0);
+                }
+            }
+        }
+        fn write64(&mut self, offset: u64, value: u64) {
+            self.window.write64(offset, value);
+        }
+    }
+
+    /// Treiber auf einem Registerfenster mit dem angegebenen Controller.
+    fn driver_with(mmio: ControllerWindow) -> NvmeDriver<ControllerWindow> {
         NvmeDriver::open(nvme_id(), bar0(), mmio, config()).expect("Bindung")
+    }
+
+    /// Treiber mit Registerfenster, in dem der Controller Bereitschaft meldet.
+    fn bound_driver() -> NvmeDriver<ControllerWindow> {
+        driver_with(ControllerWindow::new())
     }
 
     fn frames() -> FrameAllocator {
@@ -416,6 +645,48 @@ mod tests {
         iommu
     }
 
+    /// IOMMU, deren Freigabe fehlschlaegt, solange `fail_unmap` gesetzt ist.
+    #[derive(Debug)]
+    struct FlakyIommu {
+        inner: SoftwareIommu,
+        fail_unmap: bool,
+    }
+
+    impl FlakyIommu {
+        fn failing() -> Self {
+            Self {
+                inner: iommu(),
+                fail_unmap: true,
+            }
+        }
+
+        fn mappings(&self) -> &[crate::iommu::DmaMapping] {
+            self.inner.mappings(DOMAIN).expect("Abbildungen")
+        }
+    }
+
+    impl Iommu for FlakyIommu {
+        fn map_for(
+            &mut self,
+            device: DeviceId,
+            domain: DmaDomainId,
+            region: DmaRegion,
+        ) -> Result<(), IommuError> {
+            self.inner.map_for(device, domain, region)
+        }
+        fn unmap_for(
+            &mut self,
+            device: DeviceId,
+            domain: DmaDomainId,
+            iova: u64,
+        ) -> Result<(), IommuError> {
+            if self.fail_unmap {
+                return Err(IommuError::MappingDenied);
+            }
+            self.inner.unmap_for(device, domain, iova)
+        }
+    }
+
     /// Ein Antwortsatz mit einem Namensraum und einem LBA-Format.
     fn identify(block_count: u64, lbads: u8) -> alloc::vec::Vec<u8> {
         let mut payload = alloc::vec![0u8; 4096];
@@ -426,7 +697,7 @@ mod tests {
         payload
     }
 
-    fn ready_driver() -> (NvmeDriver<BarWindow>, FrameAllocator, SoftwareIommu) {
+    fn ready_driver() -> (NvmeDriver<ControllerWindow>, FrameAllocator, SoftwareIommu) {
         let mut driver = bound_driver();
         let mut frames = frames();
         let mut iommu = iommu();
@@ -505,8 +776,9 @@ mod tests {
         assert_eq!(frames.free_pages(), 0);
         let mappings = iommu.mappings(DOMAIN).expect("Abbildungen");
         assert_eq!(mappings.len(), 1);
-        assert_eq!(mappings[0].iova, IOVA);
-        assert_eq!(mappings[0].length, 8192);
+        assert_eq!(mappings[0].device, DEVICE);
+        assert_eq!(mappings[0].region.iova, IOVA);
+        assert_eq!(mappings[0].region.length, 8192);
 
         driver.poll_ready().expect("Bereitschaft");
         assert_eq!(driver.state(), ControllerState::Ready);
@@ -643,11 +915,10 @@ mod tests {
     fn release_returns_pages_and_closes_the_driver() {
         let (mut driver, mut frames, mut iommu) = ready_driver();
         driver.attach_namespace(&identify(4, 9)).expect("Geometrie");
-        driver
-            .release(&mut frames, &mut iommu, DOMAIN, IOVA)
-            .expect("Freigabe");
+        driver.release(&mut frames, &mut iommu).expect("Freigabe");
         assert_eq!(frames.free_pages(), 2);
         assert!(iommu.mappings(DOMAIN).expect("Abbildungen").is_empty());
+        assert_eq!(driver.cleanup_state(), Some(DmaCleanupState::Released));
         assert!(driver.namespace_geometry().is_none());
         assert_eq!(
             driver.start().unwrap_err(),
@@ -659,5 +930,121 @@ mod tests {
                 .unwrap_err(),
             NvmeDriverError::Closed
         );
+    }
+
+    #[test]
+    fn failed_controller_start_returns_the_pages() {
+        let mut driver = driver_with(ControllerWindow::fatal());
+        let mut frames = frames();
+        let mut iommu = iommu();
+        assert_eq!(
+            driver
+                .bring_up(&mut frames, &mut iommu, DEVICE, DOMAIN, IOVA)
+                .unwrap_err(),
+            NvmeDriverError::Controller(NvmeControllerError::ControllerFatal)
+        );
+        assert_eq!(frames.free_pages(), 2);
+        assert!(iommu.mappings(DOMAIN).expect("Abbildungen").is_empty());
+        assert!(driver.admin_memory().is_none());
+        assert_eq!(driver.state(), ControllerState::Reset);
+        assert_eq!(driver.cleanup_state(), None);
+    }
+
+    #[test]
+    fn nvme_007_failed_unmap_keeps_the_pages_reserved() {
+        // Der Controller faellt beim Einschalten aus, und die IOMMU laesst
+        // ihre Abbildung nicht aufheben.
+        let mut driver = driver_with(ControllerWindow::fatal());
+        let mut frames = frames();
+        let mut iommu = FlakyIommu::failing();
+        assert_eq!(
+            driver
+                .bring_up(&mut frames, &mut iommu, DEVICE, DOMAIN, IOVA)
+                .unwrap_err(),
+            NvmeDriverError::CleanupFailed {
+                controller: NvmeControllerError::ControllerFatal,
+                cleanup: CleanupError::Unmap(IommuError::MappingDenied),
+            }
+        );
+        // DMA ist gestoppt, aber die Seiten bleiben belegt und abgebildet.
+        assert_eq!(frames.free_pages(), 0);
+        assert!(driver.admin_memory().is_some());
+        assert_eq!(iommu.mappings().len(), 1);
+        // DMA ist gestoppt; die Abbildung steht noch.
+        assert_eq!(driver.cleanup_state(), Some(DmaCleanupState::DmaStopped));
+
+        // Nach der Reparatur setzt release() beim offenen Schritt fort.
+        iommu.fail_unmap = false;
+        driver.release(&mut frames, &mut iommu).expect("Freigabe");
+        assert_eq!(frames.free_pages(), 2);
+        assert!(iommu.mappings().is_empty());
+        assert_eq!(driver.cleanup_state(), Some(DmaCleanupState::Released));
+    }
+
+    #[test]
+    fn nvme_008_failed_free_keeps_the_recovery_state() {
+        let (mut driver, mut frames, mut iommu) = ready_driver();
+        // Ein fremder Allokator kennt die Seiten nicht: die Freigabe scheitert.
+        let mut fremd = FrameAllocator::new(0x2000_0000, 2).expect("Pool");
+        assert_eq!(
+            driver.release(&mut fremd, &mut iommu).unwrap_err(),
+            NvmeDriverError::Cleanup(CleanupError::Free(DmaAllocError::NotOwned))
+        );
+        // Die Abbildung ist weg, die Seiten sind noch belegt.
+        assert_eq!(driver.cleanup_state(), Some(DmaCleanupState::Unmapped));
+        assert!(driver.admin_memory().is_some());
+        // Die Abbildung ist bereits aufgehoben und wird nicht erneut aufgehoben.
+        assert!(iommu.mappings(DOMAIN).expect("Abbildungen").is_empty());
+        assert_eq!(frames.free_pages(), 0);
+
+        // Der richtige Allokator gibt die Seiten zurueck.
+        driver.release(&mut frames, &mut iommu).expect("Freigabe");
+        assert_eq!(frames.free_pages(), 2);
+        assert_eq!(driver.cleanup_state(), Some(DmaCleanupState::Released));
+    }
+
+    #[test]
+    fn nvme_009_repeated_release_frees_nothing_twice() {
+        let (mut driver, mut frames, mut iommu) = ready_driver();
+        driver.release(&mut frames, &mut iommu).expect("Freigabe");
+        assert_eq!(frames.free_pages(), 2);
+        // Die zweite Freigabe findet nichts mehr und meldet keinen Fehler.
+        driver
+            .release(&mut frames, &mut iommu)
+            .expect("zweite Freigabe");
+        assert_eq!(frames.free_pages(), 2);
+        assert!(driver.admin_memory().is_none());
+    }
+
+    #[test]
+    fn nvme_010_controller_that_cannot_stop_keeps_the_memory() {
+        let mut driver = driver_with(ControllerWindow::stuck());
+        let mut frames = frames();
+        let mut iommu = iommu();
+        assert_eq!(
+            driver
+                .bring_up(&mut frames, &mut iommu, DEVICE, DOMAIN, IOVA)
+                .unwrap_err(),
+            NvmeDriverError::CleanupFailed {
+                controller: NvmeControllerError::ControllerFatal,
+                cleanup: CleanupError::Stop(NvmeControllerError::Timeout),
+            }
+        );
+        // Ohne nachweislichen DMA-Stopp bleibt Speicher belegt und abgebildet.
+        assert_eq!(frames.free_pages(), 0);
+        assert!(driver.admin_memory().is_some());
+        assert_eq!(iommu.mappings(DOMAIN).expect("Abbildungen").len(), 1);
+        assert_eq!(
+            driver.cleanup_state(),
+            Some(DmaCleanupState::RecoveryRequired)
+        );
+
+        // Auch der Freigabeversuch kommt ohne Stopp nicht weiter.
+        assert_eq!(
+            driver.release(&mut frames, &mut iommu).unwrap_err(),
+            NvmeDriverError::Cleanup(CleanupError::Stop(NvmeControllerError::Timeout))
+        );
+        assert_eq!(frames.free_pages(), 0);
+        assert_eq!(iommu.mappings(DOMAIN).expect("Abbildungen").len(), 1);
     }
 }
