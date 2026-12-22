@@ -7,7 +7,7 @@
 
 use globus_devices::DeviceId;
 use globus_devices::dma_alloc::{FrameAllocator, PAGE_SIZE};
-use globus_devices::iommu::{DmaDomainId, SoftwareIommu};
+use globus_devices::iommu::{DmaDomainId, Iommu, SoftwareIommu};
 use globus_devices::nvme::{NvmeCommand, NvmeCompletion, NvmeDmaBuffer, NvmeQueue, NvmeQueueId};
 use globus_devices::nvme_controller::{
     AdminQueueAddresses, CC, CC_EN, CSTS, CSTS_RDY, ControllerState, NvmeController,
@@ -40,7 +40,9 @@ fn buffer_travels_from_allocator_through_iommu_into_the_queue() {
     iommu.create_domain(domain).expect("Domain");
     iommu.assign_device(domain, DeviceId(1)).expect("Geraet");
     let region = allocation.region(IOVA_BASE, true);
-    iommu.map(domain, region).expect("Abbildung");
+    iommu
+        .map_for(DeviceId(1), domain, region)
+        .expect("Abbildung");
     assert_eq!(iommu.mappings(domain).expect("Abfrage").len(), 1);
 
     // 3. Kommando mit genau diesem Puffer.
@@ -114,7 +116,13 @@ fn unusable_buffer_is_rejected_before_it_reaches_the_queue() {
     iommu.assign_device(domain, DeviceId(9)).expect("Geraet");
     let mut frames = FrameAllocator::new(POOL_BASE, 8).expect("Pool");
     let a = frames.allocate(PAGE_SIZE).expect("Seite");
-    iommu.map(domain, a.region(IOVA_BASE, true)).expect("erste");
+    iommu
+        .map_for(DeviceId(9), domain, a.region(IOVA_BASE, true))
+        .expect("erste");
     let b = frames.allocate(PAGE_SIZE).expect("Seite");
-    assert!(iommu.map(domain, b.region(IOVA_BASE, true)).is_err());
+    assert!(
+        iommu
+            .map_for(DeviceId(9), domain, b.region(IOVA_BASE, true))
+            .is_err()
+    );
 }

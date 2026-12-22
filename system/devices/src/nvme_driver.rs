@@ -222,7 +222,7 @@ impl<M: NvmeMmio> NvmeDriver<M> {
             .configure_admin_queues(&mut self.mmio, addresses)
             .and_then(|()| self.controller.enable(&mut self.mmio));
         if let Err(error) = started {
-            let _ = iommu.unmap(domain, iova);
+            let _ = iommu.unmap_for(device, domain, iova);
             let _ = frames.free(allocation);
             return Err(NvmeDriverError::Controller(error));
         }
@@ -275,6 +275,7 @@ impl<M: NvmeMmio> NvmeDriver<M> {
         &mut self,
         frames: &mut FrameAllocator,
         iommu: &mut impl Iommu,
+        device: DeviceId,
         domain: DmaDomainId,
         iova: u64,
     ) -> Result<(), NvmeDriverError> {
@@ -283,7 +284,7 @@ impl<M: NvmeMmio> NvmeDriver<M> {
             self.geometry = None;
             return Ok(());
         };
-        iommu.unmap(domain, iova)?;
+        iommu.unmap_for(device, domain, iova)?;
         frames.free(allocation)?;
         self.closed = true;
         self.geometry = None;
@@ -505,8 +506,9 @@ mod tests {
         assert_eq!(frames.free_pages(), 0);
         let mappings = iommu.mappings(DOMAIN).expect("Abbildungen");
         assert_eq!(mappings.len(), 1);
-        assert_eq!(mappings[0].iova, IOVA);
-        assert_eq!(mappings[0].length, 8192);
+        assert_eq!(mappings[0].region.iova, IOVA);
+        assert_eq!(mappings[0].region.length, 8192);
+        assert_eq!(mappings[0].owner, DEVICE);
 
         driver.poll_ready().expect("Bereitschaft");
         assert_eq!(driver.state(), ControllerState::Ready);
@@ -644,7 +646,7 @@ mod tests {
         let (mut driver, mut frames, mut iommu) = ready_driver();
         driver.attach_namespace(&identify(4, 9)).expect("Geometrie");
         driver
-            .release(&mut frames, &mut iommu, DOMAIN, IOVA)
+            .release(&mut frames, &mut iommu, DEVICE, DOMAIN, IOVA)
             .expect("Freigabe");
         assert_eq!(frames.free_pages(), 2);
         assert!(iommu.mappings(DOMAIN).expect("Abbildungen").is_empty());
