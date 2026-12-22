@@ -1,8 +1,8 @@
 //! Isolated device-service registry and hardware contracts.
 //!
-//! `no_std` ab 07.11.2026: Diese Schicht ist ein Vertrag, kein Dienst. Der
+//! no_std ab 07.11.2026: Diese Schicht ist ein Vertrag, kein Dienst. Der
 //! Service Space (no_std) haengt daran, und ein std-Crate haette ihn vom
-//! Bare-Metal-Ziel ausgeschlossen (`can't find crate for std`). Tests duerfen
+//! Bare-Metal-Ziel ausgeschlossen (can't find crate for std). Tests duerfen
 //! weiter std benutzen.
 #![cfg_attr(not(test), no_std)]
 
@@ -22,6 +22,8 @@ pub mod block_cache;
 pub mod block_manager;
 /// Speicherkarte und Bildpuffer aus der Firmware.
 pub mod boot;
+/// PCI Capability-Listen und read-only Parsing.
+pub mod pci_capability;
 /// Seitenrahmen fuer DMA-Puffer.
 pub mod dma_alloc;
 /// Treiberzustaende und ihre Aufsicht.
