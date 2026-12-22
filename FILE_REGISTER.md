@@ -469,6 +469,7 @@
 | `system/devices/src/msi.rs` | 178 |
 | `system/devices/src/nvme.rs` | 268 |
 | `system/devices/src/nvme_controller.rs` | 240 |
+| `system/devices/src/nvme_driver.rs` | 655 |
 | `system/devices/src/nvme_mmio.rs` | 221 |
 | `system/devices/src/pci.rs` | 149 |
 | `system/devices/src/registry.rs` | 71 |

@@ -38,6 +38,8 @@ pub mod msi;
 pub mod nvme;
 /// NVMe-Controller und sein Lebenszyklus.
 pub mod nvme_controller;
+/// Treiber-Grundstruktur fuer physische NVMe-Speichergeraete.
+pub mod nvme_driver;
 /// Registerfenster als MMIO-Backend fuer Controller.
 pub mod nvme_mmio;
 /// PCI-Konfigurationsraum und Geraeteerkennung.
