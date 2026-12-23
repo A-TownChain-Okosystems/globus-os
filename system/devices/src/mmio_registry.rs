@@ -275,6 +275,26 @@ impl MmioMappingRegistry {
         Ok(reservation.plan)
     }
 
+    /// Permanently retains a reservation after an uncertain partial hardware unmap.
+    ///
+    /// This deliberately leaves the record reserved so new users and overlapping
+    /// registrations remain blocked. Recovery requires an explicit future
+    /// backend repair procedure or a reboot; it must not be treated as abort.
+    pub fn quarantine_unmap(
+        &mut self,
+        reservation: MmioUnmapReservation,
+    ) -> Result<(), MmioRegistryError> {
+        let record = self
+            .records
+            .iter()
+            .find(|record| record.handle == reservation.handle)
+            .ok_or(MmioRegistryError::InvalidReservation)?;
+        if record.reservation_id != Some(reservation.reservation_id) {
+            return Err(MmioRegistryError::InvalidReservation);
+        }
+        Ok(())
+    }
+
     /// Cancels an incomplete hardware unmap and restores the active state.
     pub fn abort_unmap(
         &mut self,
@@ -349,6 +369,13 @@ impl SynchronizedMmioMappingRegistry {
         reservation: MmioUnmapReservation,
     ) -> Result<MmioUnmapPlan, MmioRegistryError> {
         self.inner.lock().complete_unmap(reservation)
+    }
+    /// Retains an uncertain partial hardware unmap in a permanently reserved state.
+    pub fn quarantine_unmap(
+        &self,
+        reservation: MmioUnmapReservation,
+    ) -> Result<(), MmioRegistryError> {
+        self.inner.lock().quarantine_unmap(reservation)
     }
     /// Aborts an incomplete hardware unmap.
     pub fn abort_unmap(&self, reservation: MmioUnmapReservation) -> Result<(), MmioRegistryError> {
@@ -440,6 +467,25 @@ mod tests {
         );
         registry.abort_unmap(reservation).unwrap();
         registry.acquire(handle).unwrap();
+    }
+
+    #[test]
+    fn quarantined_unmap_keeps_mapping_unavailable() {
+        let registry = SynchronizedMmioMappingRegistry::new();
+        let handle = registry
+            .register(0xA000, 0x1000, MmioCachePolicy::Uncacheable)
+            .unwrap();
+        let reservation = registry.reserve_unmap(handle).unwrap();
+        registry.quarantine_unmap(reservation).unwrap();
+        assert_eq!(
+            registry.acquire(handle),
+            Err(MmioRegistryError::UnmapInProgress)
+        );
+        assert_eq!(
+            registry.reserve_unmap(handle),
+            Err(MmioRegistryError::UnmapInProgress)
+        );
+        assert_eq!(registry.len(), 1);
     }
 
     #[test]

@@ -2039,6 +2039,7 @@ enum MmioPteError {
     NotWritable,
     Executable,
     UnsupportedPatIndex { index: u8 },
+    UnsupportedHugePage { level: u8 },
 }
 
 /// leaf_level: 1 = 1-GiB, 2 = 2-MiB, 3 = 4-KiB.
@@ -2182,6 +2183,109 @@ fn validate_existing_mmio_page(
     Ok(())
 }
 
+/// Rejects huge-page leaves for partial-granularity MMIO teardown.
+fn validate_mmio_unmap_page(
+    state: MmioPteState,
+    expected_page_base: u64,
+) -> Result<(), MmioPteError> {
+    validate_existing_mmio_page(state, expected_page_base)?;
+    if state.leaf_level != 3 {
+        return Err(MmioPteError::UnsupportedHugePage {
+            level: state.leaf_level,
+        });
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+enum MmioUnmapError {
+    Registry(globus_devices::mmio_registry::MmioRegistryError),
+    Pte { page_base: u64, source: MmioPteError },
+    MissingMapping { page_base: u64 },
+    MapperUnmapFailed { page_base: u64 },
+    RemovedFrameMismatch { page_base: u64, actual: u64 },
+}
+
+/// Removes only fully preflighted 4-KiB MMIO leaves.
+///
+/// The registry lock is held only inside its short metadata methods. If a
+/// failure occurs after the first PTE removal, the reservation is deliberately
+/// left active (quarantined): restoring registry availability would expose a
+/// partially unmapped window to new users. Device frames returned by unmap are
+/// intentionally discarded and are never passed to the RAM frame allocator.
+fn unmap_mmio_mapping(
+    registry: &globus_devices::mmio_registry::SynchronizedMmioMappingRegistry,
+    handle: globus_devices::mmio_registry::MmioMappingHandle,
+    mapper: &mut x86_64::structures::paging::mapper::OffsetPageTable,
+    physical_memory_offset: x86_64::VirtAddr,
+    page_table_root: u64,
+) -> Result<globus_devices::mmio_registry::MmioUnmapPlan, MmioUnmapError> {
+    use globus_devices::mmio_registry::MmioUnmapReservation;
+    use x86_64::structures::paging::{Mapper, Size4KiB, page::Page};
+    use x86_64::VirtAddr;
+
+    let reservation: MmioUnmapReservation =
+        registry.reserve_unmap(handle).map_err(MmioUnmapError::Registry)?;
+
+    // Phase 1: inspect every page before the first page-table mutation.
+    for &page_base in reservation.pages() {
+        let inspected = unsafe {
+            inspect_mmio_pte(physical_memory_offset, page_table_root, page_base)
+        }
+        .map_err(|source| MmioUnmapError::Pte { page_base, source });
+        let state = match inspected {
+            Ok(Some(state)) => state,
+            Ok(None) => {
+                let _ = registry.abort_unmap(reservation.clone());
+                return Err(MmioUnmapError::MissingMapping { page_base });
+            }
+            Err(error) => {
+                let _ = registry.abort_unmap(reservation.clone());
+                return Err(error);
+            }
+        };
+        if let Err(source) = validate_mmio_unmap_page(state, page_base) {
+            let _ = registry.abort_unmap(reservation.clone());
+            return Err(MmioUnmapError::Pte { page_base, source });
+        }
+    }
+
+    // Phase 2: remove each validated 4-KiB leaf and invalidate its translation.
+    // Any failure now leaves the registry reservation active by design.
+    for &page_base in reservation.pages() {
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
+        let (frame, flush) = match mapper.unmap(page) {
+            Ok(result) => result,
+            Err(_) => {
+                registry
+                    .quarantine_unmap(reservation.clone())
+                    .map_err(MmioUnmapError::Registry)?;
+                return Err(MmioUnmapError::MapperUnmapFailed { page_base });
+            }
+        };
+        flush.flush();
+        let actual = frame.start_address().as_u64();
+        if actual != page_base {
+            registry
+                .quarantine_unmap(reservation.clone())
+                .map_err(MmioUnmapError::Registry)?;
+            return Err(MmioUnmapError::RemovedFrameMismatch { page_base, actual });
+        }
+    }
+
+    // Commit only after every PTE is gone and every corresponding TLB entry
+    // has been invalidated. No returned device frame is deallocated.
+    match registry.complete_unmap(reservation.clone()) {
+        Ok(plan) => Ok(plan),
+        Err(error) => {
+            registry
+                .quarantine_unmap(reservation)
+                .map_err(MmioUnmapError::Registry)?;
+            Err(MmioUnmapError::Registry(error))
+        }
+    }
+}
+
 /// Maps an identity-based MMIO range. Existing mappings are validated across
 /// all paging levels; missing pages are installed only after full preflight.
 fn map_mmio_range(
@@ -2311,6 +2415,35 @@ mod mmio_pte_tests {
         assert_eq!(state.physical_page_base, 0x4000_2000);
         assert_eq!(state.pat_index, 4);
         assert_eq!(state.leaf_level, 1);
+    }
+
+    #[test]
+    fn unmap_preflight_rejects_both_huge_page_sizes() {
+        for level in [1, 2] {
+            let state = MmioPteState {
+                physical_page_base: 0x20_0000,
+                writable: true,
+                no_execute: true,
+                pat_index: 0,
+                leaf_level: level,
+            };
+            assert_eq!(
+                validate_mmio_unmap_page(state, 0x20_0000),
+                Err(MmioPteError::UnsupportedHugePage { level })
+            );
+        }
+    }
+
+    #[test]
+    fn unmap_preflight_accepts_only_validated_4k_identity_leaf() {
+        let state = MmioPteState {
+            physical_page_base: 0x20_0000,
+            writable: true,
+            no_execute: true,
+            pat_index: 0,
+            leaf_level: 3,
+        };
+        assert_eq!(validate_mmio_unmap_page(state, 0x20_0000), Ok(()));
     }
 
     #[test]
