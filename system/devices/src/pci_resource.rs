@@ -621,6 +621,26 @@ mod tests {
         ]);
     }
 
+
+    #[test]
+    fn legacy_memory_to_io_translation_is_not_a_pci_mmio_aperture() {
+        let translated = ResourceRange {
+            kind: ResourceKind::Memory,
+            minimum: 0x8000,
+            maximum: 0x8fff,
+            translation_offset: 0,
+            length: 0x1000,
+            general_flags: Some(0),
+            type_specific_flags: Some(0x20),
+            producer: None,
+            type_specific_attributes: None,
+        };
+        assert_eq!(
+            PciResourceManager::from_acpi_resources(&[translated]).err(),
+            Some(PciResourceError::NoApertures)
+        );
+    }
+
     #[test]
     fn acpi_constructor_rejects_missing_explicit_producer_apertures() {
         let consumer = ResourceRange {
