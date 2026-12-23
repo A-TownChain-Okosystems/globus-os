@@ -2197,23 +2197,33 @@ fn validate_mmio_unmap_page(
     Ok(())
 }
 
+/// Failure returned by the fail-closed MMIO unmap backend.
 #[derive(Debug)]
-enum MmioUnmapError {
+pub enum MmioUnmapError {
+    /// Registry lifecycle transition failed.
     Registry(globus_devices::mmio_registry::MmioRegistryError),
+    /// The page-table entry failed validation.
     Pte { page_base: u64, source: MmioPteError },
+    /// A page in the reserved unmap plan has no mapping.
     MissingMapping { page_base: u64 },
+    /// The page-table mapper refused to remove a preflighted page.
     MapperUnmapFailed { page_base: u64 },
+    /// The removed frame did not match the identity-mapped MMIO page.
     RemovedFrameMismatch { page_base: u64, actual: u64 },
+    /// Safe local TLB invalidation is insufficient while multiple CPUs are active.
+    TlbShootdownUnavailable { online_cpus: usize },
 }
 
 /// Removes only fully preflighted 4-KiB MMIO leaves.
 ///
-/// The registry lock is held only inside its short metadata methods. If a
+/// This backend currently requires a single active CPU because no cross-CPU
+/// TLB shootdown protocol is implemented. The registry lock is held only inside
+/// its short metadata methods. If a
 /// failure occurs after the first PTE removal, the reservation is deliberately
 /// left active (quarantined): restoring registry availability would expose a
 /// partially unmapped window to new users. Device frames returned by unmap are
 /// intentionally discarded and are never passed to the RAM frame allocator.
-fn unmap_mmio_mapping(
+pub fn unmap_mmio_mapping(
     registry: &globus_devices::mmio_registry::SynchronizedMmioMappingRegistry,
     handle: globus_devices::mmio_registry::MmioMappingHandle,
     mapper: &mut x86_64::structures::paging::mapper::OffsetPageTable,
@@ -2223,6 +2233,11 @@ fn unmap_mmio_mapping(
     use globus_devices::mmio_registry::MmioUnmapReservation;
     use x86_64::structures::paging::{Mapper, Size4KiB, page::Page};
     use x86_64::VirtAddr;
+
+    let online_cpus = crate::interrupts::online_cpus();
+    if online_cpus != 1 {
+        return Err(MmioUnmapError::TlbShootdownUnavailable { online_cpus });
+    }
 
     let reservation: MmioUnmapReservation =
         registry.reserve_unmap(handle).map_err(MmioUnmapError::Registry)?;
