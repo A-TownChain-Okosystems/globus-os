@@ -23,7 +23,7 @@ pub enum ResourceKind {
     BusNumber,
 }
 
-/// A validated half-open resource aperture.
+/// A validated resource aperture with inclusive minimum and maximum bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceRange {
     /// Address-space kind.
@@ -91,7 +91,9 @@ pub fn parse_resource_template(bytes: &[u8]) -> Result<Vec<ResourceRange>, Resou
         if tag & 0x80 == 0 {
             let item_type = (tag >> 3) & 0x0f;
             let length = usize::from(tag & 0x07);
-            let end = offset.checked_add(length).ok_or(ResourceError::AddressOverflow)?;
+            let end = offset
+                .checked_add(length)
+                .ok_or(ResourceError::AddressOverflow)?;
             let payload = bytes.get(offset..end).ok_or(ResourceError::Truncated)?;
             offset = end;
 
@@ -112,15 +114,22 @@ pub fn parse_resource_template(bytes: &[u8]) -> Result<Vec<ResourceRange>, Resou
                     let minimum = read_u16(payload, 1)?;
                     let maximum = read_u16(payload, 3)?;
                     let length = u64::from(payload[6]);
-                    push_range(&mut ranges, ResourceKind::Io, u64::from(minimum),
-                        u64::from(maximum), 0, length)?;
+                    push_range(
+                        &mut ranges,
+                        ResourceKind::Io,
+                        u64::from(minimum),
+                        u64::from(maximum),
+                        0,
+                        length,
+                    )?;
                 }
                 // Fixed IO Port Descriptor (small item type 9).
                 0x09 => {
                     require_len(payload, 3)?;
                     let base = u64::from(read_u16(payload, 0)?);
                     let length = u64::from(payload[2]);
-                    let maximum = base.checked_add(length.saturating_sub(1))
+                    let maximum = base
+                        .checked_add(length.saturating_sub(1))
                         .ok_or(ResourceError::AddressOverflow)?;
                     push_range(&mut ranges, ResourceKind::Io, base, maximum, 0, length)?;
                 }
@@ -131,7 +140,10 @@ pub fn parse_resource_template(bytes: &[u8]) -> Result<Vec<ResourceRange>, Resou
                 return Err(ResourceError::Truncated);
             }
             let item_type = tag & 0x7f;
-            let length = usize::from(u16::from_le_bytes([bytes[offset], bytes[offset + 1]]));
+            let length = usize::from(u16::from_le_bytes([
+                bytes[offset],
+                bytes[offset + 1],
+            ]));
             offset += 2;
             let end = offset.checked_add(length).ok_or(ResourceError::AddressOverflow)?;
             let payload = bytes.get(offset..end).ok_or(ResourceError::Truncated)?;
@@ -144,7 +156,14 @@ pub fn parse_resource_template(bytes: &[u8]) -> Result<Vec<ResourceRange>, Resou
                     let minimum = u64::from(read_u16(payload, 1)?);
                     let maximum = u64::from(read_u16(payload, 3)?);
                     let length = u64::from(read_u16(payload, 7)?);
-                    push_range(&mut ranges, ResourceKind::Memory, minimum, maximum, 0, length)?;
+                    push_range(
+                        &mut ranges,
+                        ResourceKind::Memory,
+                        minimum,
+                        maximum,
+                        0,
+                        length,
+                    )?;
                 }
                 // Memory32: flags, minimum, maximum, alignment, length.
                 0x05 => {
@@ -161,7 +180,14 @@ pub fn parse_resource_template(bytes: &[u8]) -> Result<Vec<ResourceRange>, Resou
                     let length = u64::from(read_u32(payload, 5)?);
                     let maximum = base.checked_add(length.saturating_sub(1))
                         .ok_or(ResourceError::AddressOverflow)?;
-                    push_range(&mut ranges, ResourceKind::Memory, base, maximum, 0, length)?;
+                    push_range(
+                        &mut ranges,
+                        ResourceKind::Memory,
+                        base,
+                        maximum,
+                        0,
+                        length,
+                    )?;
                 }
                 // Word/DWord/QWord Address Space descriptors.
                 0x08 => parse_address_descriptor(payload, 2, &mut ranges)?,
@@ -207,11 +233,19 @@ fn push_range(
     if length == 0 || maximum < minimum {
         return Err(ResourceError::InvalidRange);
     }
-    let last = minimum.checked_add(length - 1).ok_or(ResourceError::AddressOverflow)?;
+    let last = minimum
+        .checked_add(length - 1)
+        .ok_or(ResourceError::AddressOverflow)?;
     if last > maximum {
         return Err(ResourceError::InvalidRange);
     }
-    let range = ResourceRange { kind, minimum, maximum, translation_offset, length };
+    let range = ResourceRange {
+        kind,
+        minimum,
+        maximum,
+        translation_offset,
+        length,
+    };
     // Validate the translated aperture now, not later during MMIO mapping.
     range.translated_end()?;
     ranges.push(range);
@@ -219,16 +253,24 @@ fn push_range(
 }
 
 fn require_len(payload: &[u8], expected: usize) -> Result<(), ResourceError> {
-    if payload.len() == expected { Ok(()) } else { Err(ResourceError::InvalidDescriptorLength) }
+    if payload.len() == expected {
+        Ok(())
+    } else {
+        Err(ResourceError::InvalidDescriptorLength)
+    }
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, ResourceError> {
-    let value = bytes.get(offset..offset + 2).ok_or(ResourceError::Truncated)?;
+    let value = bytes
+        .get(offset..offset + 2)
+        .ok_or(ResourceError::Truncated)?;
     Ok(u16::from_le_bytes([value[0], value[1]]))
 }
 
 fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, ResourceError> {
-    let value = bytes.get(offset..offset + 4).ok_or(ResourceError::Truncated)?;
+    let value = bytes
+        .get(offset..offset + 4)
+        .ok_or(ResourceError::Truncated)?;
     Ok(u32::from_le_bytes([value[0], value[1], value[2], value[3]]))
 }
 
@@ -237,10 +279,11 @@ fn read_width(bytes: &[u8], offset: usize, width: usize) -> Result<u64, Resource
         2 => Ok(u64::from(read_u16(bytes, offset)?)),
         4 => Ok(u64::from(read_u32(bytes, offset)?)),
         8 => {
-            let value = bytes.get(offset..offset + 8).ok_or(ResourceError::Truncated)?;
+            let value = bytes
+                .get(offset..offset + 8)
+                .ok_or(ResourceError::Truncated)?;
             Ok(u64::from_le_bytes([
-                value[0], value[1], value[2], value[3],
-                value[4], value[5], value[6], value[7],
+                value[0], value[1], value[2], value[3], value[4], value[5], value[6], value[7],
             ]))
         }
         _ => Err(ResourceError::InvalidDescriptorLength),
@@ -251,7 +294,9 @@ fn read_width(bytes: &[u8], offset: usize, width: usize) -> Result<u64, Resource
 mod tests {
     use super::*;
 
-    fn end_tag() -> [u8; 2] { [0x79, 0] }
+    fn end_tag() -> [u8; 2] {
+        [0x79, 0]
+    }
 
     #[test]
     fn parses_qword_memory_aperture_and_translation() {
@@ -291,7 +336,10 @@ mod tests {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(&end_tag());
-        assert_eq!(parse_resource_template(&bytes), Err(ResourceError::InvalidRange));
+        assert_eq!(
+            parse_resource_template(&bytes),
+            Err(ResourceError::InvalidRange)
+        );
     }
 
     #[test]
@@ -302,18 +350,27 @@ mod tests {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(&end_tag());
-        assert_eq!(parse_resource_template(&bytes), Err(ResourceError::AddressOverflow));
+        assert_eq!(
+            parse_resource_template(&bytes),
+            Err(ResourceError::AddressOverflow)
+        );
     }
 
     #[test]
     fn rejects_missing_end_tag() {
         let bytes = [0u8];
-        assert_eq!(parse_resource_template(&bytes), Err(ResourceError::MissingEndTag));
+        assert_eq!(
+            parse_resource_template(&bytes),
+            Err(ResourceError::MissingEndTag)
+        );
     }
 
     #[test]
     fn rejects_truncated_large_descriptor() {
         let bytes = [0x8a, 43, 0, 0];
-        assert_eq!(parse_resource_template(&bytes), Err(ResourceError::Truncated));
+        assert_eq!(
+            parse_resource_template(&bytes),
+            Err(ResourceError::Truncated)
+        );
     }
 }
