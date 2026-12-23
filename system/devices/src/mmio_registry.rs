@@ -153,6 +153,20 @@ impl MmioMappingRegistry {
         if record.active_users != 0 { return Err(MmioRegistryError::ActiveUsers); }
         if record.reservation_id.is_some() { return Err(MmioRegistryError::UnmapInProgress); }
 
+        // Do not reserve overlapping records concurrently. Otherwise both
+        // reservations could omit their shared pages and leak the final PTE.
+        let record_start = record.geometry.page_base();
+        let record_end = record_start + record.geometry.mapped_size();
+        let overlapping_reservation = self.records.iter().enumerate().any(|(other_index, other)| {
+            if other_index == index || other.reservation_id.is_none() { return false; }
+            let other_start = other.geometry.page_base();
+            let other_end = other_start + other.geometry.mapped_size();
+            record_start < other_end && other_start < record_end
+        });
+        if overlapping_reservation {
+            return Err(MmioRegistryError::UnmapInProgress);
+        }
+
         let reservation_id = self.next_reservation;
         self.next_reservation = self.next_reservation.checked_add(1)
             .ok_or(MmioRegistryError::CounterOverflow)?;
