@@ -333,6 +333,19 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_unmap_reservations_cannot_race_and_leak_shared_pages() {
+        let registry = SynchronizedMmioMappingRegistry::new();
+        let first = registry.register(0x9000, 0x3000, MmioCachePolicy::Uncacheable).unwrap();
+        let second = registry.register(0xB000, 0x2000, MmioCachePolicy::Uncacheable).unwrap();
+        let first_reservation = registry.reserve_unmap(first).unwrap();
+        assert_eq!(registry.reserve_unmap(second), Err(MmioRegistryError::UnmapInProgress));
+        registry.complete_unmap(first_reservation).unwrap();
+        let second_reservation = registry.reserve_unmap(second).unwrap();
+        assert_eq!(second_reservation.pages(), &[0xB000, 0xC000]);
+        registry.complete_unmap(second_reservation).unwrap();
+    }
+
+    #[test]
     fn overlapping_same_policy_mapping_keeps_shared_pages_mapped() {
         let registry = SynchronizedMmioMappingRegistry::new();
         let first = registry.register(0x1000, 0x3000, MmioCachePolicy::Uncacheable).unwrap();
