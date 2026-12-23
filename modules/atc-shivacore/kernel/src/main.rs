@@ -1754,7 +1754,9 @@ fn validate_acpi_boot_tables(
         .rsdp_addr
         .into_option()
         .ok_or("bootloader did not provide an RSDP address")?;
-    let rsdp_v1 = physical_memory.read(rsdp_address, RSDP_V1_LEN).map_err(|_| "RSDP physical read rejected")?;
+    let rsdp_v1 = physical_memory
+        .read(rsdp_address, RSDP_V1_LEN)
+        .map_err(|_| "RSDP physical read rejected")?;
     if &rsdp_v1[0..8] != b"RSD PTR " {
         return Err("invalid RSDP signature");
     }
@@ -1764,13 +1766,17 @@ fn validate_acpi_boot_tables(
 
     let revision = rsdp_v1[15];
     let (root_address, root_signature) = if revision >= 2 {
-        let prefix = physical_memory.read(rsdp_address, RSDP_V2_MIN_LEN).map_err(|_| "RSDP v2 prefix read rejected")?;
+        let prefix = physical_memory
+            .read(rsdp_address, RSDP_V2_MIN_LEN)
+            .map_err(|_| "RSDP v2 prefix read rejected")?;
         let rsdp_length =
             u32::from_le_bytes([prefix[20], prefix[21], prefix[22], prefix[23]]) as usize;
         if !(RSDP_V2_MIN_LEN..=MAX_RSDP_LEN).contains(&rsdp_length) {
             return Err("RSDP extended length is outside supported bounds");
         }
-        let extended = physical_memory.read(rsdp_address, rsdp_length).map_err(|_| "RSDP v2 read rejected")?;
+        let extended = physical_memory
+            .read(rsdp_address, rsdp_length)
+            .map_err(|_| "RSDP v2 read rejected")?;
         if !acpi_checksum_valid(extended) {
             return Err("invalid RSDP extended checksum");
         }
@@ -1799,12 +1805,16 @@ fn validate_acpi_boot_tables(
     if root_address == 0 {
         return Err("RSDP contains a null root-table address");
     }
-    let root_header = physical_memory.read(root_address, SDT_HEADER_LEN).map_err(|_| "ACPI root header read rejected")?;
+    let root_header = physical_memory
+        .read(root_address, SDT_HEADER_LEN)
+        .map_err(|_| "ACPI root header read rejected")?;
     if &root_header[0..4] != root_signature {
         return Err("root-table signature does not match RSDP revision");
     }
     let root_length = sdt_length(root_header, MAX_SDT_LEN)?;
-    let root_table = physical_memory.read(root_address, root_length).map_err(|_| "ACPI root table read rejected")?;
+    let root_table = physical_memory
+        .read(root_address, root_length)
+        .map_err(|_| "ACPI root table read rejected")?;
     if !acpi_checksum_valid(root_table) {
         return Err("root-table checksum invalid");
     }
@@ -1832,9 +1842,13 @@ fn validate_acpi_boot_tables(
         if address == 0 {
             return Err("root table contains a null child-table address");
         }
-        let header = physical_memory.read(address, SDT_HEADER_LEN).map_err(|_| "ACPI child header read rejected")?;
+        let header = physical_memory
+            .read(address, SDT_HEADER_LEN)
+            .map_err(|_| "ACPI child header read rejected")?;
         let length = sdt_length(header, MAX_SDT_LEN)?;
-        let table = physical_memory.read(address, length).map_err(|_| "ACPI child table read rejected")?;
+        let table = physical_memory
+            .read(address, length)
+            .map_err(|_| "ACPI child table read rejected")?;
         if !acpi_checksum_valid(table) {
             return Err("referenced ACPI table checksum invalid");
         }
