@@ -281,7 +281,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         lapic_base,
         0x1000,
         mmio_cache_flags,
-    );
+    )
     .unwrap_or_else(|error| panic!("LAPIC MMIO map transaction failed: {:?}", error));
     MMIO_MAPPING_REGISTRY
         .acquire(lapic_window.handle)
@@ -726,7 +726,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 u64::from(info.address),
                 0x1000,
                 mmio_cache_flags,
-            );
+            )
             .unwrap_or_else(|error| panic!("IOAPIC MMIO map transaction failed: {:?}", error));
             MMIO_MAPPING_REGISTRY
                 .acquire(ioapic_window.handle)
