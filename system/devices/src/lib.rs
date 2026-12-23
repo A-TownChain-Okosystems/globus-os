@@ -38,6 +38,8 @@ pub mod iommu;
 pub mod mmio;
 /// Registry and lifecycle contract for physical MMIO mappings.
 pub mod mmio_registry;
+/// Checked MMIO OperationRegion access with registry-backed lifetime leases.
+pub mod mmio_operation_region;
 /// Message-Signalled Interrupts.
 pub mod msi;
 /// NVMe-Kommandos und Queues.
