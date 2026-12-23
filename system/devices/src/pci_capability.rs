@@ -47,6 +47,8 @@ pub enum PciCapabilityError {
     ConfigAccessFailed,
     /// The function uses a header type without a supported capability pointer.
     UnsupportedHeaderType,
+    /// The Status register advertises a list but its pointer is zero.
+    NullPointerWithListFlag,
     /// A non-zero pointer is outside the conventional capability area.
     PointerOutOfRange,
     /// A capability pointer is not DWORD aligned.
@@ -107,7 +109,7 @@ pub fn parse_capabilities(
     let pointer_word = config.read_u32(address, pointer_register)?;
     let mut pointer = (pointer_word & 0xFF) as u8;
     if pointer == 0 {
-        return Ok(Vec::new());
+        return Err(PciCapabilityError::NullPointerWithListFlag);
     }
 
     let mut visited = 0u64;
@@ -260,6 +262,18 @@ mod tests {
     }
 
     #[test]
+    fn rejects_zero_pointer_when_status_advertises_list() {
+        let mut config = FakeConfig::new();
+        config.set_list_present(true);
+        config.set_header_type(0);
+        config.set_pointer(0x34, 0);
+        assert_eq!(
+            parse_capabilities(&config, address()),
+            Err(PciCapabilityError::NullPointerWithListFlag)
+        );
+    }
+
+    #[test]
     fn rejects_unsupported_header_type() {
         let mut config = FakeConfig::new();
         config.set_list_present(true);
@@ -318,6 +332,19 @@ mod tests {
         assert_eq!(
             parse_capabilities(&config, address()),
             Err(PciCapabilityError::CycleDetected)
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_next_pointer() {
+        let mut config = FakeConfig::new();
+        config.set_list_present(true);
+        config.set_header_type(0);
+        config.set_pointer(0x34, 0x40);
+        config.set_capability(0x40, id::MSI, 0x42);
+        assert_eq!(
+            parse_capabilities(&config, address()),
+            Err(PciCapabilityError::MisalignedPointer)
         );
     }
 
