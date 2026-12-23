@@ -2430,6 +2430,66 @@ struct MappedMmioWindow {
     size: u64,
 }
 
+/// Physical-address validation failures for the x86-64 identity MMIO mapper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MmioPhysicalAddressError {
+    UnsupportedAddressWidth(u8),
+    EmptyRange,
+    AddressOverflow,
+    OutsidePhysicalAddressWidth { address: u64, bits: u8 },
+    NonCanonicalIdentityAddress(u64),
+}
+
+/// Reads MAXPHYADDR from CPUID. Extended leaf 0x80000008 is mandatory for
+/// this backend; silently assuming 52 bits would accept addresses the CPU may
+/// not implement.
+fn max_physical_address_bits() -> Result<u8, MmioPhysicalAddressError> {
+    let maximum = unsafe { core::arch::x86_64::__cpuid(0x8000_0000) }.eax;
+    if maximum < 0x8000_0008 {
+        return Err(MmioPhysicalAddressError::UnsupportedAddressWidth(0));
+    }
+    let bits = (unsafe { core::arch::x86_64::__cpuid(0x8000_0008) }.eax & 0xff) as u8;
+    if !(32..=52).contains(&bits) {
+        return Err(MmioPhysicalAddressError::UnsupportedAddressWidth(bits));
+    }
+    Ok(bits)
+}
+
+/// Validates the complete physical range and both ends of its identity-mapped
+/// virtual range before constructing PhysAddr/VirtAddr or touching page tables.
+fn validate_mmio_identity_range(
+    base: u64,
+    size: u64,
+    physical_address_bits: u8,
+) -> Result<(), MmioPhysicalAddressError> {
+    if size == 0 {
+        return Err(MmioPhysicalAddressError::EmptyRange);
+    }
+    if !(32..=52).contains(&physical_address_bits) {
+        return Err(MmioPhysicalAddressError::UnsupportedAddressWidth(physical_address_bits));
+    }
+    let end = base.checked_add(size).ok_or(MmioPhysicalAddressError::AddressOverflow)?;
+    let physical_limit = 1u64 << physical_address_bits;
+    if base >= physical_limit {
+        return Err(MmioPhysicalAddressError::OutsidePhysicalAddressWidth {
+            address: base,
+            bits: physical_address_bits,
+        });
+    }
+    if end > physical_limit {
+        return Err(MmioPhysicalAddressError::OutsidePhysicalAddressWidth {
+            address: end - 1,
+            bits: physical_address_bits,
+        });
+    }
+    for address in [base, end - 1] {
+        if x86_64::VirtAddr::try_new(address).is_err() {
+            return Err(MmioPhysicalAddressError::NonCanonicalIdentityAddress(address));
+        }
+    }
+    Ok(())
+}
+
 /// Maps and registers an identity-based MMIO range. Registry ownership is
 /// established before page-table changes; callers must acquire a lease before
 /// publishing device access to interrupt or driver paths.
@@ -2443,6 +2503,11 @@ fn map_mmio_range(
     cache_flags: x86_64::structures::paging::PageTableFlags,
 ) -> MappedMmioWindow {
     use globus_devices::mmio::{MMIO_GRANULE, MmioCachePolicy, MmioMappingGeometry};
+
+    let physical_address_bits = max_physical_address_bits()
+        .unwrap_or_else(|error| panic!("MMIO MAXPHYADDR discovery failed: {:?}", error));
+    validate_mmio_identity_range(base, size, physical_address_bits)
+        .unwrap_or_else(|error| panic!("MMIO physical range 0x{:X}+0x{:X} rejected: {:?}", base, size, error));
 
     let handle = MMIO_MAPPING_REGISTRY
         .register(base, size, MmioCachePolicy::Uncacheable)
@@ -2516,6 +2581,53 @@ fn map_mmio_range(
         address: VirtAddr::new(geometry.physical_base()),
         handle,
         size,
+    }
+}
+
+#[cfg(test)]
+mod mmio_physical_address_tests {
+    use super::*;
+
+    #[test]
+    fn maxphyaddr_accepts_last_byte_but_rejects_crossing_range() {
+        let limit = 1u64 << 36;
+        assert_eq!(validate_mmio_identity_range(limit - 0x1000, 0x1000, 36), Ok(()));
+        assert_eq!(
+            validate_mmio_identity_range(limit - 0x1000, 0x1001, 36),
+            Err(MmioPhysicalAddressError::OutsidePhysicalAddressWidth {
+                address: limit,
+                bits: 36,
+            })
+        );
+    }
+
+    #[test]
+    fn maxphyaddr_rejects_overflow_and_empty_ranges() {
+        assert_eq!(
+            validate_mmio_identity_range(u64::MAX - 0x7ff, 0x1000, 52),
+            Err(MmioPhysicalAddressError::AddressOverflow)
+        );
+        assert_eq!(
+            validate_mmio_identity_range(0xfee0_0000, 0, 36),
+            Err(MmioPhysicalAddressError::EmptyRange)
+        );
+    }
+
+    #[test]
+    fn identity_mapping_rejects_noncanonical_virtual_addresses() {
+        let address = 1u64 << 47;
+        assert_eq!(
+            validate_mmio_identity_range(address, 0x1000, 48),
+            Err(MmioPhysicalAddressError::NonCanonicalIdentityAddress(address))
+        );
+    }
+
+    #[test]
+    fn unsupported_physical_address_width_fails_closed() {
+        assert_eq!(
+            validate_mmio_identity_range(0xfee0_0000, 0x1000, 53),
+            Err(MmioPhysicalAddressError::UnsupportedAddressWidth(53))
+        );
     }
 }
 
