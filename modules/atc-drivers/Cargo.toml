@@ -1,0 +1,18 @@
+[package]
+name = "atc_drivers"
+version = "0.1.0"
+rust-version = "1.100"
+edition = "2024"
+description = "Hardware-Treiber — USB, GPU, Audio, SATA/NVMe, HID, Network"
+authors = ["Michael Wroblewski"]
+license = "Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+globus-diagnostics = { path = "../../system/diagnostics" }
+globus-devices = { path = "../../system/devices" }
+
+[lints]
+workspace = true

@@ -1,0 +1,35 @@
+[package]
+name = "shivacore-service-space"
+version = "0.1.0"
+rust-version = "1.100"
+edition = "2024"
+description = "ShivaCore Service Space — Blockchain/Consensus/Genesis/Gossip/DID/RemoteCaps/KnowledgeGraph/SecurityAudit (AD-012/AD-028)"
+
+[lib]
+name = "shivacore_service_space"
+path = "src/lib.rs"
+test = true
+bench = false
+
+[features]
+# `crypto` bringt DID und entfernte Capabilities mit. Es ist ABSCHALTBAR, weil
+# `sha2` (über ed25519-dalek) sich fuer `x86_64-unknown-none` nicht uebersetzen
+# laesst: rustc bricht mit "rustc-LLVM ERROR: Do not know how to split the result
+# of this operator!" ab — in jeder sha2-Version (0.10.4 bis 0.11.0), auf stable und
+# nightly, unabhaengig von target-cpu/target-feature. Fuer das Bare-Metal-Image
+# wird ohne dieses Feature gebaut; alles andere (Registratur, Treiber, Netze,
+# Container) uebersetzt dann.
+default = ["crypto"]
+crypto = ["dep:ed25519-dalek"]
+
+[dependencies]
+libshivacore = { path = "../../../system/shivacore-api" }
+shivacore = { path = "../kernel" }
+globus-devices = { path = "../../../system/devices" }
+spin = "0.12"
+# Version an system/package und system/update angeglichen: ed25519-dalek 3.0
+# zieht curve25519-dalek 5.x, 4.1.3 ist von RUSTSEC-2026-0620 betroffen.
+ed25519-dalek = { version = "3.0", default-features = false, features = ["alloc"], optional = true }
+
+[lints]
+workspace = true

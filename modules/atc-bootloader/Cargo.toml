@@ -1,0 +1,16 @@
+[package]
+name = "atc_bootloader"
+version = "0.1.0"
+rust-version = "1.100"
+edition = "2024"
+description = "UEFI Bootloader — GPT, Secure Boot, Kernel-Handoff"
+authors = ["Michael Wroblewski"]
+license = "Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

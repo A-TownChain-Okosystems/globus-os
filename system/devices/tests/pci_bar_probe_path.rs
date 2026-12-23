@@ -1,0 +1,146 @@
+//! Durchgehender Pfad ohne Hardware: Konfigurationsraum -> BAR-Groesse ->
+//! Reservierung.
+//!
+//! Der Test schliesst die Luecke, die zwischen den bestehenden Teilen lag:
+//! [`PciResourceManager`] kann nur reservieren, was eine [`PciBar`] beschreibt,
+//! und die kam bisher von nirgends. Hier wird sie aus einem Geraetemodell
+//! ermittelt und direkt reserviert — ohne echten Konfigurationszugriff und ohne
+//! MMIO-Mapping. Der Test beweist die Naht, nicht dass ein echtes Geraet
+//! funktioniert; die Grenze steht in `docs/audits/GOS-PCI-002-2026-12-23.md` §14.
+
+use core::cell::RefCell;
+
+use globus_devices::pci::{BarKind, PciAddress, PciConfigAccess, PciError};
+use globus_devices::pci_bar_probe::probe_bars;
+use globus_devices::pci_resource::PciResourceManager;
+
+const FUNCTION: PciAddress = PciAddress::new(0, 0, 4, 0);
+
+/// Eine BAR im Geraetemodell: Index, Art, Basis, Groesse.
+type FakeBar = (u8, BarKind, u64, u64);
+
+/// Ein Geraet mit einer 64-Bit-BAR0 (16 KiB) und einer 32-Bit-BAR2 (4 KiB).
+struct DeviceState {
+    bars: [FakeBar; 2],
+    probing: [bool; 2],
+}
+
+impl DeviceState {
+    fn new() -> Self {
+        Self {
+            bars: [
+                (0, BarKind::Memory64, 0xFE00_0000, 0x4000),
+                (2, BarKind::Memory32, 0xFE80_0000, 0x1000),
+            ],
+            probing: [false; 2],
+        }
+    }
+
+    /// Position und obere Haelfte zum Registeroffset.
+    fn slot(&self, offset: u16) -> Option<(usize, bool)> {
+        let index = ((offset - 0x10) / 4) as u8;
+        self.bars
+            .iter()
+            .position(|(bar_index, kind, ..)| {
+                *bar_index == index
+                    || (*kind == BarKind::Memory64 && bar_index.wrapping_add(1) == index)
+            })
+            .map(|position| (position, self.bars[position].0 != index))
+    }
+}
+
+struct FakeDevice {
+    state: RefCell<DeviceState>,
+}
+
+impl FakeDevice {
+    fn new() -> Self {
+        Self {
+            state: RefCell::new(DeviceState::new()),
+        }
+    }
+}
+
+impl PciConfigAccess for FakeDevice {
+    fn read_u32(&self, address: PciAddress, offset: u16) -> Result<u32, PciError> {
+        if address != FUNCTION {
+            return Err(PciError::InvalidAddress);
+        }
+        if offset == 0x0C {
+            // Type-0-Header: sechs BAR-Slots.
+            return Ok(0);
+        }
+        let state = self.state.borrow();
+        let Some((position, upper)) = state.slot(offset) else {
+            return Ok(0);
+        };
+        let (_, kind, base, size) = state.bars[position];
+        let mask = !(size - 1);
+        Ok(if state.probing[position] {
+            if upper {
+                (mask >> 32) as u32
+            } else {
+                mask as u32
+            }
+        } else if upper {
+            (base >> 32) as u32
+        } else {
+            // Bit 0 markiert eine Port-Region, Bits 2:1 die Breite.
+            match kind {
+                BarKind::Memory32 => (base as u32) & !0xF,
+                BarKind::Memory64 => ((base as u32) & !0xF) | 0b100,
+                BarKind::Io => (base as u32) | 0x1,
+            }
+        })
+    }
+
+    fn write_u32(&self, address: PciAddress, offset: u16, value: u32) -> Result<(), PciError> {
+        if address != FUNCTION {
+            return Err(PciError::InvalidAddress);
+        }
+        let mut state = self.state.borrow_mut();
+        let Some((position, upper)) = state.slot(offset) else {
+            return Ok(());
+        };
+        if value == u32::MAX {
+            state.probing[position] = true;
+            return Ok(());
+        }
+        state.probing[position] = false;
+        let (index, kind, base, size) = state.bars[position];
+        let base = if upper {
+            (u64::from(value) << 32) | (base & 0xFFFF_FFFF)
+        } else {
+            (base & !0xFFFF_FFFF) | u64::from(value & !0xF)
+        };
+        state.bars[position] = (index, kind, base, size);
+        Ok(())
+    }
+}
+
+#[test]
+fn probed_bars_are_reserved_without_hardware() {
+    let mut device = FakeDevice::new();
+    let bars = probe_bars(&mut device, FUNCTION).expect("BAR-Groessen");
+
+    assert_eq!(
+        bars.len(),
+        2,
+        "die obere Haelfte von BAR0 ist keine eigene BAR"
+    );
+    assert_eq!(bars[0].size, 0x4000);
+    assert_eq!(bars[1].index, 2);
+    assert_eq!(bars[1].size, 0x1000);
+
+    let mut resources = PciResourceManager::new(0xFE00_0000, 0xFFFF_0000).expect("Fenster");
+    for bar in &bars {
+        resources.reserve(FUNCTION, *bar).expect("Reservierung");
+    }
+    assert_eq!(resources.reservations().len(), 2);
+    assert!(resources.find(0xFE00_0000).is_some());
+    assert!(resources.find(0xFE80_0000).is_some());
+    assert!(
+        resources.find(0xFE00_4000).is_none(),
+        "BAR0 endet nach 16 KiB"
+    );
+}
