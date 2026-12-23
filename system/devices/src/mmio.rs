@@ -33,7 +33,6 @@ pub enum MmioCachePolicy {
     WriteCombining,
 }
 
-
 /// Cache-Typfehler beim Validieren der x86-64-PAT/MTRR-Konfiguration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MmioCacheError {
@@ -425,7 +424,6 @@ mod tests {
     fn mapped() -> MappedBar<Ram> {
         MappedBar::map(Ram::new(1024), window())
     }
-
 
     #[test]
     fn pat_default_layout_selects_uc_at_index_three() {

@@ -86,7 +86,6 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     // uses PAT entry 3 (UC) and rejects WC until its range semantics are proven.
     let mmio_cache_flags = validate_mmio_cache_configuration();
 
-
     let phys_mem_offset_raw = boot_info
         .physical_memory_offset
         .into_option()
@@ -2317,13 +2316,10 @@ pub fn unmap_mmio_mapping(
     }
 }
 
-
-/**
- * Reads a model-specific register from the current CPU.
- *
- * # Safety
- * Caller must execute at CPL0 on a CPU that advertises the corresponding MSR.
- */
+/// Reads a model-specific register from the current CPU.
+///
+/// # Safety
+/// Caller must execute at CPL0 on a CPU that advertises the corresponding MSR.
 unsafe fn read_msr(msr: u32) -> u64 {
     let low: u32;
     let high: u32;
@@ -2343,8 +2339,8 @@ unsafe fn read_msr(msr: u32) -> u64 {
 /// returns PTE bits selecting PAT entry 3 (UC).
 fn validate_mmio_cache_configuration() -> x86_64::structures::paging::PageTableFlags {
     use globus_devices::mmio::{
-        is_valid_mtrr_type, pat_selector_for_policy, validate_mtrr_default_type,
-        validate_mtrr_type_register, MmioCachePolicy, MMIO_UC_PTE_BITS,
+        MMIO_UC_PTE_BITS, MmioCachePolicy, is_valid_mtrr_type, pat_selector_for_policy,
+        validate_mtrr_default_type, validate_mtrr_type_register,
     };
     use x86_64::structures::paging::PageTableFlags;
 
@@ -2422,7 +2418,10 @@ fn map_mmio_range(
     let geometry = MmioMappingGeometry::new(base, size)
         .unwrap_or_else(|error| panic!("Invalid MMIO geometry at 0x{:X}: {:?}", base, error));
     let page_count = geometry.mapped_size() / MMIO_GRANULE;
-    let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE | cache_flags;
+    let flags = PageTableFlags::PRESENT
+        | PageTableFlags::WRITABLE
+        | PageTableFlags::NO_EXECUTE
+        | cache_flags;
 
     for index in 0..page_count {
         let page_base = geometry
