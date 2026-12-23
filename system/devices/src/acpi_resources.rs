@@ -181,7 +181,14 @@ pub fn parse_resource_template(bytes: &[u8]) -> Result<Vec<ResourceRange>, Resou
                     let minimum = u64::from(read_u32(payload, 1)?);
                     let maximum = u64::from(read_u32(payload, 5)?);
                     let length = u64::from(read_u32(payload, 13)?);
-                    push_range(&mut ranges, ResourceKind::Memory, minimum, maximum, 0, length)?;
+                    push_range(
+                        &mut ranges,
+                        ResourceKind::Memory,
+                        minimum,
+                        maximum,
+                        0,
+                        length,
+                    )?;
                 }
                 // FixedMemory32: information, base, length.
                 0x06 => {
@@ -191,14 +198,7 @@ pub fn parse_resource_template(bytes: &[u8]) -> Result<Vec<ResourceRange>, Resou
                     let maximum = base
                         .checked_add(length.saturating_sub(1))
                         .ok_or(ResourceError::AddressOverflow)?;
-                    push_range(
-                        &mut ranges,
-                        ResourceKind::Memory,
-                        base,
-                        maximum,
-                        0,
-                        length,
-                    )?;
+                    push_range(&mut ranges, ResourceKind::Memory, base, maximum, 0, length)?;
                 }
                 // Word/DWord/QWord Address Space descriptors.
                 0x08 => parse_address_descriptor(payload, 2, &mut ranges)?,
