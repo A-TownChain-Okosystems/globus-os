@@ -70,18 +70,34 @@ impl MmioMappingGeometry {
         if mapped_size == 0 {
             return Err(MmioError::InvalidGeometry);
         }
-        Ok(Self { physical_base, size, page_base, page_offset: physical_base - page_base, mapped_size })
+        Ok(Self {
+            physical_base,
+            size,
+            page_base,
+            page_offset: physical_base - page_base,
+            mapped_size,
+        })
     }
     /// Urspruengliche physische BAR-Basis.
-    pub const fn physical_base(self) -> u64 { self.physical_base }
+    pub const fn physical_base(self) -> u64 {
+        self.physical_base
+    }
     /// Urspruengliche Fensterlaenge in Byte.
-    pub const fn size(self) -> u64 { self.size }
+    pub const fn size(self) -> u64 {
+        self.size
+    }
     /// Auf 4 KiB abgerundete physische Mapping-Basis.
-    pub const fn page_base(self) -> u64 { self.page_base }
+    pub const fn page_base(self) -> u64 {
+        self.page_base
+    }
     /// Offset der BAR-Basis innerhalb der ersten gemappten Seite.
-    pub const fn page_offset(self) -> u64 { self.page_offset }
+    pub const fn page_offset(self) -> u64 {
+        self.page_offset
+    }
     /// Auf 4 KiB aufgerundete Mapping-Laenge.
-    pub const fn mapped_size(self) -> u64 { self.mapped_size }
+    pub const fn mapped_size(self) -> u64 {
+        self.mapped_size
+    }
 }
 /// Breite eines Registerzugriffs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -351,7 +367,10 @@ mod tests {
     #[test]
     fn mmio_mapping_geometry_rejects_empty_and_overflow() {
         assert_eq!(MmioMappingGeometry::new(0x1000, 0), Err(MmioError::EmptyWindow));
-        assert_eq!(MmioMappingGeometry::new(u64::MAX - 0x7ff, 0x1000), Err(MmioError::InvalidGeometry));
+        assert_eq!(
+            MmioMappingGeometry::new(u64::MAX - 0x7ff, 0x1000),
+            Err(MmioError::InvalidGeometry)
+        );
     }
     #[test]
     fn mmio_001_valid_mapping_roundtrips_registers() {

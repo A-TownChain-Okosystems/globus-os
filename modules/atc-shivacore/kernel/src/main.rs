@@ -2042,7 +2042,8 @@ fn map_mmio_range(
     // conflicting identity mapping halfway through a multi-page window from
     // leaving a partially installed MMIO range.
     for index in 0..page_count {
-        let page_base = geometry.page_base()
+        let page_base = geometry
+            .page_base()
             .checked_add(index * MMIO_GRANULE)
             .expect("MMIO page address overflow");
         let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
