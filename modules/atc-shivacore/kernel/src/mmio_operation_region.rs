@@ -56,7 +56,10 @@ impl VolatileMmioAccess {
     }
 }
 
-impl MmioOperationRegionAccess for VolatileMmioAccess {
+// SAFETY: the constructor is unsafe and documents that the pointer is the
+// exact live identity-mapped MMIO range. OperationRegion bounds/alignment
+// checks constrain every access, and its registry lease pins the mapping.
+unsafe impl MmioOperationRegionAccess for VolatileMmioAccess {
     fn read(&self, offset: u64, width: MmioOperationWidth) -> u64 {
         let pointer = self.pointer(offset);
         match width {
