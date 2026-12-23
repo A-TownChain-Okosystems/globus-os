@@ -29,6 +29,8 @@ pub enum MmioRegistryError {
     UnknownHandle,
     /// The mapping is still referenced by one or more users.
     ActiveUsers,
+    /// A caller attempted to release a reference that was never acquired.
+    ReferenceUnderflow,
     /// The active-user counter or handle sequence would overflow.
     CounterOverflow,
 }
@@ -64,10 +66,14 @@ struct MappingRecord {
 /// Overlapping registrations are allowed only with identical cache policies.
 /// Each registration has its own handle. A page is scheduled for unmapping
 /// only when no remaining registration covers it.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MmioMappingRegistry {
     next_handle: u64,
     records: Vec<MappingRecord>,
+}
+
+impl Default for MmioMappingRegistry {
+    fn default() -> Self { Self::new() }
 }
 
 impl MmioMappingRegistry {
@@ -122,7 +128,7 @@ impl MmioMappingRegistry {
             .find(|record| record.handle == handle)
             .ok_or(MmioRegistryError::UnknownHandle)?;
         if record.active_users == 0 {
-            return Err(MmioRegistryError::UnknownHandle);
+            return Err(MmioRegistryError::ReferenceUnderflow);
         }
         record.active_users -= 1;
         Ok(())
@@ -205,6 +211,7 @@ mod tests {
         registry.acquire(handle).unwrap();
         assert_eq!(registry.unregister(handle), Err(MmioRegistryError::ActiveUsers));
         registry.release_user(handle).unwrap();
+        assert_eq!(registry.release_user(handle), Err(MmioRegistryError::ReferenceUnderflow));
         assert_eq!(registry.unregister(handle).unwrap().pages(), &[0x4000, 0x5000]);
     }
 
