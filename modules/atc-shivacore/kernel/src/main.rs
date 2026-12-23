@@ -295,6 +295,9 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     let spurious = lapic.enable();
     // Exercise the same registry-bound, width-checked path that the AML
     // OperationRegion Handler will use. LAPIC ID is a read-only register.
+    // SAFETY: map_mmio_range installed and validated this identity-mapped
+    // UC window; its registry handle is live and the permanent LAPIC lease
+    // remains held for the complete interrupt-controller lifetime.
     let lapic_operation_region = unsafe {
         mmio_operation_region::from_registered_mapping(
             &MMIO_MAPPING_REGISTRY,
