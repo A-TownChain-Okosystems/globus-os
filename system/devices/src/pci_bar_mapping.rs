@@ -93,7 +93,10 @@ impl PciBarMappingRegistry {
         let registry_id = NEXT_REGISTRY_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| PciBarMappingError::RegistryIdExhausted)?;
-        Ok(Self { resources, registry_id })
+        Ok(Self {
+            resources,
+            registry_id,
+        })
     }
 
     fn validate_lease_owner(&self, lease: &PciBarMappingLease) -> Result<(), PciBarMappingError> {
@@ -404,10 +407,8 @@ mod tests {
     }
     #[test]
     fn rejects_a_lease_from_another_registry_instance() {
-        let mut owner_registry =
-            PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
-        let other_registry =
-            PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
+        let mut owner_registry = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
+        let other_registry = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
         let mmio = SynchronizedMmioMappingRegistry::new();
         let mut lease = owner_registry
             .register(
