@@ -136,6 +136,26 @@ fn unmask_ioapic_gsi(gsi: u32) -> Result<(), shivacore::apic::ApicError> {
         .map_err(|_| shivacore::apic::ApicError::UnsupportedMasking)
 }
 
+/// Masks the IOAPIC redirection entry associated with a routed LAPIC vector.
+/// The vector is only a software dispatch identifier; the hardware mask is
+/// always applied to the route's GSI.
+pub fn mask_routed_vector(vector: u8) -> Result<(), shivacore::apic::ApicError> {
+    let route = line_for_vector(vector)
+        .ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
+    mask_ioapic_gsi(route.gsi)
+}
+
+/// Unmasks the IOAPIC redirection entry associated with a routed LAPIC vector.
+pub fn unmask_routed_vector(vector: u8) -> Result<(), shivacore::apic::ApicError> {
+    let route = line_for_vector(vector)
+        .ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
+    unmask_ioapic_gsi(route.gsi)
+}
+
+/// Counts GSI mask/unmask failures in the live interrupt path.
+pub static GSI_MASK_FAILURES: AtomicU64 = AtomicU64::new(0);
+pub static GSI_UNMASK_FAILURES: AtomicU64 = AtomicU64::new(0);
+
 /// Traegt eine Line mit vorgegebenem Vektor ein (Timer, dessen Vektor im IDT steht).
 pub fn fix_route(
     irq: u8,
@@ -179,7 +199,7 @@ impl shivacore::irq_bridge::IrqMasking for KernelMasking {
         }
         let route =
             line_for_vector(vector as u8).ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
-        mask_ioapic_gsi(route.gsi)
+        mask_routed_vector(vector as u8)
     }
 
     fn unmask_vector(&mut self, vector: u32) -> Result<(), shivacore::apic::ApicError> {
@@ -188,7 +208,7 @@ impl shivacore::irq_bridge::IrqMasking for KernelMasking {
         }
         let route =
             line_for_vector(vector as u8).ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
-        unmask_ioapic_gsi(route.gsi)
+        unmask_routed_vector(vector as u8)
     }
 }
 
@@ -1650,7 +1670,9 @@ extern "C" fn timer_trap_rust(frame: &mut UserTrapFrame) {
     // Freigabe passiert im ACK (acknowledge_timer_irq). Ein Trigger waehrend
     // der Bearbeitung bleibt im IOAPIC liegen statt zu verschachteln.
     if shivacore::apic::acknowledges_via_apic() {
-        shivacore::apic::mask_interrupt_vector(TIMER_VECTOR);
+        if mask_routed_vector(TIMER_VECTOR).is_err() {
+            GSI_MASK_FAILURES.fetch_add(1, Ordering::Relaxed);
+        }
     }
     // Ein Hardware-Tick -> genau ein MonotonicTime-Schritt.
     // try_lock: faellt das Gate gerade in einem Syscall, wird der Tick
@@ -1906,7 +1928,9 @@ fn acknowledge_timer_irq() {
     if shivacore::apic::acknowledges_via_apic() {
         shivacore::apic::acknowledge_interrupt();
         // Freigabe ist Teil des ACK, nicht ein spaeterer Schritt.
-        shivacore::apic::unmask_interrupt_vector(TIMER_VECTOR);
+        if unmask_routed_vector(TIMER_VECTOR).is_err() {
+            GSI_UNMASK_FAILURES.fetch_add(1, Ordering::Relaxed);
+        }
     } else {
         unsafe {
             PICS.lock()
@@ -2333,7 +2357,9 @@ extern "x86-interrupt" fn keyboard_interrupt_handler_at_device_vector(
             None => false,
         };
         if !through_bridge {
-            shivacore::apic::mask_interrupt_vector(KEYBOARD_VECTOR);
+            if mask_routed_vector(KEYBOARD_VECTOR).is_err() {
+                GSI_MASK_FAILURES.fetch_add(1, Ordering::Relaxed);
+            }
             release = true;
             DIRECT_FALLBACKS.fetch_add(1, Ordering::Relaxed);
         }
@@ -2370,11 +2396,15 @@ extern "x86-interrupt" fn keyboard_interrupt_handler_at_device_vector(
                 acked = bridge.ack(&cap, vector).is_ok();
             }
             if !acked {
-                shivacore::apic::unmask_interrupt_vector(KEYBOARD_VECTOR);
+                if unmask_routed_vector(KEYBOARD_VECTOR).is_err() {
+                    GSI_UNMASK_FAILURES.fetch_add(1, Ordering::Relaxed);
+                }
                 DIRECT_FALLBACKS.fetch_add(1, Ordering::Relaxed);
             }
         } else if release {
-            shivacore::apic::unmask_interrupt_vector(KEYBOARD_VECTOR);
+            if unmask_routed_vector(KEYBOARD_VECTOR).is_err() {
+                GSI_UNMASK_FAILURES.fetch_add(1, Ordering::Relaxed);
+            }
         }
     } else {
         unsafe {
