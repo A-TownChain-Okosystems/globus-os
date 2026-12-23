@@ -34,13 +34,20 @@ static EOI_MAPPING_HANDLE_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Stellt den Bestaetigungsweg auf den Local APIC um. Muss erfolgen, bevor der
 /// IOAPIC-Eintrag freigegeben wird, sonst bleibt der erste Interrupt haengen.
-pub fn switch_acknowledge_to_apic(
+/// # Safety
+/// `mapped_base..mapped_base+0x1000` must be the live identity-mapped LAPIC
+/// window described by `mapping_handle`. The caller must already hold a
+/// permanent active-use registry lease and must retain it until every CPU has
+/// stopped entering the EOI path. The window must be writable and UC.
+pub unsafe fn switch_acknowledge_to_apic(
     mapped_base: u64,
     mapping_handle: globus_devices::mmio_registry::MmioMappingHandle,
 ) {
-    // The caller must acquire and retain a permanent registry lease before
-    // publishing this handle. The boot path intentionally never releases it
-    // while interrupts can still enter the EOI path.
+    assert!(mapping_handle.id() != 0, "LAPIC EOI requires a live registry handle");
+    assert!(mapped_base != 0 && mapped_base.checked_add(EOI_BASE_OFFSET).is_some());
+    assert!(mapped_base.is_multiple_of(core::mem::align_of::<u32>() as u64));
+    // The caller acquired and retains the permanent registry lease before
+    // publishing this pointer; the boot path intentionally never releases it.
     EOI_BASE.store(mapped_base, Ordering::Release);
     EOI_MAPPING_HANDLE_ID.store(mapping_handle.id(), Ordering::Release);
     DELIVERY_VIA_APIC.store(true, Ordering::Release);
