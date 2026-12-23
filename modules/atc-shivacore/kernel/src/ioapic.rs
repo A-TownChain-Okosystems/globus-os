@@ -362,7 +362,11 @@ mod ioapic_tests {
         assert_eq!(tail[0].0, IOREDTBL_BASE + 4);
         assert_ne!(tail[0].1 & MASK_BIT, 0, "Route wird zuerst maskiert");
         assert_eq!(tail[1], (IOREDTBL_BASE + 5, 0), "High-Haelfte danach");
-        assert_eq!(tail[2], (IOREDTBL_BASE + 4, wanted.encode().0), "Low-Haelfte zuletzt");
+        assert_eq!(
+            tail[2],
+            (IOREDTBL_BASE + 4, wanted.encode().0),
+            "Low-Haelfte zuletzt"
+        );
     }
 
     #[test]
