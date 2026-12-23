@@ -489,6 +489,81 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn disjoint_apertures_accept_bars_only_inside_one_complete_window() {
+        let mut m = PciResourceManager::from_apertures(&[
+            (0x8000, 0x8fff),
+            (0x9000, 0x9fff),
+        ]).unwrap();
+
+        assert!(m.reserve(owner(1, 0), bar(0, BarKind::Memory32, 0x9000, 0x1000)).is_ok());
+        assert_eq!(
+            m.reserve(owner(2, 0), bar(0, BarKind::Memory32, 0x8000, 0x2000)),
+            Err(PciResourceError::OutsideWindow)
+        );
+        assert_eq!(
+            m.reserve(owner(3, 0), bar(0, BarKind::Memory32, 0xa000, 0x1000)),
+            Err(PciResourceError::OutsideWindow)
+        );
+    }
+
+    #[test]
+    fn overlapping_or_empty_aperture_sets_are_rejected() {
+        assert_eq!(
+            PciResourceManager::from_apertures(&[]).err(),
+            Some(PciResourceError::NoApertures)
+        );
+        assert_eq!(
+            PciResourceManager::from_apertures(&[(0x8000, 0x8fff), (0x8f00, 0x9fff)]).err(),
+            Some(PciResourceError::OverlappingAperture)
+        );
+        assert_eq!(
+            PciResourceManager::from_apertures(&[(0x9000, 0x8fff)]).err(),
+            Some(PciResourceError::InvalidAperture)
+        );
+    }
+
+    #[test]
+    fn acpi_constructor_uses_only_explicit_memory_producer_ranges() {
+        let range = |kind, producer, start| ResourceRange {
+            kind,
+            minimum: start,
+            maximum: start + 0xfff,
+            translation_offset: 0,
+            length: 0x1000,
+            general_flags: Some(0),
+            type_specific_flags: Some(0),
+            producer,
+        };
+        let ranges = [
+            range(ResourceKind::Memory, Some(true), 0x8000),
+            range(ResourceKind::Memory, Some(false), 0xa000),
+            range(ResourceKind::Memory, None, 0xc000),
+            range(ResourceKind::Io, Some(true), 0xe000),
+        ];
+        let m = PciResourceManager::from_acpi_resources(&ranges).unwrap();
+        assert_eq!(m.apertures(), &[PciAperture { start: 0x8000, end_inclusive: 0x8fff }]);
+    }
+
+    #[test]
+    fn acpi_constructor_rejects_missing_explicit_producer_apertures() {
+        let consumer = ResourceRange {
+            kind: ResourceKind::Memory,
+            minimum: 0x8000,
+            maximum: 0x8fff,
+            translation_offset: 0,
+            length: 0x1000,
+            general_flags: Some(1),
+            type_specific_flags: Some(0),
+            producer: Some(false),
+        };
+        assert_eq!(
+            PciResourceManager::from_acpi_resources(&[consumer]).err(),
+            Some(PciResourceError::NoApertures)
+        );
+    }
+
     #[test]
     fn exhausted_reservation_id_space_is_rejected() {
         let mut m = manager();
