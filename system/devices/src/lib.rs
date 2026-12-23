@@ -50,6 +50,8 @@ pub mod nvme_mmio;
 pub mod pci;
 /// Groessenermittlung einer BAR ueber den Konfigurationsvertrag.
 pub mod pci_bar_probe;
+/// Validated PCI BAR reservation and MMIO mapping lifecycle.
+pub mod pci_bar_mapping;
 /// Ressourcenverwaltung der PCI-BARs.
 pub mod pci_resource;
 /// Erkannte Geraete und Treiberbindung.

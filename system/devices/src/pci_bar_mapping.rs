@@ -1,0 +1,301 @@
+//! Validated PCI BAR reservation and MMIO registry lifecycle.
+//!
+//! This module joins the PCI resource aperture with the canonical MMIO mapping
+//! registry. The platform must construct it from a validated PCI host-bridge
+//! memory aperture; it must not use a guessed global physical-address range.
+//! BAR probing/configuration and page-table edits remain privileged platform
+//! operations.
+
+use crate::mmio::MmioCachePolicy;
+use crate::mmio_registry::{
+    MmioMappingHandle, MmioRegistryError, MmioUnmapPlan, MmioUnmapReservation,
+    SynchronizedMmioMappingRegistry,
+};
+use crate::pci::{BarKind, PciAddress, PciBar, PciError, validate_bar};
+use crate::pci_resource::{PciResourceError, PciResourceManager, ReservationId};
+
+/// Failure while validating or transitioning a PCI BAR mapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PciBarMappingError {
+    /// The BAR descriptor failed structural validation.
+    InvalidBar(PciError),
+    /// Port-I/O BARs cannot be represented by an MMIO page mapping.
+    PortIoUnsupported,
+    /// The selected policy is not implemented by the current x86 MMIO backend.
+    UnsupportedCachePolicy,
+    /// The BAR lies outside the host bridge's validated MMIO aperture or conflicts.
+    Resource(PciResourceError),
+    /// The canonical MMIO registry rejected the lifecycle operation.
+    Mmio(MmioRegistryError),
+    /// The lease is already released or is in an invalid transition state.
+    InvalidLeaseState,
+}
+
+/// A live PCI BAR mapping registration.
+///
+/// This object deliberately has no implicit Drop unmap: callers must perform
+/// the architecture-specific PTE/TLB teardown and commit it through
+/// `complete_release`. Losing a lease without release leaves the BAR reserved
+/// and therefore fails closed.
+#[derive(Debug)]
+pub struct PciBarMappingLease {
+    owner: PciAddress,
+    bar: PciBar,
+    reservation_id: ReservationId,
+    mapping_handle: MmioMappingHandle,
+    active: bool,
+}
+
+impl PciBarMappingLease {
+    /// PCI function that owns this BAR.
+    pub const fn owner(&self) -> PciAddress { self.owner }
+    /// Validated BAR descriptor.
+    pub const fn bar(&self) -> PciBar { self.bar }
+    /// PCI resource reservation identifier.
+    pub const fn reservation_id(&self) -> ReservationId { self.reservation_id }
+    /// Canonical MMIO registry handle used by the page-table backend.
+    pub const fn mapping_handle(&self) -> MmioMappingHandle { self.mapping_handle }
+    /// Whether this lease still owns an active MMIO user reference.
+    pub const fn is_active(&self) -> bool { self.active }
+}
+
+/// Coordinates PCI BAR address reservations with the canonical MMIO registry.
+#[derive(Debug)]
+pub struct PciBarMappingRegistry {
+    resources: PciResourceManager,
+}
+
+impl PciBarMappingRegistry {
+    /// Creates a coordinator over a firmware-discovered PCI MMIO aperture
+    /// `[aperture_start, aperture_end)`.
+    pub fn new(
+        aperture_start: u64,
+        aperture_end: u64,
+    ) -> Result<Self, PciBarMappingError> {
+        let resources = PciResourceManager::new(aperture_start, aperture_end)
+            .map_err(PciBarMappingError::Resource)?;
+        Ok(Self { resources })
+    }
+
+    /// Reserves a validated memory BAR and acquires its MMIO registry lease.
+    ///
+    /// The current platform supports UC for PCI register windows. WC is
+    /// rejected even for prefetchable BARs until per-range MTRR compatibility
+    /// and framebuffer-specific policy are implemented.
+    pub fn register(
+        &mut self,
+        mmio: &SynchronizedMmioMappingRegistry,
+        owner: PciAddress,
+        bar: PciBar,
+        policy: MmioCachePolicy,
+    ) -> Result<PciBarMappingLease, PciBarMappingError> {
+        if !owner.valid() {
+            return Err(PciBarMappingError::InvalidBar(PciError::InvalidAddress));
+        }
+        validate_bar(bar).map_err(PciBarMappingError::InvalidBar)?;
+        if bar.kind == BarKind::Io {
+            return Err(PciBarMappingError::PortIoUnsupported);
+        }
+        if policy != MmioCachePolicy::Uncacheable {
+            return Err(PciBarMappingError::UnsupportedCachePolicy);
+        }
+
+        // Reserve the PCI aperture first. If the MMIO registry rejects the
+        // range, roll this reservation back before returning.
+        let reservation_id = self.resources.reserve(owner, bar)
+            .map_err(PciBarMappingError::Resource)?;
+        let mapping_handle = match mmio.register(bar.base, bar.size, policy) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let _ = self.resources.release(reservation_id);
+                return Err(PciBarMappingError::Mmio(error));
+            }
+        };
+        if let Err(error) = mmio.acquire(mapping_handle) {
+            // The handle has not escaped this function. Retire its empty
+            // registration and roll back the PCI reservation.
+            if let Ok(reservation) = mmio.reserve_unmap(mapping_handle) {
+                let _ = mmio.complete_unmap(reservation);
+            }
+            let _ = self.resources.release(reservation_id);
+            return Err(PciBarMappingError::Mmio(error));
+        }
+
+        Ok(PciBarMappingLease {
+            owner,
+            bar,
+            reservation_id,
+            mapping_handle,
+            active: true,
+        })
+    }
+
+    /// Drops this lease's active reference and reserves the mapping for the
+    /// architecture-specific unmap operation.
+    ///
+    /// If another user still holds the mapping, the operation is rolled back
+    /// by reacquiring this lease's reference.
+    pub fn begin_release(
+        &self,
+        mmio: &SynchronizedMmioMappingRegistry,
+        lease: &mut PciBarMappingLease,
+    ) -> Result<MmioUnmapReservation, PciBarMappingError> {
+        if !lease.active {
+            return Err(PciBarMappingError::InvalidLeaseState);
+        }
+        mmio.release_user(lease.mapping_handle)
+            .map_err(PciBarMappingError::Mmio)?;
+        lease.active = false;
+        match mmio.reserve_unmap(lease.mapping_handle) {
+            Ok(reservation) => Ok(reservation),
+            Err(error) => {
+                if mmio.acquire(lease.mapping_handle).is_ok() {
+                    lease.active = true;
+                }
+                Err(PciBarMappingError::Mmio(error))
+            }
+        }
+    }
+
+    /// Commits a completed PTE/TLB teardown and releases the PCI aperture.
+    /// The caller must invoke this only after every page in the reservation's
+    /// unmap plan has been safely removed and invalidated.
+    pub fn complete_release(
+        &mut self,
+        mmio: &SynchronizedMmioMappingRegistry,
+        lease: &mut PciBarMappingLease,
+        reservation: MmioUnmapReservation,
+    ) -> Result<MmioUnmapPlan, PciBarMappingError> {
+        if lease.active || reservation.handle() != lease.mapping_handle {
+            return Err(PciBarMappingError::InvalidLeaseState);
+        }
+        let plan = mmio.complete_unmap(reservation)
+            .map_err(PciBarMappingError::Mmio)?;
+        self.resources.release(lease.reservation_id)
+            .map_err(PciBarMappingError::Resource)?;
+        // Prevent accidental reuse of the released token.
+        lease.active = false;
+        Ok(plan)
+    }
+
+    /// Aborts an unmap that failed before any PTE mutation and restores the
+    /// active reference. Never use after a partial page-table teardown.
+    pub fn abort_release(
+        &self,
+        mmio: &SynchronizedMmioMappingRegistry,
+        lease: &mut PciBarMappingLease,
+        reservation: MmioUnmapReservation,
+    ) -> Result<(), PciBarMappingError> {
+        if lease.active || reservation.handle() != lease.mapping_handle {
+            return Err(PciBarMappingError::InvalidLeaseState);
+        }
+        mmio.abort_unmap(reservation).map_err(PciBarMappingError::Mmio)?;
+        mmio.acquire(lease.mapping_handle).map_err(PciBarMappingError::Mmio)?;
+        lease.active = true;
+        Ok(())
+    }
+
+    /// Permanently quarantines a partially unmapped BAR. Its PCI reservation
+    /// intentionally remains occupied and the mapping cannot be reacquired.
+    pub fn quarantine_release(
+        &self,
+        mmio: &SynchronizedMmioMappingRegistry,
+        lease: &PciBarMappingLease,
+        reservation: MmioUnmapReservation,
+    ) -> Result<(), PciBarMappingError> {
+        if lease.active || reservation.handle() != lease.mapping_handle {
+            return Err(PciBarMappingError::InvalidLeaseState);
+        }
+        mmio.quarantine_unmap(reservation).map_err(PciBarMappingError::Mmio)
+    }
+
+    /// Number of BAR address reservations currently held.
+    pub fn reservation_count(&self) -> usize {
+        self.resources.reservations().len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OWNER: PciAddress = PciAddress::new(0, 0, 3, 0);
+    const APERTURE_START: u64 = 0x8000_0000;
+    const APERTURE_END: u64 = 0x9000_0000;
+
+    fn bar(index: u8, base: u64, size: u64) -> PciBar {
+        PciBar { index, kind: BarKind::Memory32, base, size, prefetchable: false }
+    }
+
+    #[test]
+    fn rejects_bar_outside_firmware_aperture() {
+        let mut coordinator = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
+        let mmio = SynchronizedMmioMappingRegistry::new();
+        assert!(matches!(
+            coordinator.register(&mmio, OWNER, bar(0, 0x7000_0000, 0x1000), MmioCachePolicy::Uncacheable),
+            Err(PciBarMappingError::Resource(PciResourceError::OutsideWindow))
+        ));
+        assert_eq!(coordinator.reservation_count(), 0);
+        assert!(mmio.is_empty());
+    }
+
+    #[test]
+    fn rejects_overlapping_bar_ranges_before_mmio_registration() {
+        let mut coordinator = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
+        let mmio = SynchronizedMmioMappingRegistry::new();
+        let _first = coordinator.register(&mmio, OWNER, bar(0, APERTURE_START, 0x2000), MmioCachePolicy::Uncacheable).unwrap();
+        assert!(matches!(
+            coordinator.register(&mmio, PciAddress::new(0, 0, 4, 0), bar(0, APERTURE_START + 0x1000, 0x1000), MmioCachePolicy::Uncacheable),
+            Err(PciBarMappingError::Resource(PciResourceError::Conflict))
+        ));
+        assert_eq!(coordinator.reservation_count(), 1);
+    }
+
+    #[test]
+    fn rejects_port_io_and_unimplemented_write_combining() {
+        let mut coordinator = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
+        let mmio = SynchronizedMmioMappingRegistry::new();
+        let port = PciBar { index: 0, kind: BarKind::Io, base: 0xC000, size: 0x100, prefetchable: false };
+        assert_eq!(
+            coordinator.register(&mmio, OWNER, port, MmioCachePolicy::Uncacheable),
+            Err(PciBarMappingError::PortIoUnsupported)
+        );
+        assert_eq!(
+            coordinator.register(&mmio, OWNER, bar(0, APERTURE_START, 0x1000), MmioCachePolicy::WriteCombining),
+            Err(PciBarMappingError::UnsupportedCachePolicy)
+        );
+        assert_eq!(coordinator.reservation_count(), 0);
+        assert!(mmio.is_empty());
+    }
+
+    #[test]
+    fn mapping_handle_is_leased_until_explicit_two_phase_release() {
+        let mut coordinator = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
+        let mmio = SynchronizedMmioMappingRegistry::new();
+        let mut lease = coordinator.register(&mmio, OWNER, bar(0, APERTURE_START, 0x1000), MmioCachePolicy::Uncacheable).unwrap();
+        assert!(lease.is_active());
+        assert_eq!(mmio.reserve_unmap(lease.mapping_handle()), Err(MmioRegistryError::ActiveUsers));
+        let reservation = coordinator.begin_release(&mmio, &mut lease).unwrap();
+        let plan = coordinator.complete_release(&mmio, &mut lease, reservation).unwrap();
+        assert!(!lease.is_active());
+        assert_eq!(coordinator.reservation_count(), 0);
+        assert_eq!(plan.pages(), &[APERTURE_START]);
+        assert!(mmio.is_empty());
+    }
+
+    #[test]
+    fn failed_release_restores_lease_when_another_user_is_active() {
+        let mut coordinator = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
+        let mmio = SynchronizedMmioMappingRegistry::new();
+        let mut lease = coordinator.register(&mmio, OWNER, bar(0, APERTURE_START, 0x1000), MmioCachePolicy::Uncacheable).unwrap();
+        mmio.acquire(lease.mapping_handle()).unwrap();
+        assert_eq!(
+            coordinator.begin_release(&mmio, &mut lease),
+            Err(PciBarMappingError::Mmio(MmioRegistryError::ActiveUsers))
+        );
+        assert!(lease.is_active());
+        mmio.release_user(lease.mapping_handle()).unwrap();
+        let reservation = coordinator.begin_release(&mmio, &mut lease).unwrap();
+        coordinator.complete_release(&mmio, &mut lease, reservation).unwrap();
+    }
+}
