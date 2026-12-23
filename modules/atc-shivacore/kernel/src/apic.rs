@@ -42,9 +42,16 @@ pub unsafe fn switch_acknowledge_to_apic(
     mapped_base: u64,
     mapping_handle: globus_devices::mmio_registry::MmioMappingHandle,
 ) {
-    assert!(mapping_handle.id() != 0, "LAPIC EOI requires a live registry handle");
+    assert!(
+        mapping_handle.id() != 0,
+        "LAPIC EOI requires a live registry handle"
+    );
     assert!(mapped_base != 0 && mapped_base.checked_add(0x1000).is_some());
-    assert_eq!(mapped_base & 0xFFF, 0, "LAPIC mapping base must be page aligned");
+    assert_eq!(
+        mapped_base & 0xFFF,
+        0,
+        "LAPIC mapping base must be page aligned"
+    );
     assert_eq!(mapped_base % core::mem::align_of::<u32>() as u64, 0);
     // The caller acquired and retains the permanent registry lease before
     // publishing this pointer; the boot path intentionally never releases it.
