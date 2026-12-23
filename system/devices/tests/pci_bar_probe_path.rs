@@ -23,6 +23,8 @@ type FakeBar = (u8, BarKind, u64, u64);
 struct DeviceState {
     bars: [FakeBar; 2],
     probing: [bool; 2],
+    command: u16,
+    probe_saw_decode_enabled: bool,
 }
 
 impl DeviceState {
@@ -33,12 +35,21 @@ impl DeviceState {
                 (2, BarKind::Memory32, 0xFE80_0000, 0x1000),
             ],
             probing: [false; 2],
+            command: 0x0007,
+            probe_saw_decode_enabled: false,
         }
     }
 
     /// Position und obere Haelfte zum Registeroffset.
     fn slot(&self, offset: u16) -> Option<(usize, bool)> {
-        let index = ((offset - 0x10) / 4) as u8;
+        let relative = offset.checked_sub(0x10)?;
+        if relative % 4 != 0 {
+            return None;
+        }
+        let index = u8::try_from(relative / 4).ok()?;
+        if index >= 6 {
+            return None;
+        }
         self.bars
             .iter()
             .position(|(bar_index, kind, ..)| {
@@ -65,6 +76,9 @@ impl PciConfigAccess for FakeDevice {
     fn read_u32(&self, address: PciAddress, offset: u16) -> Result<u32, PciError> {
         if address != FUNCTION {
             return Err(PciError::InvalidAddress);
+        }
+        if offset == 0x04 {
+            return Ok(u32::from(self.state.borrow().command));
         }
         if offset == 0x0C {
             // Type-0-Header: sechs BAR-Slots.
@@ -99,10 +113,18 @@ impl PciConfigAccess for FakeDevice {
             return Err(PciError::InvalidAddress);
         }
         let mut state = self.state.borrow_mut();
+        if offset == 0x04 {
+            // Nur die 16 Command-Bits schreiben; Status ist W1C.
+            state.command = value as u16;
+            return Ok(());
+        }
         let Some((position, upper)) = state.slot(offset) else {
             return Ok(());
         };
         if value == u32::MAX {
+            if state.command & 0x0007 != 0 {
+                state.probe_saw_decode_enabled = true;
+            }
             state.probing[position] = true;
             return Ok(());
         }
@@ -129,6 +151,14 @@ fn probed_bars_are_reserved_without_hardware() {
         "die obere Haelfte von BAR0 ist keine eigene BAR"
     );
     assert_eq!(bars[0].size, 0x4000);
+    {
+        let state = device.state.borrow();
+        assert_eq!(state.command, 0x0007, "Command-Register muss wiederhergestellt sein");
+        assert!(
+            !state.probe_saw_decode_enabled,
+            "BAR-Probe-Write darf nicht bei aktivem Decode oder Bus Mastering erfolgen"
+        );
+    }
     assert_eq!(bars[1].index, 2);
     assert_eq!(bars[1].size, 0x1000);
 
