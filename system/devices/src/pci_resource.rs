@@ -113,17 +113,28 @@ impl PciResourceManager {
         if windows.is_empty() {
             return Err(PciResourceError::NoApertures);
         }
-        let mut apertures: Vec<PciAperture> = windows.iter().map(|(start, end_inclusive)| {
-            PciAperture { start: *start, end_inclusive: *end_inclusive }
-        }).collect();
+        let mut apertures: Vec<PciAperture> = windows
+            .iter()
+            .map(|(start, end_inclusive)| PciAperture {
+                start: *start,
+                end_inclusive: *end_inclusive,
+            })
+            .collect();
         if apertures.iter().any(|a| a.start > a.end_inclusive) {
             return Err(PciResourceError::InvalidAperture);
         }
         apertures.sort_by_key(|a| a.start);
-        if apertures.windows(2).any(|pair| pair[1].start <= pair[0].end_inclusive) {
+        if apertures
+            .windows(2)
+            .any(|pair| pair[1].start <= pair[0].end_inclusive)
+        {
             return Err(PciResourceError::OverlappingAperture);
         }
-        Ok(Self { apertures, reservations: Vec::new(), next_id: 0 })
+        Ok(Self {
+            apertures,
+            reservations: Vec::new(),
+            next_id: 0,
+        })
     }
 
     /// Konstruiert aus dem _CRS-Ressourcentemplate einer PCI-Host-Bridge.
@@ -138,22 +149,34 @@ impl PciResourceManager {
                 && (range.producer == Some(true)
                     || (range.producer.is_none() && range.general_flags.is_some()))
         }) {
-            let start = range.translated_start().map_err(|_| PciResourceError::InvalidAperture)?;
-            let end = range.translated_end().map_err(|_| PciResourceError::InvalidAperture)?;
+            let start = range
+                .translated_start()
+                .map_err(|_| PciResourceError::InvalidAperture)?;
+            let end = range
+                .translated_end()
+                .map_err(|_| PciResourceError::InvalidAperture)?;
             windows.push((start, end));
         }
         Self::from_apertures(&windows)
     }
 
     /// Die einzelnen validierten Fenster, aufsteigend nach Startadresse.
-    pub fn apertures(&self) -> &[PciAperture] { &self.apertures }
+    pub fn apertures(&self) -> &[PciAperture] {
+        &self.apertures
+    }
 
     /// Kompatibilitätsansicht als umschließendes halboffenes Fenster.
     /// Diese Bounding-Box ist diagnostisch; Reservierungen prüfen weiterhin
     /// jedes einzelne Aperture und dürfen keine Lücke überspannen.
     pub fn window(&self) -> (u64, u64) {
-        let first = self.apertures.first().expect("manager always has an aperture");
-        let last = self.apertures.last().expect("manager always has an aperture");
+        let first = self
+            .apertures
+            .first()
+            .expect("manager always has an aperture");
+        let last = self
+            .apertures
+            .last()
+            .expect("manager always has an aperture");
         (first.start, last.end_inclusive.saturating_add(1))
     }
 
@@ -190,9 +213,11 @@ impl PciResourceManager {
             .checked_add(bar.size)
             .ok_or(PciResourceError::InvalidBar)?;
         let last = end - 1;
-        if !self.apertures.iter().any(|aperture| {
-            bar.base >= aperture.start && last <= aperture.end_inclusive
-        }) {
+        if !self
+            .apertures
+            .iter()
+            .any(|aperture| bar.base >= aperture.start && last <= aperture.end_inclusive)
+        {
             return Err(PciResourceError::OutsideWindow);
         }
         let slots = if bar.kind == BarKind::Memory64 { 2 } else { 1 };
