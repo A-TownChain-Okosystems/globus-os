@@ -429,6 +429,7 @@ mod tests {
             general_flags: Some(0),
             type_specific_flags: Some(0),
             producer: Some(true),
+            type_specific_attributes: None,
         };
         let ranges = [range(0x8000_0000), range(0x9000_0000)];
         let mut registry = PciBarMappingRegistry::from_acpi_resources(&ranges).unwrap();
