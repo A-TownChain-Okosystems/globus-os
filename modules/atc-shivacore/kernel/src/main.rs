@@ -264,7 +264,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     // SC-006 REQ-03: Die LAPIC-Registerschicht an das MMIO-Fenster anbinden.
     // Ohne diesen Schritt blieb `apic.rs` folgenlos.
-    let lapic_address = map_mmio_range(&mut mapper, &mut frame_allocator, lapic_base, 0x1000);
+    let lapic_address = map_mmio_range(&mut mapper, &mut frame_allocator, phys_mem_offset, lapic_base, 0x1000);
     let mut lapic = unsafe {
         shivacore::apic::LocalApic::new(shivacore::apic::MappedRegisters::new(
             lapic_address.as_u64() as *mut u32,
@@ -681,7 +681,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 info.address
             );
             let ioapic_base =
-                map_mmio_range(&mut mapper, &mut frame_allocator, u64::from(info.address), 0x1000);
+                map_mmio_range(&mut mapper, &mut frame_allocator, phys_mem_offset, u64::from(info.address), 0x1000);
             serial_println!(
                 "ShivaCore: IOAPIC-Fenster bei 0x{:X}.",
                 ioapic_base.as_u64()
@@ -2009,21 +2009,151 @@ fn measure_ticks(target: u64) -> Option<(u64, u64)> {
     Some((end.saturating_sub(start), mono_end.wrapping_sub(mono_start)))
 }
 
-/// Mappt ein physisches MMIO-Fenster identity-basiert ueber alle benoetigten 4-KiB-Seiten.
-///
-/// Bereits vorhandene Abbildungen werden nur akzeptiert, wenn sie auf exakt
-/// denselben physischen Frame zeigen. Ein abweichender Frame wird fail-closed
-/// abgewiesen. Der Rueckgabewert zeigt auf die urspruengliche BAR-Adresse,
-/// nicht auf den Beginn der abgerundeten ersten Seite.
-///
-/// # Safety boundary
-/// Die aktuelle Boot-Page-Table-API erlaubt hier nur die Pruefung der Frame-
-/// Identitaet. Effektive PTE-Rechte und PAT/MTRR-Cacheattribute werden in
-/// diesem Schritt noch nicht verifiziert; deshalb ist dies noch keine
-/// vollstaendige UC/WC-geschuetzte MMIO-Abbildung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MmioPteState {
+    physical_page_base: u64,
+    writable: bool,
+    no_execute: bool,
+    pat_index: u8,
+    leaf_level: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MmioPteError {
+    InvalidTableAddress,
+    NonPresentEntry { level: u8, raw: u64 },
+    PhysicalFrameMismatch { expected: u64, actual: u64 },
+    NotWritable,
+    Executable,
+    UnsupportedPatIndex { index: u8 },
+}
+
+/// leaf_level: 1 = 1-GiB, 2 = 2-MiB, 3 = 4-KiB.
+/// Effective WRITABLE is the AND of all levels; effective NX is their OR.
+fn decode_mmio_pte_path(
+    entries: [u64; 4],
+    leaf_level: u8,
+    virtual_address: u64,
+) -> Result<MmioPteState, MmioPteError> {
+    const PRESENT: u64 = 1;
+    const WRITABLE: u64 = 1 << 1;
+    const PWT: u64 = 1 << 3;
+    const PCD: u64 = 1 << 4;
+    const PAT_4K: u64 = 1 << 7;
+    const PAT_HUGE: u64 = 1 << 12;
+    const NX: u64 = 1 << 63;
+    const ADDRESS_4K: u64 = 0x000F_FFFF_FFFF_F000;
+    const ADDRESS_2M: u64 = 0x000F_FFFF_FFE0_0000;
+    const ADDRESS_1G: u64 = 0x000F_FFFF_C000_0000;
+
+    if !(1..=3).contains(&leaf_level) {
+        return Err(MmioPteError::InvalidTableAddress);
+    }
+    let mut writable = true;
+    let mut no_execute = false;
+    for level in 0..=usize::from(leaf_level) {
+        let entry = entries[level];
+        if entry & PRESENT == 0 {
+            return Err(MmioPteError::NonPresentEntry { level: level as u8, raw: entry });
+        }
+        writable &= entry & WRITABLE != 0;
+        no_execute |= entry & NX != 0;
+    }
+    let leaf = entries[usize::from(leaf_level)];
+    let (physical_address, pat_bit) = match leaf_level {
+        1 => ((leaf & ADDRESS_1G) | (virtual_address & ((1u64 << 30) - 1)), PAT_HUGE),
+        2 => ((leaf & ADDRESS_2M) | (virtual_address & ((1u64 << 21) - 1)), PAT_HUGE),
+        3 => (leaf & ADDRESS_4K, PAT_4K),
+        _ => unreachable!(),
+    };
+    let pat_index = (((leaf & pat_bit != 0) as u8) << 2)
+        | (((leaf & PCD != 0) as u8) << 1)
+        | ((leaf & PWT != 0) as u8);
+    Ok(MmioPteState {
+        physical_page_base: physical_address & !0xfff,
+        writable,
+        no_execute,
+        pat_index,
+        leaf_level,
+    })
+}
+
+/// Reads the active CR3 hierarchy. TranslateResult::flags in x86_64 0.15.5
+/// contains leaf flags only; parent restrictions must be combined separately.
+unsafe fn inspect_mmio_pte(
+    physical_memory_offset: x86_64::VirtAddr,
+    virtual_address: u64,
+) -> Result<Option<MmioPteState>, MmioPteError> {
+    use core::ptr::read_volatile;
+    use x86_64::registers::control::Cr3;
+    use x86_64::VirtAddr;
+
+    const PRESENT: u64 = 1;
+    const HUGE_PAGE: u64 = 1 << 7;
+    const ADDRESS_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+    let indices = [
+        ((virtual_address >> 39) & 0x1ff) as usize,
+        ((virtual_address >> 30) & 0x1ff) as usize,
+        ((virtual_address >> 21) & 0x1ff) as usize,
+        ((virtual_address >> 12) & 0x1ff) as usize,
+    ];
+    let (root_frame, _) = Cr3::read();
+    let mut table_physical = root_frame.start_address().as_u64();
+    let mut entries = [0u64; 4];
+
+    for level in 0..4 {
+        let table_virtual_raw = physical_memory_offset.as_u64()
+            .checked_add(table_physical)
+            .ok_or(MmioPteError::InvalidTableAddress)?;
+        let table_virtual = VirtAddr::try_new(table_virtual_raw)
+            .map_err(|_| MmioPteError::InvalidTableAddress)?;
+        let entry_pointer = unsafe {
+            (table_virtual.as_u64() as *const u64).add(indices[level])
+        };
+        let entry = unsafe { read_volatile(entry_pointer) };
+        if entry == 0 { return Ok(None); }
+        if entry & PRESENT == 0 {
+            return Err(MmioPteError::NonPresentEntry { level: level as u8, raw: entry });
+        }
+        entries[level] = entry;
+        if level == 0 && entry & HUGE_PAGE != 0 {
+            return Err(MmioPteError::InvalidTableAddress);
+        }
+        let huge_leaf = (level == 1 || level == 2) && entry & HUGE_PAGE != 0;
+        if huge_leaf || level == 3 {
+            return decode_mmio_pte_path(entries, level as u8, virtual_address).map(Some);
+        }
+        table_physical = entry & ADDRESS_MASK;
+        if table_physical == 0 { return Err(MmioPteError::InvalidTableAddress); }
+    }
+    Err(MmioPteError::InvalidTableAddress)
+}
+
+/// PAT index 0 is only the observed page-table selector. Actual PAT/MTRR
+/// resolution remains a separate hardware-configuration gate.
+fn validate_existing_mmio_page(
+    state: MmioPteState,
+    expected_page_base: u64,
+) -> Result<(), MmioPteError> {
+    if state.physical_page_base != expected_page_base {
+        return Err(MmioPteError::PhysicalFrameMismatch {
+            expected: expected_page_base, actual: state.physical_page_base,
+        });
+    }
+    if !state.writable { return Err(MmioPteError::NotWritable); }
+    if !state.no_execute { return Err(MmioPteError::Executable); }
+    if state.pat_index != 0 {
+        return Err(MmioPteError::UnsupportedPatIndex { index: state.pat_index });
+    }
+    Ok(())
+}
+
+/// Maps an identity-based MMIO range. Existing mappings are validated across
+/// all paging levels; missing pages are installed only after full preflight.
 fn map_mmio_range(
     mapper: &mut x86_64::structures::paging::mapper::OffsetPageTable,
     frame_allocator: &mut crate::memory::BootInfoFrameAllocator,
+    physical_memory_offset: x86_64::VirtAddr,
     base: u64,
     size: u64,
 ) -> x86_64::VirtAddr {
@@ -2034,26 +2164,19 @@ fn map_mmio_range(
     use x86_64::{PhysAddr, VirtAddr};
 
     let geometry = MmioMappingGeometry::new(base, size)
-        .unwrap_or_else(|error| panic!("Ungueltige MMIO-Geometrie bei 0x{:X}: {:?}", base, error));
+        .unwrap_or_else(|error| panic!("Invalid MMIO geometry at 0x{:X}: {:?}", base, error));
     let page_count = geometry.mapped_size() / MMIO_GRANULE;
     let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
 
-    // Preflight every page before modifying any PTE. This prevents a known
-    // conflicting identity mapping halfway through a multi-page window from
-    // leaving a partially installed MMIO range.
     for index in 0..page_count {
-        let page_base = geometry
-            .page_base()
+        let page_base = geometry.page_base()
             .checked_add(index * MMIO_GRANULE)
             .expect("MMIO page address overflow");
-        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
-        let expected = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(page_base));
-        if let Ok(existing) = mapper.translate_page(page) {
-            assert_eq!(
-                existing, expected,
-                "MMIO virtual page 0x{:X} zeigt auf falschen physischen Frame",
-                page_base
-            );
+        let existing = unsafe { inspect_mmio_pte(physical_memory_offset, page_base) }
+            .unwrap_or_else(|error| panic!("Invalid MMIO PTE at 0x{:X}: {:?}", page_base, error));
+        if let Some(state) = existing {
+            validate_existing_mmio_page(state, page_base)
+                .unwrap_or_else(|error| panic!("Rejected MMIO PTE at 0x{:X}: {:?}", page_base, error));
         }
     }
 
@@ -2061,17 +2184,86 @@ fn map_mmio_range(
         let page_base = geometry.page_base()
             .checked_add(index * MMIO_GRANULE)
             .expect("MMIO page address overflow");
+        let existing = unsafe { inspect_mmio_pte(physical_memory_offset, page_base) }
+            .unwrap_or_else(|error| panic!("Invalid MMIO PTE at 0x{:X}: {:?}", page_base, error));
+        if existing.is_some() { continue; }
+
         let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
         let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(page_base));
-        if mapper.translate_page(page).is_ok() {
-            // Frame identity was checked in the preflight pass above.
-            continue;
-        }
         match unsafe { mapper.map_to(page, frame, flags, frame_allocator) } {
             Ok(flush) => flush.flush(),
-            Err(error) => panic!("MMIO-Mapping bei 0x{:X} fehlgeschlagen: {:?}", page_base, error),
+            Err(error) => panic!("MMIO mapping at 0x{:X} failed: {:?}", page_base, error),
         }
+        let installed = unsafe { inspect_mmio_pte(physical_memory_offset, page_base) }
+            .unwrap_or_else(|error| panic!("Invalid new MMIO PTE at 0x{:X}: {:?}", page_base, error))
+            .expect("MMIO mapping absent after map_to");
+        validate_existing_mmio_page(installed, page_base)
+            .unwrap_or_else(|error| panic!("Rejected new MMIO PTE at 0x{:X}: {:?}", page_base, error));
+    }
+    VirtAddr::new(geometry.physical_base())
+}
+
+#[cfg(test)]
+mod mmio_pte_tests {
+    use super::*;
+    const PRESENT: u64 = 1;
+    const WRITABLE: u64 = 1 << 1;
+    const PWT: u64 = 1 << 3;
+    const PCD: u64 = 1 << 4;
+    const PAT_4K: u64 = 1 << 7;
+    const HUGE: u64 = 1 << 7;
+    const NX: u64 = 1 << 63;
+
+    fn path(leaf: u64) -> [u64; 4] {
+        [PRESENT | WRITABLE, PRESENT | WRITABLE, PRESENT | WRITABLE, leaf]
     }
 
-    VirtAddr::new(geometry.physical_base())
+    #[test]
+    fn effective_writable_is_intersection_of_all_levels() {
+        let mut entries = path(PRESENT | WRITABLE | NX | 0x20_0000);
+        entries[2] &= !WRITABLE;
+        let state = decode_mmio_pte_path(entries, 3, 0x20_0000).unwrap();
+        assert!(!state.writable);
+        assert!(state.no_execute);
+    }
+
+    #[test]
+    fn effective_nx_is_union_of_all_levels() {
+        let mut entries = path(PRESENT | WRITABLE | 0x20_0000);
+        entries[1] |= NX;
+        let state = decode_mmio_pte_path(entries, 3, 0x20_0000).unwrap();
+        assert!(state.no_execute);
+    }
+
+    #[test]
+    fn four_kib_identity_frame_and_pat_selector_are_decoded() {
+        let entries = path(PRESENT | WRITABLE | NX | PWT | PCD | PAT_4K | 0x20_0000);
+        let state = decode_mmio_pte_path(entries, 3, 0x20_0123).unwrap();
+        assert_eq!(state.physical_page_base, 0x20_0000);
+        assert_eq!(state.pat_index, 7);
+        assert_eq!(state.leaf_level, 3);
+    }
+
+    #[test]
+    fn huge_page_identity_translation_uses_leaf_offset_and_pat_bit_twelve() {
+        let entries = [
+            PRESENT | WRITABLE,
+            PRESENT | WRITABLE | HUGE | (1 << 12) | 0x4000_0000,
+            0, 0,
+        ];
+        let state = decode_mmio_pte_path(entries, 1, 0x4000_2345).unwrap();
+        assert_eq!(state.physical_page_base, 0x4000_2000);
+        assert_eq!(state.pat_index, 4);
+        assert_eq!(state.leaf_level, 1);
+    }
+
+    #[test]
+    fn non_present_level_is_rejected() {
+        let mut entries = path(PRESENT | WRITABLE | NX | 0x20_0000);
+        entries[1] = 0;
+        assert!(matches!(
+            decode_mmio_pte_path(entries, 3, 0x20_0000),
+            Err(MmioPteError::NonPresentEntry { level: 1, .. })
+        ));
+    }
 }
