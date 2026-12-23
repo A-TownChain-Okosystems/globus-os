@@ -64,69 +64,20 @@ pub fn acknowledge_interrupt() {
     }
 }
 
-/// Zaehlt Sperren und Freigaben im echten Interrupt-Pfad. Beide muessen gleich
-/// oft auftreten; ein Auseinanderlaufen hiesse, dass eine Line haengen bleibt.
-static MASK_COUNT: AtomicU64 = AtomicU64::new(0);
-static UNMASK_COUNT: AtomicU64 = AtomicU64::new(0);
+/// The Local APIC has no per-vector mask bitmap. External interrupt
+/// masking belongs to the IOAPIC redirection entry (GSI), not to LAPIC
+/// registers. Keep these compatibility entry points fail-closed until the
+/// IRQ bridge is wired to the IOAPIC registry; never write guessed offsets.
+pub fn mask_interrupt_vector(_vector: u8) -> bool { false }
 
-/// Sperrt einen Vektor im Interrupt-Enable-Register des gemappten LAPIC.
-/// Rueckgabe sagt, ob geschrieben wurde (falsch ohne gemappte Basis).
-pub fn mask_interrupt_vector(vector: u8) -> bool {
-    set_vector_mask(vector, true)
-}
-
-/// Gibt den Vektor wieder frei. Das ist die eigentliche ACK-Handlung: ohne
-/// Freigabe bleibt die Line stumm.
-pub fn unmask_interrupt_vector(vector: u8) -> bool {
-    set_vector_mask(vector, false)
-}
-
-fn set_vector_mask(vector: u8, masked: bool) -> bool {
-    let base = EOI_BASE.load(Ordering::Acquire);
-    if base == 0 {
-        return false;
-    }
-    // Nutzvektoren liegen ab 32, deshalb ist das Wort nie 0 und der Offset
-    // bleibt im 4-KiB-Fenster (Wort 7 endet bei 0x3F0).
-    let word = u32::from(vector) / 32;
-    let bit = u32::from(vector) % 32;
-    let address = (base + u64::from(REG_IRQ_ENABLE) + u64::from(word) * u64::from(REGISTER_STRIDE))
-        as *mut u32;
-    // SAFETY: address liegt im gemappten LAPIC-Fenster (map_mmio_page deckt
-    // 0x350 bis 0x3F0 ab), Zugriff volatil, weil Hardware mitliest.
-    unsafe {
-        let current = core::ptr::read_volatile(address);
-        let next = if masked {
-            current | (1 << bit)
-        } else {
-            current & !(1 << bit)
-        };
-        core::ptr::write_volatile(address, next);
-    }
-    if masked {
-        MASK_COUNT.fetch_add(1, Ordering::Relaxed);
-    } else {
-        UNMASK_COUNT.fetch_add(1, Ordering::Relaxed);
-    }
-    true
-}
-
-/// Stand der Sperren und Freigaben im Interrupt-Pfad.
-pub fn mask_unmask_counts() -> (u64, u64) {
-    (
-        MASK_COUNT.load(Ordering::Relaxed),
-        UNMASK_COUNT.load(Ordering::Relaxed),
-    )
-}
+/// No LAPIC register is modified; see mask_interrupt_vector.
+pub fn unmask_interrupt_vector(_vector: u8) -> bool { false }
 
 const EOI_BASE_OFFSET: u64 = 0x0B0;
 /// Spurious Interrupt Vector Register.
 pub const REG_SPURIOUS: u32 = 0x0F0;
 /// Erstes In-Service-Register (8 Stueck, Schrittweite 0x10).
 pub const REG_IN_SERVICE: u32 = 0x100;
-/// Erstes Interrupt-Enable-Register (Schrittweite 0x10).
-pub const REG_IRQ_ENABLE: u32 = 0x350;
-
 const REGISTER_STRIDE: u32 = 0x10;
 const SPURIOUS_ENABLE: u32 = 1 << 8;
 
@@ -142,6 +93,8 @@ pub const LAST_USABLE_VECTOR: u32 = 255;
 pub enum ApicError {
     /// Vektor liegt im Bereich der Prozessor-Exceptions (0..32) oder ueber 255.
     ReservedVector,
+    /// The Local APIC cannot mask individual vectors; use the IOAPIC GSI entry.
+    UnsupportedMasking,
 }
 
 /// Zugriff auf die LAPIC-Register. Ein Test kann das durch ein Array ersetzen,
@@ -230,48 +183,43 @@ impl<M: ApicRegisters> LocalApic<M> {
             .write(REG_TASK_PRIORITY, u32::from(priority) << 24);
     }
 
-    /// Sperrt einen Vektor im Interrupt-Enable-Register.
+    /// Rejects vector masking: the LAPIC has no per-vector mask register.
+    /// External interrupt sources must be masked through their IOAPIC GSI.
     pub fn mask(&mut self, vector: u32) -> Result<(), ApicError> {
-        let (offset, bit) = Self::location(vector)?;
-        let current = self.regs.read(offset);
-        self.regs.write(offset, current | (1 << bit));
-        Ok(())
+        Self::validate_vector(vector)?;
+        Err(ApicError::UnsupportedMasking)
     }
 
-    /// Gibt einen Vektor wieder frei.
+    /// Rejects vector unmasking for the same architectural reason.
     pub fn unmask(&mut self, vector: u32) -> Result<(), ApicError> {
-        let (offset, bit) = Self::location(vector)?;
-        let current = self.regs.read(offset);
-        self.regs.write(offset, current & !(1 << bit));
-        Ok(())
+        Self::validate_vector(vector)?;
+        Err(ApicError::UnsupportedMasking)
     }
 
-    /// Ist der Vektor aktuell gesperrt?
+    /// There is no LAPIC per-vector mask state to query.
     pub fn is_masked(&self, vector: u32) -> Result<bool, ApicError> {
-        let (offset, bit) = Self::location(vector)?;
-        Ok(self.regs.read(offset) & (1 << bit) != 0)
+        Self::validate_vector(vector)?;
+        Err(ApicError::UnsupportedMasking)
     }
 
-    /// Quittiert den laufenden Interrupt. Ohne EOI bleibt ein maskierter
-    /// Vektor maskiert, deshalb gehoert dieser Aufruf zum ACK dazu.
-    pub fn eoi(&mut self) {
-        self.regs.write(REG_EOI, 0);
-    }
+    /// Quittiert den laufenden Interrupt ueber das LAPIC-EOI-Register.
+    pub fn eoi(&mut self) { self.regs.write(REG_EOI, 0); }
 
-    /// Steht der Vektor gerade in Bearbeitung?
+    /// Steht der Vektor gerade in Bearbeitung? ISR registers are eight
+    /// 32-bit words starting at 0x100, one register per 32 vectors.
     pub fn in_service(&self, vector: u32) -> Result<bool, ApicError> {
-        let (offset, bit) = Self::location(vector)?;
-        let offset = offset - REG_IRQ_ENABLE + REG_IN_SERVICE;
+        Self::validate_vector(vector)?;
+        let word = vector / 32;
+        let bit = vector % 32;
+        let offset = REG_IN_SERVICE + word * REGISTER_STRIDE;
         Ok(self.regs.read(offset) & (1 << bit) != 0)
     }
 
-    /// Registeradresse und Bitposition eines Vektors innerhalb der Wortpaare.
-    fn location(vector: u32) -> Result<(u32, u32), ApicError> {
+    fn validate_vector(vector: u32) -> Result<(), ApicError> {
         if !(FIRST_USABLE_VECTOR..=LAST_USABLE_VECTOR).contains(&vector) {
             return Err(ApicError::ReservedVector);
         }
-        let word = vector / 32;
-        Ok((REG_IRQ_ENABLE + word * REGISTER_STRIDE, vector % 32))
+        Ok(())
     }
 }
 
@@ -305,14 +253,19 @@ mod sc006_lapic_masking {
     }
 
     #[test]
-    fn masking_without_a_mapped_base_writes_nothing() {
-        // Vor dem Mapping ist EOI_BASE null: die Helfer duerfen dann weder
-        // schreiben noch zaehlen, sonst behauptet der Bootpfad eine Sperre,
-        // die es nicht gibt.
-        assert_eq!(apic_base(), 0);
-        assert!(!mask_interrupt_vector(0x20));
-        assert!(!unmask_interrupt_vector(0x20));
-        assert_eq!(mask_unmask_counts(), (0, 0));
+    fn lapic_vector_masking_is_rejected_without_touching_registers() {
+        let mut apic = apic();
+        for offset in [0x350, 0x360, 0x370, 0x380, 0x390, 0x3E0] {
+            apic.registers_mut_for_test().write(offset, 0xA5A5_5A5A);
+        }
+        assert_eq!(apic.mask(64), Err(ApicError::UnsupportedMasking));
+        assert_eq!(apic.unmask(64), Err(ApicError::UnsupportedMasking));
+        assert_eq!(apic.is_masked(64), Err(ApicError::UnsupportedMasking));
+        for offset in [0x350, 0x360, 0x370, 0x380, 0x390, 0x3E0] {
+            assert_eq!(apic.registers().read(offset), 0xA5A5_5A5A);
+        }
+        assert!(!mask_interrupt_vector(64));
+        assert!(!unmask_interrupt_vector(64));
     }
 
     #[test]
@@ -334,52 +287,7 @@ mod sc006_lapic_masking {
             assert_eq!(apic.is_masked(vector), Err(ApicError::ReservedVector));
         }
         // Nichts geschrieben: alle Enable-Register bleiben null.
-        assert_eq!(apic.registers().read(REG_IRQ_ENABLE), 0);
-    }
-
-    #[test]
-    fn mask_and_unmask_roundtrip() {
-        let mut apic = apic();
-        assert!(!apic.is_masked(40).unwrap());
-        apic.mask(40).unwrap();
-        assert!(apic.is_masked(40).unwrap());
-        // Vektor 40 liegt in Wort 1 (32..63), also im zweiten Enable-Register.
-        assert_eq!(
-            apic.registers().read(REG_IRQ_ENABLE + REGISTER_STRIDE),
-            1 << 8
-        );
-        assert_eq!(
-            apic.registers().read(REG_IRQ_ENABLE),
-            0,
-            "Wort 0 bleibt frei"
-        );
-        apic.unmask(40).unwrap();
-        assert!(!apic.is_masked(40).unwrap());
-    }
-
-    #[test]
-    fn high_vectors_use_the_third_enable_word() {
-        let mut apic = apic();
-        apic.mask(70).unwrap();
-        assert_eq!(
-            apic.registers().read(REG_IRQ_ENABLE + 2 * REGISTER_STRIDE),
-            1 << 6
-        );
-        assert_eq!(apic.registers().read(REG_IRQ_ENABLE + REGISTER_STRIDE), 0);
-    }
-
-    #[test]
-    fn vectors_in_one_word_are_independent() {
-        let mut apic = apic();
-        apic.mask(40).unwrap();
-        apic.mask(47).unwrap();
-        assert_eq!(
-            apic.registers().read(REG_IRQ_ENABLE + REGISTER_STRIDE),
-            (1 << 8) | (1 << 15)
-        );
-        apic.unmask(40).unwrap();
-        assert!(!apic.is_masked(40).unwrap());
-        assert!(apic.is_masked(47).unwrap(), "Nachbarvektor bleibt gesperrt");
+        assert_eq!(apic.registers().read(REG_IN_SERVICE), 0);
     }
 
     #[test]
@@ -394,12 +302,12 @@ mod sc006_lapic_masking {
     fn in_service_reads_the_isr_word() {
         let apic = {
             let mut apic = apic();
-            // Vektor 35 liegt in ISR-Wort 1 (32..63), also Offset 0x110.
+            // Vector 35 is bit 3 in ISR word 1 at offset 0x110.
             apic.registers_mut_for_test()
                 .write(REG_IN_SERVICE + REGISTER_STRIDE, 1 << 3);
             apic
         };
-        assert!(apic.in_service(35).unwrap(), "Vektor 35 liegt auf Bit 3");
+        assert!(apic.in_service(35).unwrap(), "Vector 35 is bit 3");
         assert!(!apic.in_service(36).unwrap());
     }
 
