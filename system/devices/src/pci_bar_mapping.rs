@@ -349,7 +349,14 @@ mod tests {
     fn failed_release_restores_lease_when_another_user_is_active() {
         let mut coordinator = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
         let mmio = SynchronizedMmioMappingRegistry::new();
-        let mut lease = coordinator.register(&mmio, OWNER, bar(0, APERTURE_START, 0x1000), MmioCachePolicy::Uncacheable).unwrap();
+        let mut lease = coordinator
+            .register(
+                &mmio,
+                OWNER,
+                bar(0, APERTURE_START, 0x1000),
+                MmioCachePolicy::Uncacheable,
+            )
+            .unwrap();
         mmio.acquire(lease.mapping_handle()).unwrap();
         assert_eq!(
             coordinator.begin_release(&mmio, &mut lease),
