@@ -3,8 +3,8 @@
 //! Discovery only: this module never enables or configures a capability.
 //! PCIe Extended Capabilities (0x100..=0xFFF) are a separate list.
 
-use alloc::vec::Vec;
 use crate::pci::{PciAddress, PciConfigAccess, PciError};
+use alloc::vec::Vec;
 
 /// PCI Status-register bit indicating that a conventional capability list exists.
 pub const PCI_STATUS_CAPABILITIES_LIST: u32 = 1 << 20;
