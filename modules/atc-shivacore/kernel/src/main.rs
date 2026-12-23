@@ -326,7 +326,9 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     } else {
         serial_println!("ShivaCore: Adressraum-Selbsttest uebersprungen (kein Frame frei)");
     }
-    serial_println!("ShivaCore: LAPIC vector masking unsupported; external IRQ masking must use IOAPIC GSI entries.");
+    serial_println!(
+        "ShivaCore: LAPIC vector masking unsupported; external IRQ masking must use IOAPIC GSI entries."
+    );
 
     // SC-006 REQ-09: Selbsttest der DMA-Autorisierung. Der Test laeuft durch
     // den echten Code der Policy-Schicht, damit nicht nur die Unit-Tests
