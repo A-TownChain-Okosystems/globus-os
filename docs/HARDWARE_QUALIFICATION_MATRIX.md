@@ -5,8 +5,8 @@ version: 1.0.0
 status: DRAFT
 owner: A-TownChain-Okosystems
 baseline_branch: main
-baseline_commit: 4c62f28fe28fbd4de6053e99a4622406d1c33626
-updated: 2026-11-26
+baseline_commit: 249cf66ed273eae84991ebc7238068f2c0f04f87
+updated: 2026-12-23
 ---
 
 # GlobusOS Bare-Metal Hardware Qualification Matrix
@@ -265,3 +265,41 @@ the inspected main baseline is `4c62f28fe28fbd4de6053e99a4622406d1c33626`.
 Physical Intel/AMD qualification, SMP AP startup, hardware IOMMU isolation,
 Secure Boot and TPM measured boot remain unverified or blocked. No compatibility
 claim beyond the exact evidence recorded by future test runs is authorized.
+
+
+## 10. KAI-HCL-2027 release-gate overlay
+
+**Status:** TARGET CONTRACT — no target is asserted as achieved by this document.  
+**Current main baseline:** `249cf66ed273eae84991ebc7238068f2c0f04f87` (2026-12-23).  
+The original matrix entries below remain historical planning records; their status must be reconciled against the current tree and exact workflow evidence before promotion.
+
+### 10.1 2027 release metrics
+
+| Gate | Minimum target | Evidence required |
+|---|---:|---|
+| Flaky tests | 0 known | Repeated-run history and accepted quarantine register |
+| Required CI | 100% pass | All required jobs pass on candidate SHA |
+| Reproducible build | 100% | Independent build comparison under pinned toolchain |
+| P0 blockers | 0 | Issue/defect inventory for declared release scope |
+| Unaudited unsafe blocks | 0 | Unsafe inventory, invariant review and test references |
+| Physical E2E | >= 3 profiles | Exact model/firmware/device profile and raw boot logs |
+| DMA negative tests | 100% pass | Unauthorized, stale, out-of-range, reset and teardown cases |
+| Storage recovery | 100% pass | Fault-injection and post-recovery integrity results |
+| Release E2E | 100% verified | Every declared release path bound to exact SHA and reviewer |
+
+### 10.2 Q1–Q4 qualification dependency order
+
+1. **Q1 / P0:** MMIO lifecycle, LAPIC/IOAPIC registry integration, PCI BAR validation, SMP cross-CPU TLB shootdown and QEMU mapping regressions.
+2. **Q2 / P1:** DMA ownership, IOMMU domain lifecycle, interrupt remapping, timeout and device-reset paths.
+3. **Q2–Q3 / P2:** block interface, NVMe, ATCFS, mount/unmount and crash recovery.
+4. **Q3 / P3:** processes, versioned syscall ABI, capability enforcement, network stack and IPC E2E.
+5. **Q4 / P4:** display/GPU, compositor/input, package/update/installer and Secure Boot/TPM.
+
+Do not start a downstream qualification gate while its prerequisite is merely specified. Record BLOCKED with the missing prerequisite.
+
+### 10.3 Current baseline reconciliation
+
+- The front-matter baseline commit has been refreshed to the current main SHA above; the previous `4c62f28fe28fbd4de6053e99a4622406d1c33626` is historical and must not be used as current evidence.
+- PR and workflow states are mutable. Record the observed PR head and workflow run in a dated evidence record rather than hard-coding a moving PR status as a permanent matrix fact.
+- PR #164 is merged into the baseline. This does not imply physical PCI capability qualification.
+- PR #165 is separate in-progress work and is not included in this main baseline or counted as a passing qualification.
