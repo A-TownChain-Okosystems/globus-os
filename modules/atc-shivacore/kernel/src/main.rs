@@ -2184,7 +2184,7 @@ fn map_mmio_range(
         let page_base = geometry.page_base()
             .checked_add(index * MMIO_GRANULE)
             .expect("MMIO page address overflow");
-        let existing = unsafe { inspect_mmio_pte(physical_memory_offset, page_base) }
+        let existing = unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
             .unwrap_or_else(|error| panic!("Invalid MMIO PTE at 0x{:X}: {:?}", page_base, error));
         if existing.is_some() { continue; }
 
@@ -2194,7 +2194,7 @@ fn map_mmio_range(
             Ok(flush) => flush.flush(),
             Err(error) => panic!("MMIO mapping at 0x{:X} failed: {:?}", page_base, error),
         }
-        let installed = unsafe { inspect_mmio_pte(physical_memory_offset, page_base) }
+        let installed = unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
             .unwrap_or_else(|error| panic!("Invalid new MMIO PTE at 0x{:X}: {:?}", page_base, error))
             .expect("MMIO mapping absent after map_to");
         validate_existing_mmio_page(installed, page_base)
