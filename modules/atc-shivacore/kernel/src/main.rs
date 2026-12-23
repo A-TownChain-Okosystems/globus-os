@@ -264,7 +264,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     // SC-006 REQ-03: Die LAPIC-Registerschicht an das MMIO-Fenster anbinden.
     // Ohne diesen Schritt blieb `apic.rs` folgenlos.
-    let lapic_address = map_mmio_range(&mut mapper, &mut frame_allocator, lapic_base);
+    let lapic_address = map_mmio_range(&mut mapper, &mut frame_allocator, lapic_base, 0x1000);
     let mut lapic = unsafe {
         shivacore::apic::LocalApic::new(shivacore::apic::MappedRegisters::new(
             lapic_address.as_u64() as *mut u32,
@@ -681,7 +681,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 info.address
             );
             let ioapic_base =
-                map_mmio_range(&mut mapper, &mut frame_allocator, u64::from(info.address));
+                map_mmio_range(&mut mapper, &mut frame_allocator, u64::from(info.address), 0x1000);
             serial_println!(
                 "ShivaCore: IOAPIC-Fenster bei 0x{:X}.",
                 ioapic_base.as_u64()
@@ -2025,6 +2025,7 @@ fn map_mmio_range(
     mapper: &mut x86_64::structures::paging::mapper::OffsetPageTable,
     frame_allocator: &mut crate::memory::BootInfoFrameAllocator,
     base: u64,
+    size: u64,
 ) -> x86_64::VirtAddr {
     use globus_devices::mmio::{MmioMappingGeometry, MMIO_GRANULE};
     use x86_64::structures::paging::{
@@ -2032,9 +2033,7 @@ fn map_mmio_range(
     };
     use x86_64::{PhysAddr, VirtAddr};
 
-    // APIC caller maps its complete 4-KiB register page. The shared geometry
-    // also handles unaligned BAR ranges when a caller supplies their length.
-    let geometry = MmioMappingGeometry::new(base, MMIO_GRANULE)
+    let geometry = MmioMappingGeometry::new(base, size)
         .unwrap_or_else(|error| panic!("Ungueltige MMIO-Geometrie bei 0x{:X}: {:?}", base, error));
     let page_count = geometry.mapped_size() / MMIO_GRANULE;
     let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
