@@ -13,6 +13,9 @@ use crate::mmio_registry::{
 };
 use crate::pci::{BarKind, PciAddress, PciBar, PciError, validate_bar};
 use crate::pci_resource::{PciResourceError, PciResourceManager, ReservationId};
+use core::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_REGISTRY_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Failure while validating or transitioning a PCI BAR mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +30,10 @@ pub enum PciBarMappingError {
     Resource(PciResourceError),
     /// The canonical MMIO registry rejected the lifecycle operation.
     Mmio(MmioRegistryError),
+    /// The lease belongs to a different BAR mapping registry.
+    RegistryMismatch,
+    /// No further unique registry identity can be allocated.
+    RegistryIdExhausted,
     /// The lease is already released or is in an invalid transition state.
     InvalidLeaseState,
 }
@@ -44,6 +51,7 @@ pub struct PciBarMappingLease {
     reservation_id: ReservationId,
     mapping_handle: MmioMappingHandle,
     active: bool,
+    registry_id: u64,
 }
 
 impl PciBarMappingLease {
@@ -73,6 +81,7 @@ impl PciBarMappingLease {
 #[derive(Debug)]
 pub struct PciBarMappingRegistry {
     resources: PciResourceManager,
+    registry_id: u64,
 }
 
 impl PciBarMappingRegistry {
@@ -81,7 +90,26 @@ impl PciBarMappingRegistry {
     pub fn new(aperture_start: u64, aperture_end: u64) -> Result<Self, PciBarMappingError> {
         let resources = PciResourceManager::new(aperture_start, aperture_end)
             .map_err(PciBarMappingError::Resource)?;
-        Ok(Self { resources })
+        let registry_id = NEXT_REGISTRY_ID
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| PciBarMappingError::RegistryIdExhausted)?;
+        Ok(Self { resources, registry_id })
+    }
+
+    fn validate_lease_owner(&self, lease: &PciBarMappingLease) -> Result<(), PciBarMappingError> {
+        if self.registry_id != lease.registry_id
+            || !self.resources.reservations().iter().any(|reservation| {
+                reservation.id == lease.reservation_id
+                    && reservation.owner == lease.owner
+                    && reservation.index == lease.bar.index
+                    && reservation.kind == lease.bar.kind
+                    && reservation.start == lease.bar.base
+                    && reservation.length == lease.bar.size
+            })
+        {
+            return Err(PciBarMappingError::RegistryMismatch);
+        }
+        Ok(())
     }
 
     /// Reserves a validated memory BAR and acquires its MMIO registry lease.
@@ -136,6 +164,7 @@ impl PciBarMappingRegistry {
             reservation_id,
             mapping_handle,
             active: true,
+            registry_id: self.registry_id,
         })
     }
 
@@ -149,6 +178,7 @@ impl PciBarMappingRegistry {
         mmio: &SynchronizedMmioMappingRegistry,
         lease: &mut PciBarMappingLease,
     ) -> Result<MmioUnmapReservation, PciBarMappingError> {
+        self.validate_lease_owner(lease)?;
         if !lease.active {
             return Err(PciBarMappingError::InvalidLeaseState);
         }
@@ -175,6 +205,7 @@ impl PciBarMappingRegistry {
         lease: &mut PciBarMappingLease,
         reservation: MmioUnmapReservation,
     ) -> Result<MmioUnmapPlan, PciBarMappingError> {
+        self.validate_lease_owner(lease)?;
         if lease.active || reservation.handle() != lease.mapping_handle {
             return Err(PciBarMappingError::InvalidLeaseState);
         }
@@ -197,6 +228,7 @@ impl PciBarMappingRegistry {
         lease: &mut PciBarMappingLease,
         reservation: MmioUnmapReservation,
     ) -> Result<(), PciBarMappingError> {
+        self.validate_lease_owner(lease)?;
         if lease.active || reservation.handle() != lease.mapping_handle {
             return Err(PciBarMappingError::InvalidLeaseState);
         }
@@ -216,6 +248,7 @@ impl PciBarMappingRegistry {
         lease: &PciBarMappingLease,
         reservation: MmioUnmapReservation,
     ) -> Result<(), PciBarMappingError> {
+        self.validate_lease_owner(lease)?;
         if lease.active || reservation.handle() != lease.mapping_handle {
             return Err(PciBarMappingError::InvalidLeaseState);
         }
