@@ -68,10 +68,14 @@ pub fn acknowledge_interrupt() {
 /// masking belongs to the IOAPIC redirection entry (GSI), not to LAPIC
 /// registers. Keep these compatibility entry points fail-closed until the
 /// IRQ bridge is wired to the IOAPIC registry; never write guessed offsets.
-pub fn mask_interrupt_vector(_vector: u8) -> bool { false }
+pub fn mask_interrupt_vector(_vector: u8) -> bool {
+    false
+}
 
 /// No LAPIC register is modified; see mask_interrupt_vector.
-pub fn unmask_interrupt_vector(_vector: u8) -> bool { false }
+pub fn unmask_interrupt_vector(_vector: u8) -> bool {
+    false
+}
 
 const EOI_BASE_OFFSET: u64 = 0x0B0;
 /// Spurious Interrupt Vector Register.
@@ -203,7 +207,9 @@ impl<M: ApicRegisters> LocalApic<M> {
     }
 
     /// Quittiert den laufenden Interrupt ueber das LAPIC-EOI-Register.
-    pub fn eoi(&mut self) { self.regs.write(REG_EOI, 0); }
+    pub fn eoi(&mut self) {
+        self.regs.write(REG_EOI, 0);
+    }
 
     /// Steht der Vektor gerade in Bearbeitung? ISR registers are eight
     /// 32-bit words starting at 0x100, one register per 32 vectors.
