@@ -858,7 +858,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 crate::interrupts::PICS.lock().write_masks(0xFF, 0xFF);
             }
             serial_println!("ShivaCore: PIC maskiert (0xFF/0xFF), nur noch ein Zustellweg.");
-            shivacore::apic::switch_acknowledge_to_apic(lapic_base);
+            shivacore::apic::switch_acknowledge_to_apic(lapic_address.as_u64());
             serial_println!("ShivaCore: Bestaetigung laeuft ueber den Local APIC (EOI 0x0B0).");
 
             let mut armed = entry;
