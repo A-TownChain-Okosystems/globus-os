@@ -22,9 +22,7 @@
 // ─────────────────────────────────────────────────────────────────────────
 
 use alloc::vec::Vec;
-use globus_devices::pci::{
-    PciAddress as DevicePciAddress, PciConfigAccess, PciError,
-};
+use globus_devices::pci::{PciAddress as DevicePciAddress, PciConfigAccess, PciError};
 
 /// Konfigurationsraum-Adresse eines Geraets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -162,11 +160,7 @@ pub fn encode_mechanism_one_address(
     address: DevicePciAddress,
     offset: u16,
 ) -> Result<u32, PciError> {
-    if address.segment != 0
-        || !address.valid()
-        || offset > 0xFC
-        || !offset.is_multiple_of(4)
-    {
+    if address.segment != 0 || !address.valid() || offset > 0xFC || !offset.is_multiple_of(4) {
         return Err(PciError::InvalidAddress);
     }
 
@@ -234,8 +228,7 @@ impl PciConfigAccess for IoConfigSpace {
 impl ConfigSpace for IoConfigSpace {
     fn read_u32(&mut self, address: PciAddress, offset: u8) -> u32 {
         let address = DevicePciAddress::new(0, address.bus, address.device, address.function);
-        <Self as PciConfigAccess>::read_u32(self, address, u16::from(offset))
-            .unwrap_or(u32::MAX)
+        <Self as PciConfigAccess>::read_u32(self, address, u16::from(offset)).unwrap_or(u32::MAX)
     }
 }
 
