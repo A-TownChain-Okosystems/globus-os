@@ -17,6 +17,7 @@
 
 use alloc::vec::Vec;
 
+use crate::acpi_resources::{ResourceKind, ResourceRange};
 use crate::pci::{BarKind, PciAddress, PciBar, validate_bar};
 
 /// Kennung einer Reservierung.
@@ -69,13 +70,27 @@ pub enum PciResourceError {
     UnknownReservation,
     /// Der Kennungsraum ist erschoepft; es wird nichts mehr reserviert.
     IdSpaceExhausted,
+    /// Kein geeignetes ACPI-Producer-Memory-Fenster vorhanden.
+    NoApertures,
+    /// Ein Aperture ist leer oder arithmetisch ungueltig.
+    InvalidAperture,
+    /// Zwei bereitgestellte Apertures ueberlappen.
+    OverlappingAperture,
 }
 
-/// Verwaltet die BAR-Regionen eines Geraeteadressraums.
+/// Ein einzelnes, inklusives PCI-Adressfenster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PciAperture {
+    /// Erste vom Host-Bridge-Fenster bereitgestellte Adresse.
+    pub start: u64,
+    /// Letzte vom Host-Bridge-Fenster bereitgestellte Adresse (inklusiv).
+    pub end_inclusive: u64,
+}
+
+/// Verwaltet BAR-Regionen innerhalb validierter PCI-Host-Bridge-Fenster.
 #[derive(Debug, Clone)]
 pub struct PciResourceManager {
-    start: u64,
-    end: u64,
+    apertures: Vec<PciAperture>,
     reservations: Vec<Reservation>,
     next_id: u64,
 }
@@ -89,17 +104,53 @@ impl PciResourceManager {
         if start >= end {
             return Err(PciResourceError::OutsideWindow);
         }
-        Ok(Self {
-            start,
-            end,
-            reservations: Vec::new(),
-            next_id: 0,
-        })
+        Self::from_apertures(&[(start, end - 1)])
     }
 
-    /// Der verwaltete Adressbereich als `(start, end)`.
+    /// Konstruiert aus mehreren disjunkten inklusiven Fenstern.
+    /// Überlappende Fenster werden abgewiesen, nicht stillschweigend vereinigt.
+    pub fn from_apertures(windows: &[(u64, u64)]) -> Result<Self, PciResourceError> {
+        if windows.is_empty() {
+            return Err(PciResourceError::NoApertures);
+        }
+        let mut apertures: Vec<PciAperture> = windows.iter().map(|(start, end_inclusive)| {
+            PciAperture { start: *start, end_inclusive: *end_inclusive }
+        }).collect();
+        if apertures.iter().any(|a| a.start > a.end_inclusive) {
+            return Err(PciResourceError::InvalidAperture);
+        }
+        apertures.sort_by_key(|a| a.start);
+        if apertures.windows(2).any(|pair| pair[1].start <= pair[0].end_inclusive) {
+            return Err(PciResourceError::OverlappingAperture);
+        }
+        Ok(Self { apertures, reservations: Vec::new(), next_id: 0 })
+    }
+
+    /// Konstruiert ausschließlich aus explizit als ResourceProducer markierten
+    /// ACPI-Memory-Address-Space-Deskriptoren. Legacy- und Consumer-Ressourcen
+    /// werden nicht als PCI-Fenster interpretiert.
+    pub fn from_acpi_resources(ranges: &[ResourceRange]) -> Result<Self, PciResourceError> {
+        let mut windows = Vec::new();
+        for range in ranges.iter().filter(|range| {
+            range.kind == ResourceKind::Memory && range.producer == Some(true)
+        }) {
+            let start = range.translated_start().map_err(|_| PciResourceError::InvalidAperture)?;
+            let end = range.translated_end().map_err(|_| PciResourceError::InvalidAperture)?;
+            windows.push((start, end));
+        }
+        Self::from_apertures(&windows)
+    }
+
+    /// Die einzelnen validierten Fenster, aufsteigend nach Startadresse.
+    pub fn apertures(&self) -> &[PciAperture] { &self.apertures }
+
+    /// Kompatibilitätsansicht als umschließendes halboffenes Fenster.
+    /// Diese Bounding-Box ist diagnostisch; Reservierungen prüfen weiterhin
+    /// jedes einzelne Aperture und dürfen keine Lücke überspannen.
     pub fn window(&self) -> (u64, u64) {
-        (self.start, self.end)
+        let first = self.apertures.first().expect("manager always has an aperture");
+        let last = self.apertures.last().expect("manager always has an aperture");
+        (first.start, last.end_inclusive.saturating_add(1))
     }
 
     /// Alle Reservierungen, aufsteigend nach Startadresse.
@@ -134,7 +185,10 @@ impl PciResourceManager {
             .base
             .checked_add(bar.size)
             .ok_or(PciResourceError::InvalidBar)?;
-        if bar.base < self.start || end > self.end {
+        let last = end - 1;
+        if !self.apertures.iter().any(|aperture| {
+            bar.base >= aperture.start && last <= aperture.end_inclusive
+        }) {
             return Err(PciResourceError::OutsideWindow);
         }
         let slots = if bar.kind == BarKind::Memory64 { 2 } else { 1 };
