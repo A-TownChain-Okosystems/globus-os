@@ -151,12 +151,11 @@ pub fn parse_resource_template(bytes: &[u8]) -> Result<Vec<ResourceRange>, Resou
                 return Err(ResourceError::Truncated);
             }
             let item_type = tag & 0x7f;
-            let length = usize::from(u16::from_le_bytes([
-                bytes[offset],
-                bytes[offset + 1],
-            ]));
+            let length = usize::from(u16::from_le_bytes([bytes[offset], bytes[offset + 1]]));
             offset += 2;
-            let end = offset.checked_add(length).ok_or(ResourceError::AddressOverflow)?;
+            let end = offset
+                .checked_add(length)
+                .ok_or(ResourceError::AddressOverflow)?;
             let payload = bytes.get(offset..end).ok_or(ResourceError::Truncated)?;
             offset = end;
 
@@ -189,7 +188,8 @@ pub fn parse_resource_template(bytes: &[u8]) -> Result<Vec<ResourceRange>, Resou
                     require_len(payload, 9)?;
                     let base = u64::from(read_u32(payload, 1)?);
                     let length = u64::from(read_u32(payload, 5)?);
-                    let maximum = base.checked_add(length.saturating_sub(1))
+                    let maximum = base
+                        .checked_add(length.saturating_sub(1))
                         .ok_or(ResourceError::AddressOverflow)?;
                     push_range(
                         &mut ranges,
@@ -330,7 +330,8 @@ mod tests {
     fn parses_io_address_space() {
         let mut bytes = alloc::vec![0x88, 13, 0];
         bytes.extend_from_slice(&[1, 0, 0]);
-        for value in [0x100u16, 0x1ff, 0, 0x100, 0x100] {
+        // Address descriptor order: granularity, minimum, maximum, translation, length.
+        for value in [0, 0x100u16, 0x1ff, 0, 0x100] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(&end_tag());
