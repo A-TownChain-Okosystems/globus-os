@@ -60,7 +60,14 @@ pub enum MmioOperationRegionError {
 
 /// Platform access backend. Implementations must access only the supplied
 /// offset and width; the OperationRegion validates both before calling it.
-pub trait MmioOperationRegionAccess {
+///
+/// # Safety
+/// Implementors must ensure that every access touches only the requested bytes
+/// in the backend's own mapped window, and that this backing window remains
+/// valid for the complete lifetime of the backend. A backend that dereferences
+/// memory must also ensure that its pointer corresponds to the physical range
+/// and registry handle supplied when the OperationRegion is constructed.
+pub unsafe trait MmioOperationRegionAccess {
     /// Reads one little-endian device register value.
     fn read(&self, offset: u64, width: MmioOperationWidth) -> u64;
     /// Writes one little-endian device register value.
@@ -207,7 +214,7 @@ mod tests {
         }
     }
 
-    impl MmioOperationRegionAccess for TestAccess {
+    unsafe impl MmioOperationRegionAccess for TestAccess {
         fn read(&self, offset: u64, width: MmioOperationWidth) -> u64 {
             let bytes = self.bytes.borrow();
             let start = offset as usize;
