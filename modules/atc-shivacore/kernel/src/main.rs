@@ -2503,25 +2503,16 @@ fn map_mmio_range(
     cache_flags: x86_64::structures::paging::PageTableFlags,
 ) -> MappedMmioWindow {
     use globus_devices::mmio::{MMIO_GRANULE, MmioCachePolicy, MmioMappingGeometry};
-
-    let physical_address_bits = max_physical_address_bits()
-        .unwrap_or_else(|error| panic!("MMIO MAXPHYADDR discovery failed: {:?}", error));
-    validate_mmio_identity_range(base, size, physical_address_bits)
-        .unwrap_or_else(|error| panic!("MMIO physical range 0x{:X}+0x{:X} rejected: {:?}", base, size, error));
-
-    let handle = MMIO_MAPPING_REGISTRY
-        .register(base, size, MmioCachePolicy::Uncacheable)
-        .unwrap_or_else(|error| {
-            panic!(
-                "MMIO registry rejected 0x{:X}+0x{:X}: {:?}",
-                base, size, error
-            )
-        });
     use x86_64::structures::paging::{
         FrameAllocator, Mapper, PageTableFlags, PhysFrame, Size4KiB, page::Page,
     };
     use x86_64::{PhysAddr, VirtAddr};
 
+    // Validate the entire requested range before registry mutation or PTE writes.
+    let physical_address_bits = max_physical_address_bits()
+        .unwrap_or_else(|error| panic!("MMIO MAXPHYADDR discovery failed: {:?}", error));
+    validate_mmio_identity_range(base, size, physical_address_bits)
+        .unwrap_or_else(|error| panic!("MMIO physical range 0x{:X}+0x{:X} rejected: {:?}", base, size, error));
     let geometry = MmioMappingGeometry::new(base, size)
         .unwrap_or_else(|error| panic!("Invalid MMIO geometry at 0x{:X}: {:?}", base, error));
     let page_count = geometry.mapped_size() / MMIO_GRANULE;
@@ -2530,53 +2521,138 @@ fn map_mmio_range(
         | PageTableFlags::NO_EXECUTE
         | cache_flags;
 
+    // Phase 1: preflight every page. No registry record or page-table mutation
+    // exists yet, so any failure leaves the address space unchanged.
+    let mut existing_pages = Vec::new();
     for index in 0..page_count {
         let page_base = geometry
             .page_base()
             .checked_add(index * MMIO_GRANULE)
-            .expect("MMIO page address overflow");
+            .expect("validated MMIO page address overflow");
         let existing =
             unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
-                .unwrap_or_else(|error| {
-                    panic!("Invalid MMIO PTE at 0x{:X}: {:?}", page_base, error)
-                });
+                .unwrap_or_else(|error| panic!("Invalid MMIO PTE at 0x{:X}: {:?}", page_base, error));
         if let Some(state) = existing {
-            validate_existing_mmio_page(state, page_base).unwrap_or_else(|error| {
-                panic!("Rejected MMIO PTE at 0x{:X}: {:?}", page_base, error)
-            });
+            validate_existing_mmio_page(state, page_base)
+                .unwrap_or_else(|error| panic!("Rejected MMIO PTE at 0x{:X}: {:?}", page_base, error));
+            existing_pages.push(page_base);
         }
     }
 
+    // Phase 2: reserve the logical range before installing any new PTE.
+    let handle = MMIO_MAPPING_REGISTRY
+        .register(base, size, MmioCachePolicy::Uncacheable)
+        .unwrap_or_else(|error| panic!("MMIO registry rejected 0x{:X}+0x{:X}: {:?}", base, size, error));
+
+    // Phase 3: install missing pages. Every successful leaf is tracked so a
+    // later failure can roll back exactly the PTEs created by this transaction.
+    let mut installed_pages = Vec::new();
+    let mut failure: Option<alloc::string::String> = None;
     for index in 0..page_count {
         let page_base = geometry
             .page_base()
             .checked_add(index * MMIO_GRANULE)
-            .expect("MMIO page address overflow");
-        let existing =
-            unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
-                .unwrap_or_else(|error| {
-                    panic!("Invalid MMIO PTE at 0x{:X}: {:?}", page_base, error)
-                });
-        if existing.is_some() {
+            .expect("validated MMIO page address overflow");
+        if existing_pages.contains(&page_base) {
             continue;
         }
 
         let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
         let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(page_base));
         match unsafe { mapper.map_to(page, frame, flags, frame_allocator) } {
-            Ok(flush) => flush.flush(),
-            Err(error) => panic!("MMIO mapping at 0x{:X} failed: {:?}", page_base, error),
+            Ok(flush) => {
+                flush.flush();
+                installed_pages.push(page_base);
+            }
+            Err(error) => {
+                failure = Some(alloc::format!("map_to failed at 0x{:X}: {:?}", page_base, error));
+                break;
+            }
         }
+
         let installed =
-            unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
-                .unwrap_or_else(|error| {
-                    panic!("Invalid new MMIO PTE at 0x{:X}: {:?}", page_base, error)
-                })
-                .expect("MMIO mapping absent after map_to");
-        validate_existing_mmio_page(installed, page_base).unwrap_or_else(|error| {
-            panic!("Rejected new MMIO PTE at 0x{:X}: {:?}", page_base, error)
-        });
+            unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) };
+        match installed {
+            Ok(Some(state)) => {
+                if let Err(error) = validate_existing_mmio_page(state, page_base) {
+                    failure = Some(alloc::format!("new PTE rejected at 0x{:X}: {:?}", page_base, error));
+                    break;
+                }
+            }
+            Ok(None) => {
+                failure = Some(alloc::format!("new PTE missing after map_to at 0x{:X}", page_base));
+                break;
+            }
+            Err(error) => {
+                failure = Some(alloc::format!("new PTE inspection failed at 0x{:X}: {:?}", page_base, error));
+                break;
+            }
+        }
     }
+
+    if let Some(cause) = failure {
+        // A local INVLPG is sufficient only before other CPUs can execute this
+        // address space. Otherwise retain the mapping reservation quarantined.
+        let mut rollback_error: Option<alloc::string::String> = None;
+        if crate::interrupts::online_cpus() == 1 {
+            for &page_base in installed_pages.iter().rev() {
+                let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
+                match mapper.unmap(page) {
+                    Ok((frame, flush)) if frame.start_address().as_u64() == page_base => {
+                        flush.flush();
+                    }
+                    Ok((frame, _)) => {
+                        rollback_error = Some(alloc::format!(
+                            "rollback frame mismatch at 0x{:X}: got 0x{:X}",
+                            page_base,
+                            frame.start_address().as_u64()
+                        ));
+                        break;
+                    }
+                    Err(error) => {
+                        rollback_error = Some(alloc::format!(
+                            "rollback unmap failed at 0x{:X}: {:?}",
+                            page_base,
+                            error
+                        ));
+                        break;
+                    }
+                }
+            }
+        } else if !installed_pages.is_empty() {
+            rollback_error = Some(alloc::format!(
+                "rollback requires cross-CPU TLB shootdown (online CPUs={})",
+                crate::interrupts::online_cpus()
+            ));
+        }
+
+        // If any pre-existing PTE was reused, or rollback was incomplete, do
+        // not release the registry record: quarantine prevents another caller
+        // from assuming ownership of a partially known mapping.
+        match MMIO_MAPPING_REGISTRY.reserve_unmap(handle) {
+            Ok(reservation) => {
+                if rollback_error.is_none() && existing_pages.is_empty() {
+                    if let Err(error) = MMIO_MAPPING_REGISTRY.complete_unmap(reservation.clone()) {
+                        let _ = MMIO_MAPPING_REGISTRY.quarantine_unmap(reservation);
+                        panic!("MMIO mapping transaction failed ({}) and registry rollback failed: {:?}", cause, error);
+                    }
+                } else {
+                    let _ = MMIO_MAPPING_REGISTRY.quarantine_unmap(reservation);
+                }
+            }
+            Err(error) => {
+                panic!("MMIO mapping transaction failed ({}) and registry reservation failed: {:?}", cause, error);
+            }
+        }
+
+        panic!(
+            "MMIO mapping transaction aborted: {}; rollback={:?}; pre-existing-pages={}",
+            cause,
+            rollback_error,
+            existing_pages.len()
+        );
+    }
+
     MappedMmioWindow {
         address: VirtAddr::new(geometry.physical_base()),
         handle,
