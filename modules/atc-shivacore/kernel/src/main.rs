@@ -326,20 +326,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     } else {
         serial_println!("ShivaCore: Adressraum-Selbsttest uebersprungen (kein Frame frei)");
     }
-    let probe_vector = 0x40u32;
-    lapic
-        .mask(probe_vector)
-        .expect("LAPIC-Maske fehlgeschlagen");
-    let masked = lapic.is_masked(probe_vector).unwrap_or(false);
-    lapic
-        .unmask(probe_vector)
-        .expect("LAPIC-Freigabe fehlgeschlagen");
-    let released = !lapic.is_masked(probe_vector).unwrap_or(true);
     serial_println!(
-        "ShivaCore: LAPIC-Maskentest Vektor 0x{:X}: maskiert={} freigegeben={}",
-        probe_vector,
-        masked,
-        released
+        "ShivaCore: LAPIC vector masking unsupported; external IRQ masking must use IOAPIC GSI entries."
     );
 
     // SC-006 REQ-09: Selbsttest der DMA-Autorisierung. Der Test laeuft durch
