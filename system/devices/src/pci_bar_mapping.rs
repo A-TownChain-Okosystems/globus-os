@@ -6,6 +6,7 @@
 //! BAR probing/configuration and page-table edits remain privileged platform
 //! operations.
 
+use crate::acpi_resources::ResourceRange;
 use crate::mmio::MmioCachePolicy;
 use crate::mmio_registry::{
     MmioMappingHandle, MmioRegistryError, MmioUnmapPlan, MmioUnmapReservation,
@@ -90,13 +91,23 @@ impl PciBarMappingRegistry {
     pub fn new(aperture_start: u64, aperture_end: u64) -> Result<Self, PciBarMappingError> {
         let resources = PciResourceManager::new(aperture_start, aperture_end)
             .map_err(PciBarMappingError::Resource)?;
+        Self::from_resources(resources)
+    }
+
+    /// Creates a coordinator from validated ACPI ResourceProducer memory
+    /// apertures. Consumer, legacy, I/O, and unclassified descriptors are
+    /// deliberately excluded by the resource manager.
+    pub fn from_acpi_resources(ranges: &[ResourceRange]) -> Result<Self, PciBarMappingError> {
+        let resources = PciResourceManager::from_acpi_resources(ranges)
+            .map_err(PciBarMappingError::Resource)?;
+        Self::from_resources(resources)
+    }
+
+    fn from_resources(resources: PciResourceManager) -> Result<Self, PciBarMappingError> {
         let registry_id = NEXT_REGISTRY_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| PciBarMappingError::RegistryIdExhausted)?;
-        Ok(Self {
-            resources,
-            registry_id,
-        })
+        Ok(Self { resources, registry_id })
     }
 
     fn validate_lease_owner(&self, lease: &PciBarMappingLease) -> Result<(), PciBarMappingError> {
