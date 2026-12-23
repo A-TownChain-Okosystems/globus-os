@@ -37,13 +37,27 @@ pub enum MmioCachePolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MmioCacheError {
     /// Ein PAT-Eintrag enthaelt einen reservierten Speichertyp.
-    InvalidPatType { index: u8, memory_type: u8 },
+    InvalidPatType {
+        /// Nullbasierter Index des fehlerhaften PAT-Eintrags.
+        index: u8,
+        /// Im PAT-Eintrag codierter Speichertyp.
+        memory_type: u8,
+    },
     /// PAT-Eintrag 3 ist nicht UC und darf daher nicht als UC selektiert werden.
-    PatEntryThreeNotUncacheable { memory_type: u8 },
+    PatEntryThreeNotUncacheable {
+        /// Im dritten PAT-Eintrag codierter Speichertyp.
+        memory_type: u8,
+    },
     /// Ein MTRR-Eintrag enthaelt einen reservierten Speichertyp.
-    InvalidMtrrType { memory_type: u8 },
+    InvalidMtrrType {
+        /// Im MTRR-Eintrag codierter Speichertyp.
+        memory_type: u8,
+    },
     /// Das MTRR-Default-Type-Register enthaelt reservierte Bits oder einen ungueltigen Typ.
-    InvalidMtrrDefaultType { value: u64 },
+    InvalidMtrrDefaultType {
+        /// Rohwert des IA32_MTRR_DEF_TYPE-Registers.
+        value: u64,
+    },
     /// Diese Cache-Policy wird vom aktuellen Backend noch nicht implementiert.
     UnsupportedPolicy,
 }
