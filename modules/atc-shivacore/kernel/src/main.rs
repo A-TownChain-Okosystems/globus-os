@@ -873,7 +873,10 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 crate::interrupts::PICS.lock().write_masks(0xFF, 0xFF);
             }
             serial_println!("ShivaCore: PIC maskiert (0xFF/0xFF), nur noch ein Zustellweg.");
-            shivacore::apic::switch_acknowledge_to_apic(lapic_address.as_u64(), lapic_window.handle);
+            shivacore::apic::switch_acknowledge_to_apic(
+                lapic_address.as_u64(),
+                lapic_window.handle,
+            );
             serial_println!("ShivaCore: Bestaetigung laeuft ueber den Local APIC (EOI 0x0B0).");
 
             let mut armed = entry;
@@ -2436,7 +2439,12 @@ fn map_mmio_range(
 
     let handle = MMIO_MAPPING_REGISTRY
         .register(base, size, MmioCachePolicy::Uncacheable)
-        .unwrap_or_else(|error| panic!("MMIO registry rejected 0x{:X}+0x{:X}: {:?}", base, size, error));
+        .unwrap_or_else(|error| {
+            panic!(
+                "MMIO registry rejected 0x{:X}+0x{:X}: {:?}",
+                base, size, error
+            )
+        });
     use x86_64::structures::paging::{
         FrameAllocator, Mapper, PageTableFlags, PhysFrame, Size4KiB, page::Page,
     };
