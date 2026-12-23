@@ -418,6 +418,57 @@ mod tests {
         assert_eq!(ranges[0].translated_end(), Ok(0x1ff));
     }
 
+
+    fn extended_memory_descriptor(general_flags: u8) -> Vec<u8> {
+        let mut bytes = alloc::vec![0x8b, 53, 0];
+        let mut payload = alloc::vec![0u8; 53];
+        payload[0] = 0; // System memory
+        payload[1] = general_flags;
+        payload[3] = 1; // Extended descriptor revision
+        payload[13..21].copy_from_slice(&0x8000_0000u64.to_le_bytes());
+        payload[21..29].copy_from_slice(&0x80ff_ffffu64.to_le_bytes());
+        payload[29..37].copy_from_slice(&0u64.to_le_bytes());
+        payload[37..45].copy_from_slice(&0x0100_0000u64.to_le_bytes());
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(&end_tag());
+        bytes
+    }
+
+    #[test]
+    fn extended_address_descriptor_preserves_explicit_producer_flags() {
+        let producer = parse_resource_template(&extended_memory_descriptor(0)).unwrap();
+        assert_eq!(producer.len(), 1);
+        assert_eq!(producer[0].producer, Some(true));
+        assert_eq!(producer[0].general_flags, Some(0));
+        assert_eq!(producer[0].type_specific_flags, Some(0));
+        assert_eq!(producer[0].translated_start(), Ok(0x8000_0000));
+        assert_eq!(producer[0].translated_end(), Ok(0x80ff_ffff));
+
+        let consumer = parse_resource_template(&extended_memory_descriptor(1)).unwrap();
+        assert_eq!(consumer[0].producer, Some(false));
+    }
+
+    #[test]
+    fn extended_address_descriptor_rejects_reserved_general_flags() {
+        assert_eq!(
+            parse_resource_template(&extended_memory_descriptor(0x10)),
+            Err(ResourceError::InvalidDescriptorLength)
+        );
+    }
+
+    #[test]
+    fn qword_general_flag_bit_zero_is_not_misclassified_as_producer() {
+        let mut bytes = alloc::vec![0x8a, 43, 0];
+        bytes.extend_from_slice(&[0, 1, 0]);
+        for value in [0u64, 0x1000, 0x1fff, 0, 0x1000] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&end_tag());
+        let ranges = parse_resource_template(&bytes).unwrap();
+        assert_eq!(ranges[0].general_flags, Some(1));
+        assert_eq!(ranges[0].producer, None);
+    }
+
     #[test]
     fn rejects_range_whose_length_exceeds_maximum() {
         let mut bytes = alloc::vec![0x88, 13, 0];
