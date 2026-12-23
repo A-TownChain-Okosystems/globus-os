@@ -56,6 +56,8 @@ pub mod pci;
 pub mod pci_bar_mapping;
 /// Groessenermittlung einer BAR ueber den Konfigurationsvertrag.
 pub mod pci_bar_probe;
+/// PCI Capability-Listen und read-only Parsing.
+pub mod pci_capability;
 /// Ressourcenverwaltung der PCI-BARs.
 pub mod pci_resource;
 /// Erkannte Geraete und Treiberbindung.
