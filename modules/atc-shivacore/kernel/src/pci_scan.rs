@@ -22,6 +22,9 @@
 // ─────────────────────────────────────────────────────────────────────────
 
 use alloc::vec::Vec;
+use globus_devices::pci::{
+    PciAddress as DevicePciAddress, PciConfigAccess, PciError,
+};
 
 /// Konfigurationsraum-Adresse eines Geraets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -151,32 +154,88 @@ pub trait ConfigSpace {
     fn read_u32(&mut self, address: PciAddress, offset: u8) -> u32;
 }
 
+/// Encode a validated PCI Configuration Mechanism #1 address.
+///
+/// The legacy CF8/CFC mechanism addresses only segment zero and DWORD-aligned
+/// offsets through 0xFC. Other segments and offsets fail closed.
+pub fn encode_mechanism_one_address(
+    address: DevicePciAddress,
+    offset: u16,
+) -> Result<u32, PciError> {
+    if address.segment != 0
+        || !address.valid()
+        || offset > 0xFC
+        || !offset.is_multiple_of(4)
+    {
+        return Err(PciError::InvalidAddress);
+    }
+
+    Ok(0x8000_0000
+        | (u32::from(address.bus) << 16)
+        | (u32::from(address.device) << 11)
+        | (u32::from(address.function) << 8)
+        | u32::from(offset))
+}
+
 /// Der echte Weg: IO-Ports 0xCF8 (Adresse) und 0xCFC (Daten).
 /// Nur im Boot-Build vorhanden — die Lib-Tests laufen ohne `x86_64` und
 /// pruefen dieselbe Logik ueber `ConfigSpace`.
 #[cfg(feature = "x86-boot")]
 pub struct IoConfigSpace;
 
+/// CF8/CFC is a shared address/data pair. The lock serializes both operations
+/// across CPUs; local interrupts are disabled while holding it to prevent
+/// same-CPU interrupt re-entry from deadlocking on the pair.
 #[cfg(feature = "x86-boot")]
+static PCI_CONFIG_LOCK: spin::Mutex<()> = spin::Mutex::new(());
 
+#[cfg(feature = "x86-boot")]
+impl PciConfigAccess for IoConfigSpace {
+    fn read_u32(&self, address: DevicePciAddress, offset: u16) -> Result<u32, PciError> {
+        let target = encode_mechanism_one_address(address, offset)?;
+        Ok(x86_64::instructions::interrupts::without_interrupts(|| {
+            let _guard = PCI_CONFIG_LOCK.lock();
+            use x86_64::instructions::port::{Port, PortWriteOnly};
+            let mut address_port: PortWriteOnly<u32> = PortWriteOnly::new(0xCF8);
+            let mut data_port: Port<u32> = Port::new(0xCFC);
+            // SAFETY: the validated target uses the architectural PCI
+            // Configuration Mechanism #1 ports; the pair is locked.
+            unsafe {
+                address_port.write(target);
+                data_port.read()
+            }
+        }))
+    }
+
+    fn write_u32(
+        &self,
+        address: DevicePciAddress,
+        offset: u16,
+        value: u32,
+    ) -> Result<(), PciError> {
+        let target = encode_mechanism_one_address(address, offset)?;
+        x86_64::instructions::interrupts::without_interrupts(|| {
+            let _guard = PCI_CONFIG_LOCK.lock();
+            use x86_64::instructions::port::{Port, PortWriteOnly};
+            let mut address_port: PortWriteOnly<u32> = PortWriteOnly::new(0xCF8);
+            let mut data_port: Port<u32> = Port::new(0xCFC);
+            // SAFETY: the validated target uses the architectural PCI
+            // Configuration Mechanism #1 ports; the pair is locked.
+            unsafe {
+                address_port.write(target);
+                data_port.write(value);
+            }
+        });
+        Ok(())
+    }
+}
+
+#[cfg(feature = "x86-boot")]
 impl ConfigSpace for IoConfigSpace {
     fn read_u32(&mut self, address: PciAddress, offset: u8) -> u32 {
-        use x86_64::instructions::port::{Port, PortWriteOnly};
-        // Adressregister: Bit 31 = aktivieren, dann Bus/Geraet/Funktion/Offset.
-        // Die untersten zwei Bits des Offsets sind immer 0 (DWORD-Zugriff).
-        let target: u32 = 0x8000_0000
-            | ((address.bus as u32) << 16)
-            | ((address.device as u32) << 11)
-            | ((address.function as u32) << 8)
-            | ((offset as u32) & 0xFC);
-        let mut addr_port: PortWriteOnly<u32> = PortWriteOnly::new(0xCF8);
-        let mut data_port: Port<u32> = Port::new(0xCFC);
-        // Safety: 0xCF8/0xCFC sind die architektonisch festgelegten
-        // Konfigurationsports; der Zugriff ist seitenwirkungsfrei.
-        unsafe {
-            addr_port.write(target);
-            data_port.read()
-        }
+        let address = DevicePciAddress::new(0, address.bus, address.device, address.function);
+        <Self as PciConfigAccess>::read_u32(self, address, u16::from(offset))
+            .unwrap_or(u32::MAX)
     }
 }
 
@@ -369,6 +428,35 @@ mod tests {
                 _ => 0,
             }
         }
+    }
+
+    #[test]
+    fn mechanism_one_address_encodes_segment_zero_and_aligned_offsets() {
+        let address = DevicePciAddress::new(0, 0x12, 0x1f, 7);
+        assert_eq!(
+            encode_mechanism_one_address(address, 0xFC),
+            Ok(0x8000_0000 | (0x12 << 16) | (0x1f << 11) | (7 << 8) | 0xFC)
+        );
+    }
+
+    #[test]
+    fn mechanism_one_rejects_nonzero_segments_invalid_slots_and_unaligned_offsets() {
+        assert_eq!(
+            encode_mechanism_one_address(DevicePciAddress::new(1, 0, 0, 0), 0),
+            Err(PciError::InvalidAddress)
+        );
+        assert_eq!(
+            encode_mechanism_one_address(DevicePciAddress::new(0, 0, 32, 0), 0),
+            Err(PciError::InvalidAddress)
+        );
+        assert_eq!(
+            encode_mechanism_one_address(DevicePciAddress::new(0, 0, 0, 0), 2),
+            Err(PciError::InvalidAddress)
+        );
+        assert_eq!(
+            encode_mechanism_one_address(DevicePciAddress::new(0, 0, 0, 0), 0x100),
+            Err(PciError::InvalidAddress)
+        );
     }
 
     #[test]
