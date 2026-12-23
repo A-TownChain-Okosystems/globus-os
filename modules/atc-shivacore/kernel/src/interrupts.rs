@@ -6,8 +6,8 @@
 
 use crate::gdt;
 use crate::serial_println;
-use core::arch::global_asm;
 use alloc::vec::Vec;
+use core::arch::global_asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use lazy_static::lazy_static;
 use libshivacore::CapabilityHandle;
@@ -186,8 +186,8 @@ impl shivacore::irq_bridge::IrqMasking for KernelMasking {
         if !(32..=255).contains(&vector) {
             return Err(shivacore::apic::ApicError::ReservedVector);
         }
-        let route = line_for_vector(vector as u8)
-            .ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
+        let route =
+            line_for_vector(vector as u8).ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
         unmask_ioapic_gsi(route.gsi)
     }
 }
