@@ -64,9 +64,12 @@ pub enum MmioOperationRegionError {
 /// # Safety
 /// Implementors must ensure that every access touches only the requested bytes
 /// in the backend's own mapped window, and that this backing window remains
-/// valid for the complete lifetime of the backend. A backend that dereferences
-/// memory must also ensure that its pointer corresponds to the physical range
-/// and registry handle supplied when the OperationRegion is constructed.
+/// valid for the complete lifetime of the OperationRegion. A backend that
+/// dereferences memory must ensure that its pointer corresponds to the physical
+/// range and registry handle supplied at construction. Its destructor must not
+/// dereference the window: construction can fail before the registry lease is
+/// acquired, and on normal drop the backend is destroyed immediately before
+/// the lease is released.
 pub unsafe trait MmioOperationRegionAccess {
     /// Reads one little-endian device register value.
     fn read(&self, offset: u64, width: MmioOperationWidth) -> u64;
