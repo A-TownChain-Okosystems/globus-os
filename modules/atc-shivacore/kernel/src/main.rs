@@ -2031,14 +2031,22 @@ struct MmioPteState {
     leaf_level: u8,
 }
 
+/// Error encountered while inspecting or validating an x86-64 MMIO PTE path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MmioPteError {
+pub enum MmioPteError {
+    /// A page-table address or hierarchy level is invalid.
     InvalidTableAddress,
+    /// A traversed entry is not present.
     NonPresentEntry { level: u8, raw: u64 },
+    /// The mapped physical page differs from the expected MMIO page.
     PhysicalFrameMismatch { expected: u64, actual: u64 },
+    /// Effective page permissions do not allow writes.
     NotWritable,
+    /// The effective page permissions allow instruction execution.
     Executable,
+    /// The PAT selector is not supported by the current backend.
     UnsupportedPatIndex { index: u8 },
+    /// A 2-MiB or 1-GiB leaf cannot be removed by this 4-KiB backend.
     UnsupportedHugePage { level: u8 },
 }
 
