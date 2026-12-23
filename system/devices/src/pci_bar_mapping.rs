@@ -256,9 +256,11 @@ mod tests {
                 &mmio,
                 OWNER,
                 bar(0, 0x7000_0000, 0x1000),
-                MmioCachePolicy::Uncacheable
+                MmioCachePolicy::Uncacheable,
             ),
-            Err(PciBarMappingError::Resource(PciResourceError::OutsideWindow))
+            Err(PciBarMappingError::Resource(
+                PciResourceError::OutsideWindow
+            ))
         ));
         assert_eq!(coordinator.reservation_count(), 0);
         assert!(mmio.is_empty());
@@ -273,7 +275,7 @@ mod tests {
                 &mmio,
                 OWNER,
                 bar(0, APERTURE_START, 0x2000),
-                MmioCachePolicy::Uncacheable
+                MmioCachePolicy::Uncacheable,
             )
             .unwrap();
         assert!(matches!(
@@ -281,7 +283,7 @@ mod tests {
                 &mmio,
                 PciAddress::new(0, 0, 4, 0),
                 bar(0, APERTURE_START + 0x1000, 0x1000),
-                MmioCachePolicy::Uncacheable
+                MmioCachePolicy::Uncacheable,
             ),
             Err(PciBarMappingError::Resource(PciResourceError::Conflict))
         ));
@@ -325,7 +327,7 @@ mod tests {
                 &mmio,
                 OWNER,
                 bar(0, APERTURE_START, 0x1000),
-                MmioCachePolicy::Uncacheable
+                MmioCachePolicy::Uncacheable,
             )
             .unwrap();
         assert!(lease.is_active());
