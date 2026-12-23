@@ -77,6 +77,11 @@ pub fn unmask_interrupt_vector(_vector: u8) -> bool {
     false
 }
 
+/// LAPIC vector-mask operations are unsupported; no hardware mask writes occur.
+pub fn mask_unmask_counts() -> (u64, u64) {
+    (0, 0)
+}
+
 const EOI_BASE_OFFSET: u64 = 0x0B0;
 /// Spurious Interrupt Vector Register.
 pub const REG_SPURIOUS: u32 = 0x0F0;
