@@ -2466,9 +2466,13 @@ fn validate_mmio_identity_range(
         return Err(MmioPhysicalAddressError::EmptyRange);
     }
     if !(32..=52).contains(&physical_address_bits) {
-        return Err(MmioPhysicalAddressError::UnsupportedAddressWidth(physical_address_bits));
+        return Err(
+            MmioPhysicalAddressError::UnsupportedAddressWidth(physical_address_bits),
+        );
     }
-    let end = base.checked_add(size).ok_or(MmioPhysicalAddressError::AddressOverflow)?;
+    let end = base
+        .checked_add(size)
+        .ok_or(MmioPhysicalAddressError::AddressOverflow)?;
     let physical_limit = 1u64 << physical_address_bits;
     if base >= physical_limit {
         return Err(MmioPhysicalAddressError::OutsidePhysicalAddressWidth {
@@ -2484,7 +2488,9 @@ fn validate_mmio_identity_range(
     }
     for address in [base, end - 1] {
         if x86_64::VirtAddr::try_new(address).is_err() {
-            return Err(MmioPhysicalAddressError::NonCanonicalIdentityAddress(address));
+            return Err(MmioPhysicalAddressError::NonCanonicalIdentityAddress(
+                address,
+            ));
         }
     }
     Ok(())
@@ -2511,8 +2517,12 @@ fn map_mmio_range(
     // Validate the entire requested range before registry mutation or PTE writes.
     let physical_address_bits = max_physical_address_bits()
         .unwrap_or_else(|error| panic!("MMIO MAXPHYADDR discovery failed: {:?}", error));
-    validate_mmio_identity_range(base, size, physical_address_bits)
-        .unwrap_or_else(|error| panic!("MMIO physical range 0x{:X}+0x{:X} rejected: {:?}", base, size, error));
+    validate_mmio_identity_range(base, size, physical_address_bits).unwrap_or_else(|error| {
+        panic!(
+            "MMIO physical range 0x{:X}+0x{:X} rejected: {:?}",
+            base, size, error
+        )
+    });
     let geometry = MmioMappingGeometry::new(base, size)
         .unwrap_or_else(|error| panic!("Invalid MMIO geometry at 0x{:X}: {:?}", base, error));
     let page_count = geometry.mapped_size() / MMIO_GRANULE;
@@ -2531,10 +2541,13 @@ fn map_mmio_range(
             .expect("validated MMIO page address overflow");
         let existing =
             unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
-                .unwrap_or_else(|error| panic!("Invalid MMIO PTE at 0x{:X}: {:?}", page_base, error));
+                .unwrap_or_else(|error| {
+                    panic!("Invalid MMIO PTE at 0x{:X}: {:?}", page_base, error)
+                });
         if let Some(state) = existing {
-            validate_existing_mmio_page(state, page_base)
-                .unwrap_or_else(|error| panic!("Rejected MMIO PTE at 0x{:X}: {:?}", page_base, error));
+            validate_existing_mmio_page(state, page_base).unwrap_or_else(|error| {
+                panic!("Rejected MMIO PTE at 0x{:X}: {:?}", page_base, error)
+            });
             existing_pages.push(page_base);
         }
     }
@@ -2542,7 +2555,12 @@ fn map_mmio_range(
     // Phase 2: reserve the logical range before installing any new PTE.
     let handle = MMIO_MAPPING_REGISTRY
         .register(base, size, MmioCachePolicy::Uncacheable)
-        .unwrap_or_else(|error| panic!("MMIO registry rejected 0x{:X}+0x{:X}: {:?}", base, size, error));
+        .unwrap_or_else(|error| {
+            panic!(
+                "MMIO registry rejected 0x{:X}+0x{:X}: {:?}",
+                base, size, error
+            )
+        });
 
     // Phase 3: install missing pages. Every successful leaf is tracked so a
     // later failure can roll back exactly the PTEs created by this transaction.
@@ -2565,7 +2583,11 @@ fn map_mmio_range(
                 installed_pages.push(page_base);
             }
             Err(error) => {
-                failure = Some(alloc::format!("map_to failed at 0x{:X}: {:?}", page_base, error));
+                failure = Some(alloc::format!(
+                    "map_to failed at 0x{:X}: {:?}",
+                    page_base,
+                    error
+                ));
                 break;
             }
         }
@@ -2575,16 +2597,27 @@ fn map_mmio_range(
         match installed {
             Ok(Some(state)) => {
                 if let Err(error) = validate_existing_mmio_page(state, page_base) {
-                    failure = Some(alloc::format!("new PTE rejected at 0x{:X}: {:?}", page_base, error));
+                    failure = Some(alloc::format!(
+                        "new PTE rejected at 0x{:X}: {:?}",
+                        page_base,
+                        error
+                    ));
                     break;
                 }
             }
             Ok(None) => {
-                failure = Some(alloc::format!("new PTE missing after map_to at 0x{:X}", page_base));
+                failure = Some(alloc::format!(
+                    "new PTE missing after map_to at 0x{:X}",
+                    page_base
+                ));
                 break;
             }
             Err(error) => {
-                failure = Some(alloc::format!("new PTE inspection failed at 0x{:X}: {:?}", page_base, error));
+                failure = Some(alloc::format!(
+                    "new PTE inspection failed at 0x{:X}: {:?}",
+                    page_base,
+                    error
+                ));
                 break;
             }
         }
@@ -2634,14 +2667,20 @@ fn map_mmio_range(
                 if rollback_error.is_none() && existing_pages.is_empty() {
                     if let Err(error) = MMIO_MAPPING_REGISTRY.complete_unmap(reservation.clone()) {
                         let _ = MMIO_MAPPING_REGISTRY.quarantine_unmap(reservation);
-                        panic!("MMIO mapping transaction failed ({}) and registry rollback failed: {:?}", cause, error);
+                        panic!(
+                            "MMIO mapping transaction failed ({}) and registry rollback failed: {:?}",
+                            cause, error
+                        );
                     }
                 } else {
                     let _ = MMIO_MAPPING_REGISTRY.quarantine_unmap(reservation);
                 }
             }
             Err(error) => {
-                panic!("MMIO mapping transaction failed ({}) and registry reservation failed: {:?}", cause, error);
+                panic!(
+                    "MMIO mapping transaction failed ({}) and registry reservation failed: {:?}",
+                    cause, error
+                );
             }
         }
 
@@ -2667,7 +2706,10 @@ mod mmio_physical_address_tests {
     #[test]
     fn maxphyaddr_accepts_last_byte_but_rejects_crossing_range() {
         let limit = 1u64 << 36;
-        assert_eq!(validate_mmio_identity_range(limit - 0x1000, 0x1000, 36), Ok(()));
+        assert_eq!(
+            validate_mmio_identity_range(limit - 0x1000, 0x1000, 36),
+            Ok(())
+        );
         assert_eq!(
             validate_mmio_identity_range(limit - 0x1000, 0x1001, 36),
             Err(MmioPhysicalAddressError::OutsidePhysicalAddressWidth {
@@ -2694,7 +2736,9 @@ mod mmio_physical_address_tests {
         let address = 1u64 << 47;
         assert_eq!(
             validate_mmio_identity_range(address, 0x1000, 48),
-            Err(MmioPhysicalAddressError::NonCanonicalIdentityAddress(address))
+            Err(MmioPhysicalAddressError::NonCanonicalIdentityAddress(
+                address
+            ))
         );
     }
 
