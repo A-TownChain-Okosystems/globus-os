@@ -56,6 +56,10 @@ pub enum MmioOperationRegionError {
     Registry(MmioRegistryError),
 }
 
+// Keep the workspace unsafe-code lint enabled everywhere except this narrow
+// platform safety boundary. Implementors must uphold the documented MMIO
+// pointer, range, and lifetime invariants.
+#[allow(unsafe_code)]
 /// Platform access backend. Implementations must access only the supplied
 /// offset and width; the OperationRegion validates both before calling it.
 ///
@@ -68,10 +72,6 @@ pub enum MmioOperationRegionError {
 /// dereference the window: construction can fail before the registry lease is
 /// acquired, and on normal drop the backend is destroyed immediately before
 /// the lease is released.
-// This trait is the narrow safety boundary for platform MMIO backends: implementors
-// must uphold the pointer/range/lifetime invariants documented below. Keep the
-// workspace unsafe-code lint enabled everywhere else.
-#[allow(unsafe_code)]
 pub unsafe trait MmioOperationRegionAccess {
     /// Reads one little-endian device register value.
     fn read(&self, offset: u64, width: MmioOperationWidth) -> u64;
