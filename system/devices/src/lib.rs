@@ -1,8 +1,8 @@
 //! Isolated device-service registry and hardware contracts.
 //!
-//! `no_std` ab 07.11.2026: Diese Schicht ist ein Vertrag, kein Dienst. Der
+//! no_std ab 07.11.2026: Diese Schicht ist ein Vertrag, kein Dienst. Der
 //! Service Space (no_std) haengt daran, und ein std-Crate haette ihn vom
-//! Bare-Metal-Ziel ausgeschlossen (`can't find crate for std`). Tests duerfen
+//! Bare-Metal-Ziel ausgeschlossen (can't find crate for std). Tests duerfen
 //! weiter std benutzen.
 #![cfg_attr(not(test), no_std)]
 
@@ -48,6 +48,8 @@ pub mod nvme_mmio;
 pub mod pci;
 /// Groessenermittlung einer BAR ueber den Konfigurationsvertrag.
 pub mod pci_bar_probe;
+/// PCI Capability-Listen und read-only Parsing.
+pub mod pci_capability;
 /// Ressourcenverwaltung der PCI-BARs.
 pub mod pci_resource;
 /// Erkannte Geraete und Treiberbindung.
