@@ -256,14 +256,14 @@ mod tests {
         let mut coordinator = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
         let mmio = SynchronizedMmioMappingRegistry::new();
         let port = PciBar { index: 0, kind: BarKind::Io, base: 0xC000, size: 0x100, prefetchable: false };
-        assert_eq!(
+        assert!(matches!(
             coordinator.register(&mmio, OWNER, port, MmioCachePolicy::Uncacheable),
             Err(PciBarMappingError::PortIoUnsupported)
-        );
-        assert_eq!(
+        ));
+        assert!(matches!(
             coordinator.register(&mmio, OWNER, bar(0, APERTURE_START, 0x1000), MmioCachePolicy::WriteCombining),
             Err(PciBarMappingError::UnsupportedCachePolicy)
-        );
+        ));
         assert_eq!(coordinator.reservation_count(), 0);
         assert!(mmio.is_empty());
     }
