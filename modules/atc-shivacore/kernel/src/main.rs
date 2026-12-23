@@ -14,6 +14,7 @@
 
 extern crate alloc;
 
+mod acpi_memory;
 mod allocator;
 mod framebuffer;
 mod gdt;
@@ -1738,6 +1739,11 @@ fn validate_acpi_boot_tables(
     boot_info: &BootInfo,
     physical_memory_offset: u64,
 ) -> Result<(usize, Option<shivacore::madt::MadtSummary>, Option<u64>), &'static str> {
+    let physical_memory = crate::acpi_memory::AcpiPhysicalMemory::new(
+        physical_memory_offset,
+        &boot_info.memory_regions,
+    )
+    .map_err(|_| "invalid ACPI physical-memory direct-map configuration")?;
     const RSDP_V1_LEN: usize = 20;
     const RSDP_V2_MIN_LEN: usize = 36;
     const MAX_RSDP_LEN: usize = 4096;
@@ -1748,7 +1754,7 @@ fn validate_acpi_boot_tables(
         .rsdp_addr
         .into_option()
         .ok_or("bootloader did not provide an RSDP address")?;
-    let rsdp_v1 = read_physical(boot_info, physical_memory_offset, rsdp_address, RSDP_V1_LEN)?;
+    let rsdp_v1 = physical_memory.read(rsdp_address, RSDP_V1_LEN).map_err(|_| "RSDP physical read rejected")?;
     if &rsdp_v1[0..8] != b"RSD PTR " {
         return Err("invalid RSDP signature");
     }
@@ -1758,18 +1764,13 @@ fn validate_acpi_boot_tables(
 
     let revision = rsdp_v1[15];
     let (root_address, root_signature) = if revision >= 2 {
-        let prefix = read_physical(
-            boot_info,
-            physical_memory_offset,
-            rsdp_address,
-            RSDP_V2_MIN_LEN,
-        )?;
+        let prefix = physical_memory.read(rsdp_address, RSDP_V2_MIN_LEN).map_err(|_| "RSDP v2 prefix read rejected")?;
         let rsdp_length =
             u32::from_le_bytes([prefix[20], prefix[21], prefix[22], prefix[23]]) as usize;
         if !(RSDP_V2_MIN_LEN..=MAX_RSDP_LEN).contains(&rsdp_length) {
             return Err("RSDP extended length is outside supported bounds");
         }
-        let extended = read_physical(boot_info, physical_memory_offset, rsdp_address, rsdp_length)?;
+        let extended = physical_memory.read(rsdp_address, rsdp_length).map_err(|_| "RSDP v2 read rejected")?;
         if !acpi_checksum_valid(extended) {
             return Err("invalid RSDP extended checksum");
         }
@@ -1798,17 +1799,12 @@ fn validate_acpi_boot_tables(
     if root_address == 0 {
         return Err("RSDP contains a null root-table address");
     }
-    let root_header = read_physical(
-        boot_info,
-        physical_memory_offset,
-        root_address,
-        SDT_HEADER_LEN,
-    )?;
+    let root_header = physical_memory.read(root_address, SDT_HEADER_LEN).map_err(|_| "ACPI root header read rejected")?;
     if &root_header[0..4] != root_signature {
         return Err("root-table signature does not match RSDP revision");
     }
     let root_length = sdt_length(root_header, MAX_SDT_LEN)?;
-    let root_table = read_physical(boot_info, physical_memory_offset, root_address, root_length)?;
+    let root_table = physical_memory.read(root_address, root_length).map_err(|_| "ACPI root table read rejected")?;
     if !acpi_checksum_valid(root_table) {
         return Err("root-table checksum invalid");
     }
@@ -1836,9 +1832,9 @@ fn validate_acpi_boot_tables(
         if address == 0 {
             return Err("root table contains a null child-table address");
         }
-        let header = read_physical(boot_info, physical_memory_offset, address, SDT_HEADER_LEN)?;
+        let header = physical_memory.read(address, SDT_HEADER_LEN).map_err(|_| "ACPI child header read rejected")?;
         let length = sdt_length(header, MAX_SDT_LEN)?;
-        let table = read_physical(boot_info, physical_memory_offset, address, length)?;
+        let table = physical_memory.read(address, length).map_err(|_| "ACPI child table read rejected")?;
         if !acpi_checksum_valid(table) {
             return Err("referenced ACPI table checksum invalid");
         }
@@ -1873,33 +1869,6 @@ fn sdt_length(header: &[u8], maximum: usize) -> Result<usize, &'static str> {
 
 fn acpi_checksum_valid(bytes: &[u8]) -> bool {
     bytes.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)) == 0
-}
-
-fn read_physical(
-    boot_info: &BootInfo,
-    physical_memory_offset: u64,
-    physical_address: u64,
-    length: usize,
-) -> Result<&'static [u8], &'static str> {
-    let end = physical_address
-        .checked_add(length as u64)
-        .ok_or("physical ACPI address overflow")?;
-    if !boot_info
-        .memory_regions
-        .iter()
-        .any(|region| region.start <= physical_address && end <= region.end)
-    {
-        return Err("ACPI bytes are outside a single reported physical-memory region");
-    }
-    let virtual_address = physical_memory_offset
-        .checked_add(physical_address)
-        .ok_or("ACPI virtual address overflow")?;
-    let virtual_address = x86_64::VirtAddr::try_new(virtual_address)
-        .map_err(|_| "ACPI virtual address is non-canonical")?;
-    // SAFETY: the bootloader maps physical memory at physical_memory_offset.
-    // The complete read range is checked against one firmware memory-map region
-    // and all lengths are bounded by the RSDP/SDT limits above.
-    Ok(unsafe { core::slice::from_raw_parts(virtual_address.as_ptr(), length) })
 }
 
 #[alloc_error_handler]
