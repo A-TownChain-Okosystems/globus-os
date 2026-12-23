@@ -132,6 +132,9 @@ impl PciResourceManager {
     fn from_aperture_records(
         mut apertures: Vec<PciAperture>,
     ) -> Result<Self, PciResourceError> {
+        if apertures.is_empty() {
+            return Err(PciResourceError::NoApertures);
+        }
         if apertures.iter().any(|a| a.start > a.end_inclusive) {
             return Err(PciResourceError::InvalidAperture);
         }
@@ -583,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn acpi_constructor_uses_only_explicit_memory_producer_ranges() {
+    fn acpi_constructor_uses_explicit_producers_and_legacy_address_windows() {
         let range = |kind, producer, start| ResourceRange {
             kind,
             minimum: start,
