@@ -100,8 +100,10 @@ impl Drop for MmioMappingLease<'_> {
 pub struct MmioOperationRegion<'a, A: MmioOperationRegionAccess> {
     physical_base: u64,
     size: u64,
-    _lease: MmioMappingLease<'a>,
+    // Fields are dropped in declaration order: drop the backend before
+    // releasing the registry lease so backend destruction cannot race unmap.
     access: A,
+    _lease: MmioMappingLease<'a>,
 }
 
 impl<'a, A: MmioOperationRegionAccess> MmioOperationRegion<'a, A> {
@@ -126,8 +128,8 @@ impl<'a, A: MmioOperationRegionAccess> MmioOperationRegion<'a, A> {
         Ok(Self {
             physical_base,
             size,
-            _lease: MmioMappingLease { registry, handle },
             access,
+            _lease: MmioMappingLease { registry, handle },
         })
     }
 
