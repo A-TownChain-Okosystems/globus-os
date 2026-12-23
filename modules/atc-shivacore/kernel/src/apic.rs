@@ -1,15 +1,14 @@
 // Copyright (c) 2026 Michael Wroblewski / ShivaCore / A-TownChain-Okosystems. All Rights Reserved.
 // ─────────────────────────────────────────────────────────────────────────
-// SC-006 REQ-SC006-03 — LAPIC-Registerschicht (Hardware-Seite der Maskierung)
+// LAPIC register access: EOI/ISR on LAPIC; external masking belongs to IOAPIC GSI.
 // Kernel Layer | Chain-ID 658467
 //
-// `irq::IrqTable` haelt fest, ob eine Line maskiert ist. Diese Schicht setzt
-// die Maske tatsaechlich: pro Zustellung wird der Vektor im Interrupt-Enable-
-// Register gesperrt, nach dem ACK per EOI quittiert und wieder freigegeben.
+// The LAPIC owns local in-service state and EOI acknowledgement. It has no
+// per-vector mask bitmap: external source masking is performed by the IOAPIC
+// redirection entry selected through the kernel's GSI routing table.
 //
-// Die MMIO-Zugriffe laufen ueber `ApicRegisters`, damit die Registerlogik ohne
-// Hardware pruefbar ist. Der reale Zugriff (Mapping von LAPIC_DEFAULT_BASE)
-// ist noch nicht angebunden; ein QEMU-Bootlauf steht weiterhin aus.
+// Register semantics remain testable through `ApicRegisters`; the live EOI
+// pointer is published only while a permanent MMIO registry lease is held.
 // ─────────────────────────────────────────────────────────────────────────
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
