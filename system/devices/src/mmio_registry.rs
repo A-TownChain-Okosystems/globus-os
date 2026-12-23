@@ -153,8 +153,18 @@ impl MmioMappingRegistry {
         Ok(handle)
     }
 
-    /// Acquires an active-use reference.
-    pub fn acquire(&mut self, handle: MmioMappingHandle) -> Result<(), MmioRegistryError> {
+    /// Acquires an active-use reference for a physical subrange of a mapping.
+    ///
+    /// The requested range must be wholly contained in the original registered
+    /// logical range and use the same cache policy. This prevents a caller from
+    /// pairing a valid handle with an unrelated physical pointer.
+    pub fn acquire_range(
+        &mut self,
+        handle: MmioMappingHandle,
+        physical_base: u64,
+        size: u64,
+        cache_policy: MmioCachePolicy,
+    ) -> Result<(), MmioRegistryError> {
         let record = self
             .records
             .iter_mut()
@@ -163,11 +173,43 @@ impl MmioMappingRegistry {
         if record.reservation_id.is_some() {
             return Err(MmioRegistryError::UnmapInProgress);
         }
+        if record.cache_policy != cache_policy {
+            return Err(MmioRegistryError::CachePolicyConflict);
+        }
+        let requested_end = physical_base
+            .checked_add(size)
+            .filter(|_| size != 0)
+            .ok_or(MmioRegistryError::InvalidGeometry)?;
+        let registered_end = record
+            .geometry
+            .physical_base()
+            .checked_add(record.geometry.size())
+            .ok_or(MmioRegistryError::InvalidGeometry)?;
+        if physical_base < record.geometry.physical_base() || requested_end > registered_end {
+            return Err(MmioRegistryError::InvalidGeometry);
+        }
         record.active_users = record
             .active_users
             .checked_add(1)
             .ok_or(MmioRegistryError::CounterOverflow)?;
         Ok(())
+    }
+
+    /// Acquires an active-use reference without narrowing the registered range.
+    ///
+    /// Prefer acquire_range when a caller will access only a subrange.
+    pub fn acquire(&mut self, handle: MmioMappingHandle) -> Result<(), MmioRegistryError> {
+        let record = self
+            .records
+            .iter()
+            .find(|record| record.handle == handle)
+            .ok_or(MmioRegistryError::UnknownHandle)?;
+        self.acquire_range(
+            handle,
+            record.geometry.physical_base(),
+            record.geometry.size(),
+            record.cache_policy,
+        )
     }
 
     /// Releases one active-use reference.
@@ -348,7 +390,19 @@ impl SynchronizedMmioMappingRegistry {
     ) -> Result<MmioMappingHandle, MmioRegistryError> {
         self.inner.lock().register(base, size, policy)
     }
-    /// Acquires an active-use reference.
+    /// Acquires an active-use reference for a physical subrange.
+    pub fn acquire_range(
+        &self,
+        handle: MmioMappingHandle,
+        physical_base: u64,
+        size: u64,
+        policy: MmioCachePolicy,
+    ) -> Result<(), MmioRegistryError> {
+        self.inner
+            .lock()
+            .acquire_range(handle, physical_base, size, policy)
+    }
+    /// Acquires an active-use reference for the complete registered range.
     pub fn acquire(&self, handle: MmioMappingHandle) -> Result<(), MmioRegistryError> {
         self.inner.lock().acquire(handle)
     }
