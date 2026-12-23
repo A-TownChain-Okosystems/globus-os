@@ -934,20 +934,20 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                     );
                 }
             }
-            let masks_before = crate::interrupts::GSI_MASK_SUCCESSES
-                .load(core::sync::atomic::Ordering::Acquire);
-            let unmasks_before = crate::interrupts::GSI_UNMASK_SUCCESSES
-                .load(core::sync::atomic::Ordering::Acquire);
+            let masks_before =
+                crate::interrupts::GSI_MASK_SUCCESSES.load(core::sync::atomic::Ordering::Acquire);
+            let unmasks_before =
+                crate::interrupts::GSI_UNMASK_SUCCESSES.load(core::sync::atomic::Ordering::Acquire);
             let failures_before = crate::interrupts::GSI_MASK_FAILURES
                 .load(core::sync::atomic::Ordering::Acquire)
                 + crate::interrupts::GSI_UNMASK_FAILURES
                     .load(core::sync::atomic::Ordering::Acquire);
             let apic_probe = measure_ticks(PROBE_TICKS);
             let apic_delta = apic_probe.map(|(tsc, _)| tsc);
-            let masks_after = crate::interrupts::GSI_MASK_SUCCESSES
-                .load(core::sync::atomic::Ordering::Acquire);
-            let unmasks_after = crate::interrupts::GSI_UNMASK_SUCCESSES
-                .load(core::sync::atomic::Ordering::Acquire);
+            let masks_after =
+                crate::interrupts::GSI_MASK_SUCCESSES.load(core::sync::atomic::Ordering::Acquire);
+            let unmasks_after =
+                crate::interrupts::GSI_UNMASK_SUCCESSES.load(core::sync::atomic::Ordering::Acquire);
             let failures_after = crate::interrupts::GSI_MASK_FAILURES
                 .load(core::sync::atomic::Ordering::Acquire)
                 + crate::interrupts::GSI_UNMASK_FAILURES
@@ -2508,9 +2508,9 @@ fn validate_mmio_identity_range(
         return Err(MmioPhysicalAddressError::EmptyRange);
     }
     if !(32..=52).contains(&physical_address_bits) {
-        return Err(
-            MmioPhysicalAddressError::UnsupportedAddressWidth(physical_address_bits),
-        );
+        return Err(MmioPhysicalAddressError::UnsupportedAddressWidth(
+            physical_address_bits,
+        ));
     }
     let end = base
         .checked_add(size)
@@ -2590,10 +2590,9 @@ fn map_mmio_range(
             .page_base()
             .checked_add(index * MMIO_GRANULE)
             .ok_or_else(|| MmioMapError::preflight("MMIO page address overflow".into()))?;
-        let existing = unsafe {
-            inspect_mmio_pte(physical_memory_offset, page_table_root, page_base)
-        }
-        .map_err(|error| {
+        let existing =
+            unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
+                .map_err(|error| {
             MmioMapError::preflight(alloc::format!(
                 "invalid MMIO PTE at 0x{:X}: {:?}",
                 page_base,
@@ -2727,11 +2726,8 @@ fn map_mmio_range(
         match MMIO_MAPPING_REGISTRY.reserve_unmap(handle) {
             Ok(reservation) => {
                 if rollback_error.is_none() && existing_pages.is_empty() {
-                    if let Err(error) =
-                        MMIO_MAPPING_REGISTRY.complete_unmap(reservation.clone())
-                    {
-                        let quarantine =
-                            MMIO_MAPPING_REGISTRY.quarantine_unmap(reservation);
+                    if let Err(error) = MMIO_MAPPING_REGISTRY.complete_unmap(reservation.clone()) {
+                        let quarantine = MMIO_MAPPING_REGISTRY.quarantine_unmap(reservation);
                         quarantined = quarantine.is_ok();
                         rollback_error = Some(alloc::format!(
                             "registry rollback failed: {:?}; quarantine result: {:?}",
