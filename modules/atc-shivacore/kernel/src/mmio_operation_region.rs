@@ -3,6 +3,8 @@
 use core::ptr::{NonNull, read_volatile, write_volatile};
 use core::sync::atomic::compiler_fence;
 
+use x86_64::VirtAddr;
+
 use globus_devices::mmio::MmioCachePolicy;
 use globus_devices::mmio_operation_region::{
     MmioOperationRegion, MmioOperationRegionAccess, MmioOperationRegionError,
@@ -19,6 +21,10 @@ pub(crate) enum VolatileMmioAccessError {
     NullBase,
     /// The window is empty or cannot be represented by the kernel pointer width.
     InvalidSize,
+    /// The complete virtual range is not canonical or crosses a canonical-address boundary.
+    InvalidVirtualRange,
+    /// The virtual mapping base does not equal the registered physical base.
+    IdentityMismatch,
 }
 
 /// Volatile access to an identity-mapped MMIO window.
@@ -38,21 +44,32 @@ impl VolatileMmioAccess {
     /// mapping for the lifetime of the resulting OperationRegion. The caller
     /// must hold or immediately acquire the matching registry lease before
     /// performing any access.
-    unsafe fn new(base: *mut u8, size: u64) -> Result<Self, VolatileMmioAccessError> {
+    unsafe fn new(base: VirtAddr, size: u64) -> Result<Self, VolatileMmioAccessError> {
         if size == 0 {
             return Err(VolatileMmioAccessError::InvalidSize);
         }
         let size = usize::try_from(size).map_err(|_| VolatileMmioAccessError::InvalidSize)?;
-        let base = NonNull::new(base).ok_or(VolatileMmioAccessError::NullBase)?;
+        let last = base
+            .as_u64()
+            .checked_add((size as u64).saturating_sub(1))
+            .ok_or(VolatileMmioAccessError::InvalidVirtualRange)?;
+        VirtAddr::try_new(last).map_err(|_| VolatileMmioAccessError::InvalidVirtualRange)?;
+        // A single MMIO window must stay entirely within one canonical half
+        // of the x86-64 virtual address space; crossing the canonical hole is
+        // rejected even if both endpoints happen to be representable.
+        if (base.as_u64() >> 47) != (last >> 47) {
+            return Err(VolatileMmioAccessError::InvalidVirtualRange);
+        }
+        let pointer = base.as_mut_ptr::<u8>();
+        let base = NonNull::new(pointer).ok_or(VolatileMmioAccessError::NullBase)?;
         Ok(Self { base, size })
     }
 
     fn pointer(&self, offset: u64) -> *mut u8 {
-        let offset = usize::try_from(offset).expect("validated MMIO offset fits usize");
-        assert!(offset < self.size, "validated MMIO offset is inside the window");
-        // The region's bounds check proves offset < size. The mapping lease
-        // prevents page-table teardown until the region is dropped.
-        unsafe { self.base.as_ptr().add(offset) }
+        // MmioOperationRegion validates offset and width before every backend
+        // call. wrapping_add avoids imposing Rust allocation provenance on a
+        // device mapping; the unsafe constructor contract governs dereference.
+        self.base.as_ptr().wrapping_add(offset as usize)
     }
 }
 
@@ -112,12 +129,18 @@ pub(crate) unsafe fn from_registered_mapping<'a>(
     registry: &'a SynchronizedMmioMappingRegistry,
     handle: MmioMappingHandle,
     physical_base: u64,
+    mapped_base: VirtAddr,
     size: u64,
 ) -> Result<
     MmioOperationRegion<'a, VolatileMmioAccess>,
     VolatileMmioAccessErrorOrRegion,
 > {
-    let access = unsafe { VolatileMmioAccess::new(physical_base as *mut u8, size) }
+    if mapped_base.as_u64() != physical_base {
+        return Err(VolatileMmioAccessErrorOrRegion::Backend(
+            VolatileMmioAccessError::IdentityMismatch,
+        ));
+    }
+    let access = unsafe { VolatileMmioAccess::new(mapped_base, size) }
         .map_err(VolatileMmioAccessErrorOrRegion::Backend)?;
     // The pointer is only stored at this point. No pointer arithmetic or
     // volatile access occurs until MmioOperationRegion::new has acquired the
