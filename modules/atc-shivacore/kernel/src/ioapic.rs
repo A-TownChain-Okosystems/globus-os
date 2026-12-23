@@ -100,7 +100,10 @@ impl RedirectionEntry {
 /// Registerzugriff auf ein gemapptes IOAPIC-MMIO-Fenster. Volatil, weil die
 /// Hardware die Werte hinter dem Rücken des Compilers ändert.
 pub struct MappedRegisters {
-    base: *mut u32,
+    // Store the virtual address as an integer so the register accessor can be
+    // owned by the kernel's synchronized controller registry. The mapping
+    // lease must outlive this value.
+    base: usize,
 }
 
 impl MappedRegisters {
@@ -108,17 +111,17 @@ impl MappedRegisters {
     /// `base` muss auf ein gemapptes IOAPIC-Fenster zeigen (mindestens bis
     /// Byte-Offset 0x10, also Index 4).
     pub unsafe fn new(base: *mut u32) -> Self {
-        Self { base }
+        Self { base: base as usize }
     }
 }
 
 impl IoApicRegisters for MappedRegisters {
     fn read(&self, register: u32) -> u32 {
-        unsafe { core::ptr::read_volatile(self.base.add((register / 4) as usize)) }
+        unsafe { core::ptr::read_volatile((self.base as *mut u32).add((register / 4) as usize)) }
     }
 
     fn write(&mut self, register: u32, value: u32) {
-        unsafe { core::ptr::write_volatile(self.base.add((register / 4) as usize), value) }
+        unsafe { core::ptr::write_volatile((self.base as *mut u32).add((register / 4) as usize), value) }
     }
 }
 
@@ -166,6 +169,14 @@ impl<M: IoApicRegisters> IoApic<M> {
     /// Anzahl der Einträge in der Redirection-Tabelle.
     pub fn max_entries(&self) -> u32 {
         self.max_entries
+    }
+
+    /// Returns whether this controller owns the supplied global system interrupt.
+    pub fn handles_gsi(&self, gsi: u32) -> bool {
+        match gsi.checked_sub(self.gsi_base) {
+            Some(index) => index < self.max_entries,
+            None => false,
+        }
     }
 
     /// Untere GSI, die dieser IOAPIC bedient.
@@ -284,6 +295,15 @@ mod ioapic_tests {
                 self.regs.insert(self.selected, value);
             }
         }
+    }
+
+    #[test]
+    fn gsi_range_is_checked_without_underflow_or_overflow() {
+        let apic = IoApic::new(FakeIoApic::new(), 32);
+        assert!(!apic.handles_gsi(31));
+        assert!(apic.handles_gsi(32));
+        assert!(apic.handles_gsi(35));
+        assert!(!apic.handles_gsi(36));
     }
 
     #[test]

@@ -333,13 +333,11 @@ mod sc006_lapic_masking {
     }
 
     #[test]
-    fn ack_releases_the_vector_only_after_eoi() {
+    fn lapic_eoi_does_not_claim_to_mask_an_external_vector() {
         let mut apic = apic();
-        apic.mask(33).unwrap();
-        // ACK-Reihenfolge nach SC-006: EOI, dann Maske loesen.
         apic.eoi();
-        assert!(apic.is_masked(33).unwrap(), "Maske haelt bis zum Freigeben");
-        apic.unmask(33).unwrap();
-        assert!(!apic.is_masked(33).unwrap());
+        assert_eq!(apic.mask(33), Err(ApicError::UnsupportedMasking));
+        assert_eq!(apic.unmask(33), Err(ApicError::UnsupportedMasking));
+        assert_eq!(apic.is_masked(33), Err(ApicError::UnsupportedMasking));
     }
 }

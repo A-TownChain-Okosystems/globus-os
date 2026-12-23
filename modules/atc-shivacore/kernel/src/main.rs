@@ -713,13 +713,19 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 },
                 info.gsi_base,
             );
+            let ioapic_id = ioapic.id();
+            let ioapic_version = ioapic.version();
+            let ioapic_gsi_base = ioapic.gsi_base();
+            let ioapic_entries = ioapic.max_entries();
             serial_println!(
                 "ShivaCore: IOAPIC id={} version=0x{:X} gsi_base={} entries={}",
-                ioapic.id(),
-                ioapic.version(),
-                ioapic.gsi_base(),
-                ioapic.max_entries()
+                ioapic_id,
+                ioapic_version,
+                ioapic_gsi_base,
+                ioapic_entries
             );
+            crate::interrupts::install_ioapic_controller(ioapic, ioapic_window.handle)
+                .unwrap_or_else(|error| panic!("IOAPIC controller install failed: {}", error));
 
             // IRQ 0 (PIT) auf seine GSI abbilden: die MADT-Overrides entscheiden,
             // nicht die Annahme GSI == IRQ.
@@ -758,7 +764,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 }
             );
             let entry = shivacore::ioapic::RedirectionEntry::fixed(timer_vector, lapic.id());
-            match ioapic.set_redirection_entry(timer_gsi, entry) {
+            match crate::interrupts::set_ioapic_redirection_entry(timer_gsi, entry) {
                 Ok(read_back) => {
                     serial_println!(
                         "ShivaCore: IOAPIC GSI {} -> Vektor 0x{:X} programmiert (maskiert={}, Ruecklesung={})",
@@ -819,7 +825,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                     let mut keyboard_entry =
                         shivacore::ioapic::RedirectionEntry::fixed(route.vector, lapic.id());
                     keyboard_entry.masked = false;
-                    match ioapic.set_redirection_entry(route.gsi, keyboard_entry) {
+                    match crate::interrupts::set_ioapic_redirection_entry(route.gsi, keyboard_entry) {
                         Ok(read_back) => {
                             serial_println!(
                                 "ShivaCore: Tastatur auf IOAPIC: GSI {} -> Vektor {:#X}, maskiert={}",
@@ -870,7 +876,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             let mut armed = entry;
             armed.vector = timer_route.vector;
             armed.masked = false;
-            match ioapic.set_redirection_entry(timer_gsi, armed) {
+            match crate::interrupts::set_ioapic_redirection_entry(timer_gsi, armed) {
                 Ok(read_back) => {
                     serial_println!(
                         "ShivaCore: Zustellung auf IOAPIC umgestellt: GSI {} -> Vektor 0x{:X}, maskiert={}",

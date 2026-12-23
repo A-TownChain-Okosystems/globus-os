@@ -7,6 +7,7 @@
 use crate::gdt;
 use crate::serial_println;
 use core::arch::global_asm;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use lazy_static::lazy_static;
 use libshivacore::CapabilityHandle;
@@ -49,6 +50,90 @@ lazy_static! {
     /// auch zum ersten Mal initialisiert), danach greift nur der IRQ-Pfad zu.
     static ref DEVICE_ROUTES: Mutex<shivacore::irq_routing::IrqRouting> =
         Mutex::new(shivacore::irq_routing::IrqRouting::new());
+
+    /// IOAPIC controllers and their permanent MMIO leases. The lease is kept
+    /// for the entire lifetime of every route that can reach the controller.
+    static ref IOAPIC_CONTROLLERS: Mutex<Vec<InstalledIoApic>> =
+        Mutex::new(Vec::new());
+}
+
+/// One IOAPIC controller whose MMIO mapping is pinned by the registry.
+struct InstalledIoApic {
+    controller: shivacore::ioapic::IoApic<shivacore::ioapic::MappedRegisters>,
+    _mapping_handle: globus_devices::mmio_registry::MmioMappingHandle,
+}
+
+/// Installs an IOAPIC after its MMIO mapping has been registered and leased.
+/// Overlapping GSI ranges are rejected so a vector can resolve to exactly one
+/// physical controller.
+pub fn install_ioapic_controller(
+    controller: shivacore::ioapic::IoApic<shivacore::ioapic::MappedRegisters>,
+    mapping_handle: globus_devices::mmio_registry::MmioMappingHandle,
+) -> Result<(), &'static str> {
+    if mapping_handle.id() == 0 {
+        return Err("IOAPIC mapping handle is invalid");
+    }
+    let start = controller.gsi_base();
+    let end = start
+        .checked_add(controller.max_entries())
+        .ok_or("IOAPIC GSI range overflows")?;
+    let mut controllers = IOAPIC_CONTROLLERS.lock();
+    for installed in controllers.iter() {
+        let other_start = installed.controller.gsi_base();
+        let other_end = other_start
+            .checked_add(installed.controller.max_entries())
+            .ok_or("registered IOAPIC GSI range overflows")?;
+        if start < other_end && other_start < end {
+            return Err("IOAPIC GSI range overlaps an installed controller");
+        }
+    }
+    controllers.push(InstalledIoApic {
+        controller,
+        _mapping_handle: mapping_handle,
+    });
+    Ok(())
+}
+
+/// Programs a route through the controller registry, never through a
+/// temporary local MMIO object.
+pub fn set_ioapic_redirection_entry(
+    gsi: u32,
+    entry: shivacore::ioapic::RedirectionEntry,
+) -> Result<shivacore::ioapic::RedirectionEntry, shivacore::ioapic::IoApicError> {
+    let mut controllers = IOAPIC_CONTROLLERS.lock();
+    let installed = controllers
+        .iter_mut()
+        .find(|installed| installed.controller.handles_gsi(gsi))
+        .ok_or(shivacore::ioapic::IoApicError::GsiOutOfRange)?;
+    installed.controller.set_redirection_entry(gsi, entry)
+}
+
+/// Masks an external interrupt at its IOAPIC GSI redirection entry.
+fn mask_ioapic_gsi(gsi: u32) -> Result<(), shivacore::apic::ApicError> {
+    let mut controllers = IOAPIC_CONTROLLERS.lock();
+    let installed = controllers
+        .iter_mut()
+        .find(|installed| installed.controller.handles_gsi(gsi))
+        .ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
+    installed
+        .controller
+        .mask(gsi)
+        .map(|_| ())
+        .map_err(|_| shivacore::apic::ApicError::UnsupportedMasking)
+}
+
+/// Unmasks an external interrupt at its IOAPIC GSI redirection entry.
+fn unmask_ioapic_gsi(gsi: u32) -> Result<(), shivacore::apic::ApicError> {
+    let mut controllers = IOAPIC_CONTROLLERS.lock();
+    let installed = controllers
+        .iter_mut()
+        .find(|installed| installed.controller.handles_gsi(gsi))
+        .ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
+    installed
+        .controller
+        .unmask(gsi)
+        .map(|_| ())
+        .map_err(|_| shivacore::apic::ApicError::UnsupportedMasking)
 }
 
 /// Traegt eine Line mit vorgegebenem Vektor ein (Timer, dessen Vektor im IDT steht).
@@ -92,22 +177,18 @@ impl shivacore::irq_bridge::IrqMasking for KernelMasking {
         if !(32..=255).contains(&vector) {
             return Err(shivacore::apic::ApicError::ReservedVector);
         }
-        if shivacore::apic::mask_interrupt_vector(vector as u8) {
-            Ok(())
-        } else {
-            Err(shivacore::apic::ApicError::UnsupportedMasking)
-        }
+        let route = line_for_vector(vector as u8)
+            .ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
+        mask_ioapic_gsi(route.gsi)
     }
 
     fn unmask_vector(&mut self, vector: u32) -> Result<(), shivacore::apic::ApicError> {
         if !(32..=255).contains(&vector) {
             return Err(shivacore::apic::ApicError::ReservedVector);
         }
-        if shivacore::apic::unmask_interrupt_vector(vector as u8) {
-            Ok(())
-        } else {
-            Err(shivacore::apic::ApicError::UnsupportedMasking)
-        }
+        let route = line_for_vector(vector as u8)
+            .ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
+        unmask_ioapic_gsi(route.gsi)
     }
 }
 
