@@ -164,7 +164,7 @@ fn with_command_decode_disabled<A: PciConfigAccess, T>(
 
 /// Measures a BAR while preventing the function from decoding the transient
 /// all-ones address and from initiating bus-master DMA.
-fn probe_bar_with_decode_disabled<A: PciConfigAccess>(
+pub fn probe_bar<A: PciConfigAccess>(
     access: &mut A,
     address: PciAddress,
     index: u8,
@@ -193,7 +193,7 @@ fn probe_bar_with_decode_disabled<A: PciConfigAccess>(
 /// werden kann, [`BarProbeError::Invalid`], wenn die ermittelte Beschreibung die
 /// bestehende Validierung nicht besteht, und [`BarProbeError::Access`], wenn ein
 /// Konfigurationszugriff scheitert.
-pub fn probe_bar<A: PciConfigAccess>(
+fn probe_bar_with_decode_disabled<A: PciConfigAccess>(
     access: &mut A,
     address: PciAddress,
     index: u8,
