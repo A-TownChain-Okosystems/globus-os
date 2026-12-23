@@ -12,6 +12,8 @@ use alloc::string::String;
 
 /// ACPI-Tabellen und ihre Pruefsummen.
 pub mod acpi;
+/// Validated resource descriptors returned by evaluated ACPI _CRS methods.
+pub mod acpi_resources;
 /// Umleitungstabelle des IO-APIC.
 pub mod apic;
 /// Blockgeraete, Geometrie und Auftraege.
