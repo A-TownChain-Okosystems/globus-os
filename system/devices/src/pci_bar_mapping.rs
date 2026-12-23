@@ -402,4 +402,36 @@ mod tests {
             .complete_release(&mmio, &mut lease, reservation)
             .unwrap();
     }
+    #[test]
+    fn rejects_a_lease_from_another_registry_instance() {
+        let mut owner_registry =
+            PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
+        let other_registry =
+            PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
+        let mmio = SynchronizedMmioMappingRegistry::new();
+        let mut lease = owner_registry
+            .register(
+                &mmio,
+                OWNER,
+                bar(0, APERTURE_START, 0x1000),
+                MmioCachePolicy::Uncacheable,
+            )
+            .unwrap();
+
+        assert_eq!(
+            other_registry.begin_release(&mmio, &mut lease),
+            Err(PciBarMappingError::RegistryMismatch)
+        );
+        assert!(lease.is_active());
+        assert_eq!(
+            mmio.reserve_unmap(lease.mapping_handle()),
+            Err(MmioRegistryError::ActiveUsers)
+        );
+
+        let reservation = owner_registry.begin_release(&mmio, &mut lease).unwrap();
+        owner_registry
+            .complete_release(&mmio, &mut lease, reservation)
+            .unwrap();
+    }
+
 }
