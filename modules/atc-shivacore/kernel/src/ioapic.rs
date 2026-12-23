@@ -111,7 +111,9 @@ impl MappedRegisters {
     /// `base` muss auf ein gemapptes IOAPIC-Fenster zeigen (mindestens bis
     /// Byte-Offset 0x10, also Index 4).
     pub unsafe fn new(base: *mut u32) -> Self {
-        Self { base: base as usize }
+        Self {
+            base: base as usize,
+        }
     }
 }
 
@@ -121,7 +123,9 @@ impl IoApicRegisters for MappedRegisters {
     }
 
     fn write(&mut self, register: u32, value: u32) {
-        unsafe { core::ptr::write_volatile((self.base as *mut u32).add((register / 4) as usize), value) }
+        unsafe {
+            core::ptr::write_volatile((self.base as *mut u32).add((register / 4) as usize), value)
+        }
     }
 }
 

@@ -177,8 +177,8 @@ impl shivacore::irq_bridge::IrqMasking for KernelMasking {
         if !(32..=255).contains(&vector) {
             return Err(shivacore::apic::ApicError::ReservedVector);
         }
-        let route = line_for_vector(vector as u8)
-            .ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
+        let route =
+            line_for_vector(vector as u8).ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
         mask_ioapic_gsi(route.gsi)
     }
 

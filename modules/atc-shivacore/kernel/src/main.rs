@@ -825,7 +825,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                     let mut keyboard_entry =
                         shivacore::ioapic::RedirectionEntry::fixed(route.vector, lapic.id());
                     keyboard_entry.masked = false;
-                    match crate::interrupts::set_ioapic_redirection_entry(route.gsi, keyboard_entry) {
+                    match crate::interrupts::set_ioapic_redirection_entry(route.gsi, keyboard_entry)
+                    {
                         Ok(read_back) => {
                             serial_println!(
                                 "ShivaCore: Tastatur auf IOAPIC: GSI {} -> Vektor {:#X}, maskiert={}",
