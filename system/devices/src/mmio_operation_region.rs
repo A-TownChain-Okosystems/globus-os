@@ -254,14 +254,14 @@ mod tests {
             .unwrap();
         assert_eq!(region.read(1, MmioOperationWidth::Dword), Ok(0x1234_5678));
         region.write(5, MmioOperationWidth::Byte, 0xA5).unwrap();
-        region.write(6, MmioOperationWidth::Word, 0xBEEF).unwrap();
+        region.write(7, MmioOperationWidth::Word, 0xBEEF).unwrap();
         region
-            .write(8, MmioOperationWidth::Qword, 0x1122_3344_5566_7788)
+            .write(13, MmioOperationWidth::Qword, 0x1122_3344_5566_7788)
             .unwrap();
         assert_eq!(region.read(5, MmioOperationWidth::Byte), Ok(0xA5));
-        assert_eq!(region.read(6, MmioOperationWidth::Word), Ok(0xBEEF));
+        assert_eq!(region.read(7, MmioOperationWidth::Word), Ok(0xBEEF));
         assert_eq!(
-            region.read(8, MmioOperationWidth::Qword),
+            region.read(13, MmioOperationWidth::Qword),
             Ok(0x1122_3344_5566_7788)
         );
     }
@@ -304,7 +304,7 @@ mod tests {
             Err(MmioOperationRegionError::MisalignedAccess)
         );
         assert_eq!(
-            region.read(SIZE - 2, MmioOperationWidth::Dword),
+            region.read(SIZE - 3, MmioOperationWidth::Dword),
             Err(MmioOperationRegionError::OutOfBounds)
         );
         assert_eq!(
