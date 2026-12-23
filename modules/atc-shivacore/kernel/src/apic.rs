@@ -29,11 +29,20 @@ pub const REG_EOI: u32 = 0x0B0;
 static DELIVERY_VIA_APIC: AtomicBool = AtomicBool::new(false);
 /// Basis des gemappten LAPIC-Fensters fuer die Bestaetigung im IRQ-Pfad.
 static EOI_BASE: AtomicU64 = AtomicU64::new(0);
+/// Registry identity whose permanent active-use lease protects the EOI mapping.
+static EOI_MAPPING_HANDLE_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Stellt den Bestaetigungsweg auf den Local APIC um. Muss erfolgen, bevor der
 /// IOAPIC-Eintrag freigegeben wird, sonst bleibt der erste Interrupt haengen.
-pub fn switch_acknowledge_to_apic(mapped_base: u64) {
+pub fn switch_acknowledge_to_apic(
+    mapped_base: u64,
+    mapping_handle: globus_devices::mmio_registry::MmioMappingHandle,
+) {
+    // The caller must acquire and retain a permanent registry lease before
+    // publishing this handle. The boot path intentionally never releases it
+    // while interrupts can still enter the EOI path.
     EOI_BASE.store(mapped_base, Ordering::Release);
+    EOI_MAPPING_HANDLE_ID.store(mapping_handle.id(), Ordering::Release);
     DELIVERY_VIA_APIC.store(true, Ordering::Release);
 }
 
@@ -53,8 +62,9 @@ pub fn acknowledge_interrupt() {
     if !acknowledges_via_apic() {
         return;
     }
+    let handle_id = EOI_MAPPING_HANDLE_ID.load(Ordering::Acquire);
     let base = EOI_BASE.load(Ordering::Acquire);
-    if base == 0 {
+    if handle_id == 0 || base == 0 {
         return;
     }
     // SAFETY: base stammt aus dem gemappten LAPIC-Fenster (map_mmio_page) und
