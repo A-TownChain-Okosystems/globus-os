@@ -10,6 +10,7 @@
 
 use core::cell::RefCell;
 
+use globus_devices::acpi_resources::parse_resource_template;
 use globus_devices::pci::{BarKind, PciAddress, PciConfigAccess, PciError};
 use globus_devices::pci_bar_probe::probe_bars;
 use globus_devices::pci_resource::PciResourceManager;
@@ -165,7 +166,25 @@ fn probed_bars_are_reserved_without_hardware() {
     assert_eq!(bars[1].index, 2);
     assert_eq!(bars[1].size, 0x1000);
 
-    let mut resources = PciResourceManager::new(0xFE00_0000, 0xFFFF_0000).expect("Fenster");
+    // PCI root-bridge _CRS: a QWord memory descriptor. ACPI 6.6 ignores
+    // General Flags bit 0 for QWord descriptors; in this context it remains
+    // a host-bridge aperture rather than being misclassified as a consumer.
+    let mut crs = vec![0x8a, 43, 0];
+    crs.extend_from_slice(&[0, 1, 0]);
+    for value in [
+        0u64,
+        0xFE00_0000,
+        0xFFFE_FFFF,
+        0,
+        0x01FF_0000,
+    ] {
+        crs.extend_from_slice(&value.to_le_bytes());
+    }
+    crs.extend_from_slice(&[0x79, 0]);
+    let ranges = parse_resource_template(&crs).expect("PCI-Root-Bridge-_CRS");
+    assert_eq!(ranges[0].producer, None);
+    let mut resources = PciResourceManager::from_acpi_resources(&ranges)
+        .expect("validierte PCI-Host-Bridge-Aperture");
     for bar in &bars {
         resources.reserve(FUNCTION, *bar).expect("Reservierung");
     }
