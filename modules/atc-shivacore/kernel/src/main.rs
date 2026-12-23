@@ -304,6 +304,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             &MMIO_MAPPING_REGISTRY,
             lapic_window.handle,
             lapic_window.address.as_u64(),
+            lapic_window.address,
             lapic_window.size,
         )
     }
