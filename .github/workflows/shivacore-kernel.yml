@@ -14,6 +14,8 @@ on:
     paths:
       - "modules/atc-shivacore/kernel/**"
       - "modules/atc-shivacore/boot/**"
+      - "system/devices/**"
+      - "scripts/qemu_boot.sh"
       - "Cargo.toml"
       - ".github/workflows/shivacore-kernel.yml"
   workflow_dispatch:
