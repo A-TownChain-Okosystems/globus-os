@@ -2676,16 +2676,18 @@ fn map_mmio_range(
             for &page_base in installed_pages.iter().rev() {
                 let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
                 match mapper.unmap(page) {
-                    Ok((frame, flush)) if frame.start_address().as_u64() == page_base => {
+                    Ok((frame, flush)) => {
+                        // unmap has already changed the PTE: always consume the
+                        // flush token, even when the returned frame is unexpected.
                         flush.flush();
-                    }
-                    Ok((frame, _)) => {
-                        rollback_error = Some(alloc::format!(
-                            "rollback frame mismatch at 0x{:X}: got 0x{:X}",
-                            page_base,
-                            frame.start_address().as_u64()
-                        ));
-                        break;
+                        if frame.start_address().as_u64() != page_base {
+                            rollback_error = Some(alloc::format!(
+                                "rollback frame mismatch at 0x{:X}: got 0x{:X}",
+                                page_base,
+                                frame.start_address().as_u64()
+                            ));
+                            break;
+                        }
                     }
                     Err(error) => {
                         rollback_error = Some(alloc::format!(
@@ -2711,22 +2713,29 @@ fn map_mmio_range(
                     if let Err(error) =
                         MMIO_MAPPING_REGISTRY.complete_unmap(reservation.clone())
                     {
-                        let _ = MMIO_MAPPING_REGISTRY.quarantine_unmap(reservation);
-                        quarantined = true;
+                        let quarantine =
+                            MMIO_MAPPING_REGISTRY.quarantine_unmap(reservation);
+                        quarantined = quarantine.is_ok();
                         rollback_error = Some(alloc::format!(
-                            "registry rollback failed: {:?}",
-                            error
+                            "registry rollback failed: {:?}; quarantine result: {:?}",
+                            error,
+                            quarantine
                         ));
                     }
                 } else {
-                    let _ = MMIO_MAPPING_REGISTRY.quarantine_unmap(reservation);
-                    quarantined = true;
+                    let quarantine = MMIO_MAPPING_REGISTRY.quarantine_unmap(reservation);
+                    quarantined = quarantine.is_ok();
+                    if let Err(error) = quarantine {
+                        rollback_error = Some(alloc::format!(
+                            "could not quarantine partial mapping: {:?}",
+                            error
+                        ));
+                    }
                 }
             }
             Err(error) => {
-                quarantined = true;
                 rollback_error = Some(alloc::format!(
-                    "registry reservation failed: {:?}",
+                    "registry reservation failed; mapping record remains registered but not quarantined: {:?}",
                     error
                 ));
             }
