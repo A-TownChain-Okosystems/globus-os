@@ -7,12 +7,9 @@ use x86_64::VirtAddr;
 
 use globus_devices::mmio::MmioCachePolicy;
 use globus_devices::mmio_operation_region::{
-    MmioOperationRegion, MmioOperationRegionAccess, MmioOperationRegionError,
-    MmioOperationWidth,
+    MmioOperationRegion, MmioOperationRegionAccess, MmioOperationRegionError, MmioOperationWidth,
 };
-use globus_devices::mmio_registry::{
-    MmioMappingHandle, SynchronizedMmioMappingRegistry,
-};
+use globus_devices::mmio_registry::{MmioMappingHandle, SynchronizedMmioMappingRegistry};
 
 /// Failure while constructing the x86-64 volatile access backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,12 +78,8 @@ unsafe impl MmioOperationRegionAccess for VolatileMmioAccess {
         let pointer = self.pointer(offset);
         match width {
             MmioOperationWidth::Byte => u64::from(unsafe { read_volatile(pointer) }),
-            MmioOperationWidth::Word => {
-                u64::from(unsafe { read_volatile(pointer.cast::<u16>()) })
-            }
-            MmioOperationWidth::Dword => {
-                u64::from(unsafe { read_volatile(pointer.cast::<u32>()) })
-            }
+            MmioOperationWidth::Word => u64::from(unsafe { read_volatile(pointer.cast::<u16>()) }),
+            MmioOperationWidth::Dword => u64::from(unsafe { read_volatile(pointer.cast::<u32>()) }),
             MmioOperationWidth::Qword => unsafe { read_volatile(pointer.cast::<u64>()) },
         }
     }
@@ -95,15 +88,13 @@ unsafe impl MmioOperationRegionAccess for VolatileMmioAccess {
         let pointer = self.pointer(offset);
         match width {
             MmioOperationWidth::Byte => unsafe { write_volatile(pointer, value as u8) },
-            MmioOperationWidth::Word => {
-                unsafe { write_volatile(pointer.cast::<u16>(), value as u16) }
-            }
-            MmioOperationWidth::Dword => {
-                unsafe { write_volatile(pointer.cast::<u32>(), value as u32) }
-            }
-            MmioOperationWidth::Qword => {
-                unsafe { write_volatile(pointer.cast::<u64>(), value) }
-            }
+            MmioOperationWidth::Word => unsafe {
+                write_volatile(pointer.cast::<u16>(), value as u16)
+            },
+            MmioOperationWidth::Dword => unsafe {
+                write_volatile(pointer.cast::<u32>(), value as u32)
+            },
+            MmioOperationWidth::Qword => unsafe { write_volatile(pointer.cast::<u64>(), value) },
         }
     }
 
@@ -131,10 +122,7 @@ pub(crate) unsafe fn from_registered_mapping<'a>(
     physical_base: u64,
     mapped_base: VirtAddr,
     size: u64,
-) -> Result<
-    MmioOperationRegion<'a, VolatileMmioAccess>,
-    VolatileMmioAccessErrorOrRegion,
-> {
+) -> Result<MmioOperationRegion<'a, VolatileMmioAccess>, VolatileMmioAccessErrorOrRegion> {
     if mapped_base.as_u64() != physical_base {
         return Err(VolatileMmioAccessErrorOrRegion::Backend(
             VolatileMmioAccessError::IdentityMismatch,
