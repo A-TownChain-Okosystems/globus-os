@@ -104,9 +104,9 @@ for marker in "LAPIC OperationRegion lease/read OK" \
 done
 
 gsi_line="$(grep 'IOAPIC GSI regression:' "$LOG" | tail -n 1)"
-gsi_masks="$(sed -n 's/.* masks=\\([0-9][0-9]*\\).*/\\1/p' <<<"$gsi_line")"
-gsi_unmasks="$(sed -n 's/.* unmasks=\\([0-9][0-9]*\\).*/\\1/p' <<<"$gsi_line")"
-gsi_failures="$(sed -n 's/.* failures=\\([0-9][0-9]*\\).*/\\1/p' <<<"$gsi_line")"
+gsi_masks="$(sed -n 's/.* masks=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+gsi_unmasks="$(sed -n 's/.* unmasks=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+gsi_failures="$(sed -n 's/.* failures=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
 [[ "${gsi_masks:-0}" -ge 40 ]] || die "IOAPIC GSI mask count below 40: ${gsi_masks:-missing}"
 [[ "${gsi_unmasks:-0}" -ge 40 ]] || die "IOAPIC GSI unmask count below 40: ${gsi_unmasks:-missing}"
 [[ "${gsi_failures:-1}" -eq 0 ]] || die "IOAPIC GSI mask/unmask failures: ${gsi_failures:-missing}"
