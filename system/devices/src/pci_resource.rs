@@ -622,6 +622,28 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn extended_acpi_attributes_survive_aperture_construction() {
+        let range = ResourceRange {
+            kind: ResourceKind::Memory,
+            minimum: 0x8000,
+            maximum: 0x8fff,
+            translation_offset: 0,
+            length: 0x1000,
+            general_flags: Some(0),
+            type_specific_flags: Some(0),
+            producer: Some(true),
+            type_specific_attributes: Some(0x3),
+        };
+        let manager = PciResourceManager::from_acpi_resources(&[range]).unwrap();
+        assert_eq!(manager.apertures()[0].type_specific_flags, Some(0));
+        assert_eq!(
+            manager.apertures()[0].type_specific_attributes,
+            Some(0x3)
+        );
+    }
+
     #[test]
     fn legacy_memory_to_io_translation_is_not_a_pci_mmio_aperture() {
         let translated = ResourceRange {
