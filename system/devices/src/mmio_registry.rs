@@ -7,7 +7,7 @@
 use alloc::vec::Vec;
 use spin::Mutex;
 
-use crate::mmio::{MmioCachePolicy, MmioMappingGeometry, MMIO_GRANULE};
+use crate::mmio::{MMIO_GRANULE, MmioCachePolicy, MmioMappingGeometry};
 
 /// Opaque identity for one registered MMIO mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -15,7 +15,9 @@ pub struct MmioMappingHandle(u64);
 
 impl MmioMappingHandle {
     /// Stable identifier useful for diagnostics.
-    pub const fn id(self) -> u64 { self.0 }
+    pub const fn id(self) -> u64 {
+        self.0
+    }
 }
 
 /// Lifecycle or consistency failure.
@@ -33,13 +35,19 @@ pub enum MmioRegistryError {
 
 /// Physical pages that are no longer covered after a committed unregister.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MmioUnmapPlan { pages: Vec<u64> }
+pub struct MmioUnmapPlan {
+    pages: Vec<u64>,
+}
 
 impl MmioUnmapPlan {
     /// Page bases no longer covered by any registered mapping.
-    pub fn pages(&self) -> &[u64] { &self.pages }
+    pub fn pages(&self) -> &[u64] {
+        &self.pages
+    }
     /// True when another registered mapping still owns every page.
-    pub fn is_empty(&self) -> bool { self.pages.is_empty() }
+    pub fn is_empty(&self) -> bool {
+        self.pages.is_empty()
+    }
 }
 
 /// Capability proving that an unmap operation owns an exclusive reservation.
@@ -52,11 +60,17 @@ pub struct MmioUnmapReservation {
 
 impl MmioUnmapReservation {
     /// Mapping being released.
-    pub const fn handle(&self) -> MmioMappingHandle { self.handle }
+    pub const fn handle(&self) -> MmioMappingHandle {
+        self.handle
+    }
     /// Pages that the backend must remove and TLB-invalidate before commit.
-    pub fn pages(&self) -> &[u64] { self.plan.pages() }
+    pub fn pages(&self) -> &[u64] {
+        self.plan.pages()
+    }
     /// True when another registration continues to cover all pages.
-    pub fn is_empty(&self) -> bool { self.plan.is_empty() }
+    pub fn is_empty(&self) -> bool {
+        self.plan.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -77,18 +91,28 @@ pub struct MmioMappingRegistry {
 }
 
 impl Default for MmioMappingRegistry {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MmioMappingRegistry {
     /// Creates an empty registry.
     pub const fn new() -> Self {
-        Self { next_handle: 1, next_reservation: 1, records: Vec::new() }
+        Self {
+            next_handle: 1,
+            next_reservation: 1,
+            records: Vec::new(),
+        }
     }
 
     /// Registers a physical range and returns its unique lifecycle handle.
-    pub fn register(&mut self, physical_base: u64, size: u64, cache_policy: MmioCachePolicy)
-        -> Result<MmioMappingHandle, MmioRegistryError> {
+    pub fn register(
+        &mut self,
+        physical_base: u64,
+        size: u64,
+        cache_policy: MmioCachePolicy,
+    ) -> Result<MmioMappingHandle, MmioRegistryError> {
         let geometry = MmioMappingGeometry::new(physical_base, size)
             .map_err(|_| MmioRegistryError::InvalidGeometry)?;
         let end = geometry.page_base() + geometry.mapped_size();
@@ -106,31 +130,43 @@ impl MmioMappingRegistry {
         }
 
         let id = self.next_handle;
-        self.next_handle = self.next_handle.checked_add(1)
+        self.next_handle = self
+            .next_handle
+            .checked_add(1)
             .ok_or(MmioRegistryError::CounterOverflow)?;
         let handle = MmioMappingHandle(id);
         self.records.push(MappingRecord {
-            handle, geometry, cache_policy, active_users: 0, reservation_id: None,
+            handle,
+            geometry,
+            cache_policy,
+            active_users: 0,
+            reservation_id: None,
         });
         Ok(handle)
     }
 
     /// Acquires an active-use reference.
     pub fn acquire(&mut self, handle: MmioMappingHandle) -> Result<(), MmioRegistryError> {
-        let record = self.records.iter_mut()
+        let record = self
+            .records
+            .iter_mut()
             .find(|record| record.handle == handle)
             .ok_or(MmioRegistryError::UnknownHandle)?;
         if record.reservation_id.is_some() {
             return Err(MmioRegistryError::UnmapInProgress);
         }
-        record.active_users = record.active_users.checked_add(1)
+        record.active_users = record
+            .active_users
+            .checked_add(1)
             .ok_or(MmioRegistryError::CounterOverflow)?;
         Ok(())
     }
 
     /// Releases one active-use reference.
     pub fn release_user(&mut self, handle: MmioMappingHandle) -> Result<(), MmioRegistryError> {
-        let record = self.records.iter_mut()
+        let record = self
+            .records
+            .iter_mut()
             .find(|record| record.handle == handle)
             .ok_or(MmioRegistryError::UnknownHandle)?;
         if record.active_users == 0 {
@@ -145,30 +181,44 @@ impl MmioMappingRegistry {
     /// The reservation blocks new users and overlapping registrations until
     /// complete_unmap or abort_unmap is called. The backend must release the
     /// registry lock before editing page tables or invalidating TLB entries.
-    pub fn reserve_unmap(&mut self, handle: MmioMappingHandle)
-        -> Result<MmioUnmapReservation, MmioRegistryError> {
-        let index = self.records.iter().position(|record| record.handle == handle)
+    pub fn reserve_unmap(
+        &mut self,
+        handle: MmioMappingHandle,
+    ) -> Result<MmioUnmapReservation, MmioRegistryError> {
+        let index = self
+            .records
+            .iter()
+            .position(|record| record.handle == handle)
             .ok_or(MmioRegistryError::UnknownHandle)?;
         let record = self.records[index];
-        if record.active_users != 0 { return Err(MmioRegistryError::ActiveUsers); }
-        if record.reservation_id.is_some() { return Err(MmioRegistryError::UnmapInProgress); }
+        if record.active_users != 0 {
+            return Err(MmioRegistryError::ActiveUsers);
+        }
+        if record.reservation_id.is_some() {
+            return Err(MmioRegistryError::UnmapInProgress);
+        }
 
         // Do not reserve overlapping records concurrently. Otherwise both
         // reservations could omit their shared pages and leak the final PTE.
         let record_start = record.geometry.page_base();
         let record_end = record_start + record.geometry.mapped_size();
-        let overlapping_reservation = self.records.iter().enumerate().any(|(other_index, other)| {
-            if other_index == index || other.reservation_id.is_none() { return false; }
-            let other_start = other.geometry.page_base();
-            let other_end = other_start + other.geometry.mapped_size();
-            record_start < other_end && other_start < record_end
-        });
+        let overlapping_reservation =
+            self.records.iter().enumerate().any(|(other_index, other)| {
+                if other_index == index || other.reservation_id.is_none() {
+                    return false;
+                }
+                let other_start = other.geometry.page_base();
+                let other_end = other_start + other.geometry.mapped_size();
+                record_start < other_end && other_start < record_end
+            });
         if overlapping_reservation {
             return Err(MmioRegistryError::UnmapInProgress);
         }
 
         let reservation_id = self.next_reservation;
-        self.next_reservation = self.next_reservation.checked_add(1)
+        self.next_reservation = self
+            .next_reservation
+            .checked_add(1)
             .ok_or(MmioRegistryError::CounterOverflow)?;
 
         let start = record.geometry.page_base();
@@ -177,28 +227,40 @@ impl MmioMappingRegistry {
         let mut page = start;
         while page < end {
             let still_covered = self.records.iter().enumerate().any(|(other_index, other)| {
-                if other_index == index { return false; }
+                if other_index == index {
+                    return false;
+                }
                 let other_start = other.geometry.page_base();
                 let other_end = other_start + other.geometry.mapped_size();
                 page >= other_start && page < other_end
             });
-            if !still_covered { pages.push(page); }
+            if !still_covered {
+                pages.push(page);
+            }
             page += MMIO_GRANULE;
         }
 
         self.records[index].reservation_id = Some(reservation_id);
         Ok(MmioUnmapReservation {
-            handle, reservation_id, plan: MmioUnmapPlan { pages },
+            handle,
+            reservation_id,
+            plan: MmioUnmapPlan { pages },
         })
     }
 
     /// Commits a reservation after PTE removal and TLB invalidation succeeded.
-    pub fn complete_unmap(&mut self, reservation: MmioUnmapReservation)
-        -> Result<MmioUnmapPlan, MmioRegistryError> {
-        let index = self.records.iter().position(|record| record.handle == reservation.handle)
+    pub fn complete_unmap(
+        &mut self,
+        reservation: MmioUnmapReservation,
+    ) -> Result<MmioUnmapPlan, MmioRegistryError> {
+        let index = self
+            .records
+            .iter()
+            .position(|record| record.handle == reservation.handle)
             .ok_or(MmioRegistryError::InvalidReservation)?;
         if self.records[index].reservation_id != Some(reservation.reservation_id)
-            || self.records[index].active_users != 0 {
+            || self.records[index].active_users != 0
+        {
             return Err(MmioRegistryError::InvalidReservation);
         }
         self.records.remove(index);
@@ -206,9 +268,13 @@ impl MmioMappingRegistry {
     }
 
     /// Cancels an incomplete hardware unmap and restores the active state.
-    pub fn abort_unmap(&mut self, reservation: MmioUnmapReservation)
-        -> Result<(), MmioRegistryError> {
-        let record = self.records.iter_mut()
+    pub fn abort_unmap(
+        &mut self,
+        reservation: MmioUnmapReservation,
+    ) -> Result<(), MmioRegistryError> {
+        let record = self
+            .records
+            .iter_mut()
             .find(|record| record.handle == reservation.handle)
             .ok_or(MmioRegistryError::InvalidReservation)?;
         if record.reservation_id != Some(reservation.reservation_id) {
@@ -219,9 +285,13 @@ impl MmioMappingRegistry {
     }
 
     /// Number of registered windows.
-    pub fn len(&self) -> usize { self.records.len() }
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
     /// Whether no mappings are registered.
-    pub fn is_empty(&self) -> bool { self.records.is_empty() }
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
 }
 
 /// Spin-locked registry for concurrent kernel callers.
@@ -229,15 +299,25 @@ impl MmioMappingRegistry {
 /// Metadata transitions are serialized. The lock is released before page-table
 /// edits/TLB invalidation; the reservation preserves exclusion across that phase.
 #[derive(Debug, Default)]
-pub struct SynchronizedMmioMappingRegistry { inner: Mutex<MmioMappingRegistry> }
+pub struct SynchronizedMmioMappingRegistry {
+    inner: Mutex<MmioMappingRegistry>,
+}
 
 impl SynchronizedMmioMappingRegistry {
     /// Creates an empty synchronized registry.
-    pub const fn new() -> Self { Self { inner: Mutex::new(MmioMappingRegistry::new()) } }
+    pub const fn new() -> Self {
+        Self {
+            inner: Mutex::new(MmioMappingRegistry::new()),
+        }
+    }
 
     /// Registers a physical range.
-    pub fn register(&self, base: u64, size: u64, policy: MmioCachePolicy)
-        -> Result<MmioMappingHandle, MmioRegistryError> {
+    pub fn register(
+        &self,
+        base: u64,
+        size: u64,
+        policy: MmioCachePolicy,
+    ) -> Result<MmioMappingHandle, MmioRegistryError> {
         self.inner.lock().register(base, size, policy)
     }
     /// Acquires an active-use reference.
@@ -249,24 +329,31 @@ impl SynchronizedMmioMappingRegistry {
         self.inner.lock().release_user(handle)
     }
     /// Starts phase one and returns the exclusive reservation.
-    pub fn reserve_unmap(&self, handle: MmioMappingHandle)
-        -> Result<MmioUnmapReservation, MmioRegistryError> {
+    pub fn reserve_unmap(
+        &self,
+        handle: MmioMappingHandle,
+    ) -> Result<MmioUnmapReservation, MmioRegistryError> {
         self.inner.lock().reserve_unmap(handle)
     }
     /// Commits phase two after page-table and TLB operations succeed.
-    pub fn complete_unmap(&self, reservation: MmioUnmapReservation)
-        -> Result<MmioUnmapPlan, MmioRegistryError> {
+    pub fn complete_unmap(
+        &self,
+        reservation: MmioUnmapReservation,
+    ) -> Result<MmioUnmapPlan, MmioRegistryError> {
         self.inner.lock().complete_unmap(reservation)
     }
     /// Aborts an incomplete hardware unmap.
-    pub fn abort_unmap(&self, reservation: MmioUnmapReservation)
-        -> Result<(), MmioRegistryError> {
+    pub fn abort_unmap(&self, reservation: MmioUnmapReservation) -> Result<(), MmioRegistryError> {
         self.inner.lock().abort_unmap(reservation)
     }
     /// Number of registered windows.
-    pub fn len(&self) -> usize { self.inner.lock().len() }
+    pub fn len(&self) -> usize {
+        self.inner.lock().len()
+    }
     /// Whether no windows are registered.
-    pub fn is_empty(&self) -> bool { self.inner.lock().is_empty() }
+    pub fn is_empty(&self) -> bool {
+        self.inner.lock().is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -276,31 +363,52 @@ mod tests {
     #[test]
     fn handles_are_unique_and_unknown_handles_are_rejected() {
         let registry = SynchronizedMmioMappingRegistry::new();
-        let first = registry.register(0x1000, 0x2000, MmioCachePolicy::Uncacheable).unwrap();
-        let second = registry.register(0x8000, 0x1000, MmioCachePolicy::Uncacheable).unwrap();
+        let first = registry
+            .register(0x1000, 0x2000, MmioCachePolicy::Uncacheable)
+            .unwrap();
+        let second = registry
+            .register(0x8000, 0x1000, MmioCachePolicy::Uncacheable)
+            .unwrap();
         assert_ne!(first, second);
-        assert_eq!(registry.reserve_unmap(MmioMappingHandle(999)), Err(MmioRegistryError::UnknownHandle));
+        assert_eq!(
+            registry.reserve_unmap(MmioMappingHandle(999)),
+            Err(MmioRegistryError::UnknownHandle)
+        );
     }
 
     #[test]
     fn overlapping_windows_require_identical_cache_policy() {
         let registry = SynchronizedMmioMappingRegistry::new();
-        registry.register(0x1000, 0x3000, MmioCachePolicy::Uncacheable).unwrap();
+        registry
+            .register(0x1000, 0x3000, MmioCachePolicy::Uncacheable)
+            .unwrap();
         assert_eq!(
             registry.register(0x2000, 0x1000, MmioCachePolicy::WriteCombining),
             Err(MmioRegistryError::CachePolicyConflict)
         );
-        assert!(registry.register(0x2000, 0x1000, MmioCachePolicy::Uncacheable).is_ok());
+        assert!(
+            registry
+                .register(0x2000, 0x1000, MmioCachePolicy::Uncacheable)
+                .is_ok()
+        );
     }
 
     #[test]
     fn active_users_block_reservation_until_released() {
         let registry = SynchronizedMmioMappingRegistry::new();
-        let handle = registry.register(0x4000, 0x2000, MmioCachePolicy::Uncacheable).unwrap();
+        let handle = registry
+            .register(0x4000, 0x2000, MmioCachePolicy::Uncacheable)
+            .unwrap();
         registry.acquire(handle).unwrap();
-        assert_eq!(registry.reserve_unmap(handle), Err(MmioRegistryError::ActiveUsers));
+        assert_eq!(
+            registry.reserve_unmap(handle),
+            Err(MmioRegistryError::ActiveUsers)
+        );
         registry.release_user(handle).unwrap();
-        assert_eq!(registry.release_user(handle), Err(MmioRegistryError::ReferenceUnderflow));
+        assert_eq!(
+            registry.release_user(handle),
+            Err(MmioRegistryError::ReferenceUnderflow)
+        );
         let reservation = registry.reserve_unmap(handle).unwrap();
         assert_eq!(reservation.pages(), &[0x4000, 0x5000]);
         registry.complete_unmap(reservation).unwrap();
@@ -310,9 +418,14 @@ mod tests {
     #[test]
     fn reservation_blocks_new_users_and_overlapping_registrations() {
         let registry = SynchronizedMmioMappingRegistry::new();
-        let handle = registry.register(0x1000, 0x2000, MmioCachePolicy::Uncacheable).unwrap();
+        let handle = registry
+            .register(0x1000, 0x2000, MmioCachePolicy::Uncacheable)
+            .unwrap();
         let reservation = registry.reserve_unmap(handle).unwrap();
-        assert_eq!(registry.acquire(handle), Err(MmioRegistryError::UnmapInProgress));
+        assert_eq!(
+            registry.acquire(handle),
+            Err(MmioRegistryError::UnmapInProgress)
+        );
         assert_eq!(
             registry.register(0x2000, 0x1000, MmioCachePolicy::Uncacheable),
             Err(MmioRegistryError::UnmapInProgress)
@@ -324,21 +437,33 @@ mod tests {
     #[test]
     fn abort_restores_mapping_and_stale_reservation_cannot_commit() {
         let registry = SynchronizedMmioMappingRegistry::new();
-        let handle = registry.register(0x6000, 0x1000, MmioCachePolicy::Uncacheable).unwrap();
+        let handle = registry
+            .register(0x6000, 0x1000, MmioCachePolicy::Uncacheable)
+            .unwrap();
         let reservation = registry.reserve_unmap(handle).unwrap();
         let stale = reservation.clone();
         registry.abort_unmap(reservation).unwrap();
-        assert_eq!(registry.complete_unmap(stale), Err(MmioRegistryError::InvalidReservation));
+        assert_eq!(
+            registry.complete_unmap(stale),
+            Err(MmioRegistryError::InvalidReservation)
+        );
         assert_eq!(registry.len(), 1);
     }
 
     #[test]
     fn overlapping_unmap_reservations_cannot_race_and_leak_shared_pages() {
         let registry = SynchronizedMmioMappingRegistry::new();
-        let first = registry.register(0x9000, 0x3000, MmioCachePolicy::Uncacheable).unwrap();
-        let second = registry.register(0xB000, 0x2000, MmioCachePolicy::Uncacheable).unwrap();
+        let first = registry
+            .register(0x9000, 0x3000, MmioCachePolicy::Uncacheable)
+            .unwrap();
+        let second = registry
+            .register(0xB000, 0x2000, MmioCachePolicy::Uncacheable)
+            .unwrap();
         let first_reservation = registry.reserve_unmap(first).unwrap();
-        assert_eq!(registry.reserve_unmap(second), Err(MmioRegistryError::UnmapInProgress));
+        assert_eq!(
+            registry.reserve_unmap(second),
+            Err(MmioRegistryError::UnmapInProgress)
+        );
         registry.complete_unmap(first_reservation).unwrap();
         let second_reservation = registry.reserve_unmap(second).unwrap();
         assert_eq!(second_reservation.pages(), &[0xB000, 0xC000]);
@@ -348,8 +473,12 @@ mod tests {
     #[test]
     fn overlapping_same_policy_mapping_keeps_shared_pages_mapped() {
         let registry = SynchronizedMmioMappingRegistry::new();
-        let first = registry.register(0x1000, 0x3000, MmioCachePolicy::Uncacheable).unwrap();
-        let second = registry.register(0x3000, 0x2000, MmioCachePolicy::Uncacheable).unwrap();
+        let first = registry
+            .register(0x1000, 0x3000, MmioCachePolicy::Uncacheable)
+            .unwrap();
+        let second = registry
+            .register(0x3000, 0x2000, MmioCachePolicy::Uncacheable)
+            .unwrap();
         let first_reservation = registry.reserve_unmap(first).unwrap();
         assert_eq!(first_reservation.pages(), &[0x1000, 0x2000]);
         registry.complete_unmap(first_reservation).unwrap();

@@ -264,7 +264,14 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     // SC-006 REQ-03: Die LAPIC-Registerschicht an das MMIO-Fenster anbinden.
     // Ohne diesen Schritt blieb `apic.rs` folgenlos.
-    let lapic_address = map_mmio_range(&mut mapper, &mut frame_allocator, phys_mem_offset, boot_cr3_frame.start_address().as_u64(), lapic_base, 0x1000);
+    let lapic_address = map_mmio_range(
+        &mut mapper,
+        &mut frame_allocator,
+        phys_mem_offset,
+        boot_cr3_frame.start_address().as_u64(),
+        lapic_base,
+        0x1000,
+    );
     let mut lapic = unsafe {
         shivacore::apic::LocalApic::new(shivacore::apic::MappedRegisters::new(
             lapic_address.as_u64() as *mut u32,
@@ -680,8 +687,14 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 "ShivaCore: IOAPIC-Mapping base=0x{:X} startet.",
                 info.address
             );
-            let ioapic_base =
-                map_mmio_range(&mut mapper, &mut frame_allocator, phys_mem_offset, boot_cr3_frame.start_address().as_u64(), u64::from(info.address), 0x1000);
+            let ioapic_base = map_mmio_range(
+                &mut mapper,
+                &mut frame_allocator,
+                phys_mem_offset,
+                boot_cr3_frame.start_address().as_u64(),
+                u64::from(info.address),
+                0x1000,
+            );
             serial_println!(
                 "ShivaCore: IOAPIC-Fenster bei 0x{:X}.",
                 ioapic_base.as_u64()
@@ -2054,15 +2067,24 @@ fn decode_mmio_pte_path(
     for level in 0..=usize::from(leaf_level) {
         let entry = entries[level];
         if entry & PRESENT == 0 {
-            return Err(MmioPteError::NonPresentEntry { level: level as u8, raw: entry });
+            return Err(MmioPteError::NonPresentEntry {
+                level: level as u8,
+                raw: entry,
+            });
         }
         writable &= entry & WRITABLE != 0;
         no_execute |= entry & NX != 0;
     }
     let leaf = entries[usize::from(leaf_level)];
     let (physical_address, pat_bit) = match leaf_level {
-        1 => ((leaf & ADDRESS_1G) | (virtual_address & ((1u64 << 30) - 1)), PAT_HUGE),
-        2 => ((leaf & ADDRESS_2M) | (virtual_address & ((1u64 << 21) - 1)), PAT_HUGE),
+        1 => (
+            (leaf & ADDRESS_1G) | (virtual_address & ((1u64 << 30) - 1)),
+            PAT_HUGE,
+        ),
+        2 => (
+            (leaf & ADDRESS_2M) | (virtual_address & ((1u64 << 21) - 1)),
+            PAT_HUGE,
+        ),
         3 => (leaf & ADDRESS_4K, PAT_4K),
         _ => unreachable!(),
     };
@@ -2101,18 +2123,22 @@ unsafe fn inspect_mmio_pte(
     let mut entries = [0u64; 4];
 
     for level in 0..4 {
-        let table_virtual_raw = physical_memory_offset.as_u64()
+        let table_virtual_raw = physical_memory_offset
+            .as_u64()
             .checked_add(table_physical)
             .ok_or(MmioPteError::InvalidTableAddress)?;
-        let table_virtual = VirtAddr::try_new(table_virtual_raw)
-            .map_err(|_| MmioPteError::InvalidTableAddress)?;
-        let entry_pointer = unsafe {
-            (table_virtual.as_u64() as *const u64).add(indices[level])
-        };
+        let table_virtual =
+            VirtAddr::try_new(table_virtual_raw).map_err(|_| MmioPteError::InvalidTableAddress)?;
+        let entry_pointer = unsafe { (table_virtual.as_u64() as *const u64).add(indices[level]) };
         let entry = unsafe { read_volatile(entry_pointer) };
-        if entry == 0 { return Ok(None); }
+        if entry == 0 {
+            return Ok(None);
+        }
         if entry & PRESENT == 0 {
-            return Err(MmioPteError::NonPresentEntry { level: level as u8, raw: entry });
+            return Err(MmioPteError::NonPresentEntry {
+                level: level as u8,
+                raw: entry,
+            });
         }
         entries[level] = entry;
         if level == 0 && entry & HUGE_PAGE != 0 {
@@ -2123,7 +2149,9 @@ unsafe fn inspect_mmio_pte(
             return decode_mmio_pte_path(entries, level as u8, virtual_address).map(Some);
         }
         table_physical = entry & ADDRESS_MASK;
-        if table_physical == 0 { return Err(MmioPteError::InvalidTableAddress); }
+        if table_physical == 0 {
+            return Err(MmioPteError::InvalidTableAddress);
+        }
     }
     Err(MmioPteError::InvalidTableAddress)
 }
@@ -2136,13 +2164,20 @@ fn validate_existing_mmio_page(
 ) -> Result<(), MmioPteError> {
     if state.physical_page_base != expected_page_base {
         return Err(MmioPteError::PhysicalFrameMismatch {
-            expected: expected_page_base, actual: state.physical_page_base,
+            expected: expected_page_base,
+            actual: state.physical_page_base,
         });
     }
-    if !state.writable { return Err(MmioPteError::NotWritable); }
-    if !state.no_execute { return Err(MmioPteError::Executable); }
+    if !state.writable {
+        return Err(MmioPteError::NotWritable);
+    }
+    if !state.no_execute {
+        return Err(MmioPteError::Executable);
+    }
     if state.pat_index != 0 {
-        return Err(MmioPteError::UnsupportedPatIndex { index: state.pat_index });
+        return Err(MmioPteError::UnsupportedPatIndex {
+            index: state.pat_index,
+        });
     }
     Ok(())
 }
@@ -2157,7 +2192,7 @@ fn map_mmio_range(
     base: u64,
     size: u64,
 ) -> x86_64::VirtAddr {
-    use globus_devices::mmio::{MmioMappingGeometry, MMIO_GRANULE};
+    use globus_devices::mmio::{MMIO_GRANULE, MmioMappingGeometry};
     use x86_64::structures::paging::{
         FrameAllocator, Mapper, PageTableFlags, PhysFrame, Size4KiB, page::Page,
     };
@@ -2169,24 +2204,35 @@ fn map_mmio_range(
     let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
 
     for index in 0..page_count {
-        let page_base = geometry.page_base()
+        let page_base = geometry
+            .page_base()
             .checked_add(index * MMIO_GRANULE)
             .expect("MMIO page address overflow");
-        let existing = unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
-            .unwrap_or_else(|error| panic!("Invalid MMIO PTE at 0x{:X}: {:?}", page_base, error));
+        let existing =
+            unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
+                .unwrap_or_else(|error| {
+                    panic!("Invalid MMIO PTE at 0x{:X}: {:?}", page_base, error)
+                });
         if let Some(state) = existing {
-            validate_existing_mmio_page(state, page_base)
-                .unwrap_or_else(|error| panic!("Rejected MMIO PTE at 0x{:X}: {:?}", page_base, error));
+            validate_existing_mmio_page(state, page_base).unwrap_or_else(|error| {
+                panic!("Rejected MMIO PTE at 0x{:X}: {:?}", page_base, error)
+            });
         }
     }
 
     for index in 0..page_count {
-        let page_base = geometry.page_base()
+        let page_base = geometry
+            .page_base()
             .checked_add(index * MMIO_GRANULE)
             .expect("MMIO page address overflow");
-        let existing = unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
-            .unwrap_or_else(|error| panic!("Invalid MMIO PTE at 0x{:X}: {:?}", page_base, error));
-        if existing.is_some() { continue; }
+        let existing =
+            unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
+                .unwrap_or_else(|error| {
+                    panic!("Invalid MMIO PTE at 0x{:X}: {:?}", page_base, error)
+                });
+        if existing.is_some() {
+            continue;
+        }
 
         let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
         let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(page_base));
@@ -2194,11 +2240,15 @@ fn map_mmio_range(
             Ok(flush) => flush.flush(),
             Err(error) => panic!("MMIO mapping at 0x{:X} failed: {:?}", page_base, error),
         }
-        let installed = unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
-            .unwrap_or_else(|error| panic!("Invalid new MMIO PTE at 0x{:X}: {:?}", page_base, error))
-            .expect("MMIO mapping absent after map_to");
-        validate_existing_mmio_page(installed, page_base)
-            .unwrap_or_else(|error| panic!("Rejected new MMIO PTE at 0x{:X}: {:?}", page_base, error));
+        let installed =
+            unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
+                .unwrap_or_else(|error| {
+                    panic!("Invalid new MMIO PTE at 0x{:X}: {:?}", page_base, error)
+                })
+                .expect("MMIO mapping absent after map_to");
+        validate_existing_mmio_page(installed, page_base).unwrap_or_else(|error| {
+            panic!("Rejected new MMIO PTE at 0x{:X}: {:?}", page_base, error)
+        });
     }
     VirtAddr::new(geometry.physical_base())
 }
@@ -2215,7 +2265,12 @@ mod mmio_pte_tests {
     const NX: u64 = 1 << 63;
 
     fn path(leaf: u64) -> [u64; 4] {
-        [PRESENT | WRITABLE, PRESENT | WRITABLE, PRESENT | WRITABLE, leaf]
+        [
+            PRESENT | WRITABLE,
+            PRESENT | WRITABLE,
+            PRESENT | WRITABLE,
+            leaf,
+        ]
     }
 
     #[test]
@@ -2249,7 +2304,8 @@ mod mmio_pte_tests {
         let entries = [
             PRESENT | WRITABLE,
             PRESENT | WRITABLE | HUGE | (1 << 12) | 0x4000_0000,
-            0, 0,
+            0,
+            0,
         ];
         let state = decode_mmio_pte_path(entries, 1, 0x4000_2345).unwrap();
         assert_eq!(state.physical_page_base, 0x4000_2000);

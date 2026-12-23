@@ -366,7 +366,10 @@ mod tests {
 
     #[test]
     fn mmio_mapping_geometry_rejects_empty_and_overflow() {
-        assert_eq!(MmioMappingGeometry::new(0x1000, 0), Err(MmioError::EmptyWindow));
+        assert_eq!(
+            MmioMappingGeometry::new(0x1000, 0),
+            Err(MmioError::EmptyWindow)
+        );
         assert_eq!(
             MmioMappingGeometry::new(u64::MAX - 0x7ff, 0x1000),
             Err(MmioError::InvalidGeometry)
