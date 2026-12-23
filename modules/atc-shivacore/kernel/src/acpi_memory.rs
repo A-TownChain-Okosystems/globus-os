@@ -39,11 +39,7 @@ impl<'a> AcpiPhysicalMemory<'a> {
     }
 
     /// Read a complete firmware range. A read may not cross memory-map regions.
-    pub fn read(
-        &self,
-        physical_address: u64,
-        length: usize,
-    ) -> Result<&'a [u8], AcpiMemoryError> {
+    pub fn read(&self, physical_address: u64, length: usize) -> Result<&'a [u8], AcpiMemoryError> {
         if length == 0 {
             return Err(AcpiMemoryError::InvalidRange);
         }
@@ -82,9 +78,10 @@ mod tests {
         let Some(end) = start.checked_add(length) else {
             return false;
         };
-        length != 0 && regions.iter().any(|(region_start, region_end)| {
-            *region_start <= start && end <= *region_end
-        })
+        length != 0
+            && regions
+                .iter()
+                .any(|(region_start, region_end)| *region_start <= start && end <= *region_end)
     }
 
     #[test]
