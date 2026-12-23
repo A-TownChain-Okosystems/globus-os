@@ -46,6 +46,10 @@ pub static BOOTLOADER_CONFIG: BootloaderConfig = {
     config
 };
 
+/// One canonical registry owns all kernel MMIO mapping lifetimes.
+static MMIO_MAPPING_REGISTRY: globus_devices::mmio_registry::SynchronizedMmioMappingRegistry =
+    globus_devices::mmio_registry::SynchronizedMmioMappingRegistry::new();
+
 entry_point!(kernel_main, config = &BOOTLOADER_CONFIG);
 
 fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
@@ -267,7 +271,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     // SC-006 REQ-03: Die LAPIC-Registerschicht an das MMIO-Fenster anbinden.
     // Ohne diesen Schritt blieb `apic.rs` folgenlos.
-    let lapic_address = map_mmio_range(
+    let lapic_window = map_mmio_range(
         &mut mapper,
         &mut frame_allocator,
         phys_mem_offset,
@@ -276,6 +280,11 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         0x1000,
         mmio_cache_flags,
     );
+    MMIO_MAPPING_REGISTRY
+        .acquire(lapic_window.handle)
+        .unwrap_or_else(|error| panic!("LAPIC MMIO lease failed: {:?}", error));
+    // The LAPIC remains permanently leased while interrupt/EOI paths can use it.
+    let lapic_address = lapic_window.address;
     let mut lapic = unsafe {
         shivacore::apic::LocalApic::new(shivacore::apic::MappedRegisters::new(
             lapic_address.as_u64() as *mut u32,
@@ -691,7 +700,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 "ShivaCore: IOAPIC-Mapping base=0x{:X} startet.",
                 info.address
             );
-            let ioapic_base = map_mmio_range(
+            let ioapic_window = map_mmio_range(
                 &mut mapper,
                 &mut frame_allocator,
                 phys_mem_offset,
@@ -700,6 +709,12 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 0x1000,
                 mmio_cache_flags,
             );
+            MMIO_MAPPING_REGISTRY
+                .acquire(ioapic_window.handle)
+                .unwrap_or_else(|error| panic!("IOAPIC MMIO lease failed: {:?}", error));
+            // The IOAPIC remains leased for as long as programmed routes can
+            // deliver interrupts through its redirection table.
+            let ioapic_base = ioapic_window.address;
             serial_println!(
                 "ShivaCore: IOAPIC-Fenster bei 0x{:X}.",
                 ioapic_base.as_u64()
@@ -2400,6 +2415,14 @@ fn validate_mmio_cache_configuration() -> x86_64::structures::paging::PageTableF
 
 /// Maps an identity-based MMIO range. Existing mappings are validated across
 /// all paging levels; missing pages are installed only after full preflight.
+struct MappedMmioWindow {
+    address: x86_64::VirtAddr,
+    handle: globus_devices::mmio_registry::MmioMappingHandle,
+}
+
+/// Maps and registers an identity-based MMIO range. Registry ownership is
+/// established before page-table changes; callers must acquire a lease before
+/// publishing device access to interrupt or driver paths.
 fn map_mmio_range(
     mapper: &mut x86_64::structures::paging::mapper::OffsetPageTable,
     frame_allocator: &mut crate::memory::BootInfoFrameAllocator,
@@ -2408,8 +2431,12 @@ fn map_mmio_range(
     base: u64,
     size: u64,
     cache_flags: x86_64::structures::paging::PageTableFlags,
-) -> x86_64::VirtAddr {
-    use globus_devices::mmio::{MMIO_GRANULE, MmioMappingGeometry};
+) -> MappedMmioWindow {
+    use globus_devices::mmio::{MMIO_GRANULE, MmioCachePolicy, MmioMappingGeometry};
+
+    let handle = MMIO_MAPPING_REGISTRY
+        .register(base, size, MmioCachePolicy::Uncacheable)
+        .unwrap_or_else(|error| panic!("MMIO registry rejected 0x{:X}+0x{:X}: {:?}", base, size, error));
     use x86_64::structures::paging::{
         FrameAllocator, Mapper, PageTableFlags, PhysFrame, Size4KiB, page::Page,
     };
@@ -2470,7 +2497,10 @@ fn map_mmio_range(
             panic!("Rejected new MMIO PTE at 0x{:X}: {:?}", page_base, error)
         });
     }
-    VirtAddr::new(geometry.physical_base())
+    MappedMmioWindow {
+        address: VirtAddr::new(geometry.physical_base()),
+        handle,
+    }
 }
 
 #[cfg(test)]
