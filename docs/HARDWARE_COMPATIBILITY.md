@@ -4,7 +4,7 @@ title: Hardware Compatibility and Driver Boundary
 version: 0.1.0
 status: proposed
 owner: A-TownChain-Okosystems
-updated: 2026-10-11
+updated: 2026-12-23
 ---
 
 # Hardware Compatibility and Driver Boundary
@@ -136,3 +136,66 @@ Required checks include formatting, build, unit tests, static analysis where con
 - It does not require CUDA or ROCm as mandatory dependencies.
 - It does not move Aurora AI, GPU drivers, or blockchain authority into the ShivaCore TCB.
 - It does not replace ATC standards as the cross-repository normative authority.
+
+
+## 9. KAI-HCL-2027 qualification addendum
+
+**Document key:** KAI-HCL-2027  
+**Status:** qualification policy / targets not yet achieved  
+**Source baseline:** GlobusOS main `249cf66ed273eae84991ebc7238068f2c0f04f87` (2026-12-23)
+
+### 9.1 Qualification classes
+
+Keep the evidence classes separate:
+
+- **SOURCE:** source-level implementation and review at an exact commit.
+- **UNIT/INTEGRATION:** named tests, commands, results and exact source SHA.
+- **CI:** workflow run and required job/step results bound to the same SHA.
+- **QEMU:** virtual machine profile, firmware and device-model hashes, command line, serial log and exit result.
+- **PHYSICAL:** exact machine, motherboard, CPU, RAM, firmware, settings, PCI IDs, peripherals, boot media and logs.
+- **RELEASE:** all required gates plus reviewed evidence for the declared release scope.
+
+Passing one class never silently promotes another. QEMU is not physical hardware qualification.
+
+### 9.2 Required profile identity
+
+Every candidate profile must identify:
+- CPU vendor/family/model/stepping and CPUID signature;
+- motherboard/system model and revision;
+- BIOS/UEFI vendor and firmware version, Secure Boot state and relevant settings;
+- memory topology and installed RAM;
+- PCI vendor/device/subsystem IDs for qualified devices;
+- kernel and boot-artifact SHA-256, source commit SHA and build toolchain;
+- test class, exact command, workflow/run/job/step where applicable;
+- raw logs/artifact references, exit status, reviewer and qualification timestamp;
+- known limitations and requalification trigger.
+
+Missing identity or evidence fields fail closed.
+
+### 9.3 2027 minimum acceptance targets
+
+These are **minimum targets**, not current achievements:
+
+| Metric | Target | Measurement rule |
+|---|---:|---|
+| Known flaky tests | 0 | No known nondeterministic failure without an accepted quarantine record |
+| Required release-gate CI | 100% pass | Every required check must pass on the release candidate SHA |
+| Reproducible release build | 100% | Independent rebuilds match the declared reproducibility policy |
+| P0 release blockers | 0 | No open P0 blocker in the declared release scope |
+| Unaudited unsafe blocks in release scope | 0 | Every unsafe block is documented, invariant-reviewed and covered by tests |
+| Physical E2E configurations | at least 3 | Distinct, fully identified physical profiles; QEMU does not count |
+| DMA negative tests | 100% pass | All defined unauthorized, stale, out-of-range and teardown cases pass |
+| Storage recovery tests | 100% pass | All defined crash/fault/recovery cases pass |
+| Release E2E paths | 100% verified | Every declared release path has exact-SHA evidence and reviewer acceptance |
+
+### 9.4 Qualification and expiry rules
+
+- A source change affecting a qualified path invalidates the prior exact-SHA qualification until rerun.
+- Firmware, device revision, BIOS settings, driver/backend, build toolchain or test-harness changes require impact analysis and may require requalification.
+- A single model passing does not qualify its vendor family.
+- A missing artifact, mismatched SHA, skipped required check or unreviewed failure yields BLOCKED, not VERIFIED.
+- VERIFIED applies only to the exact hardware profile, software SHA and evidence set recorded.
+
+### 9.5 Current known boundary
+
+This addendum does not assert that three physical systems have been qualified. It does not convert the current QEMU baseline into physical support. All unproven device families remain SPECIFIED, PLANNED, UNTESTED or BLOCKED according to their actual evidence.
