@@ -48,15 +48,25 @@ pub struct PciBarMappingLease {
 
 impl PciBarMappingLease {
     /// PCI function that owns this BAR.
-    pub const fn owner(&self) -> PciAddress { self.owner }
+    pub const fn owner(&self) -> PciAddress {
+        self.owner
+    }
     /// Validated BAR descriptor.
-    pub const fn bar(&self) -> PciBar { self.bar }
+    pub const fn bar(&self) -> PciBar {
+        self.bar
+    }
     /// PCI resource reservation identifier.
-    pub const fn reservation_id(&self) -> ReservationId { self.reservation_id }
+    pub const fn reservation_id(&self) -> ReservationId {
+        self.reservation_id
+    }
     /// Canonical MMIO registry handle used by the page-table backend.
-    pub const fn mapping_handle(&self) -> MmioMappingHandle { self.mapping_handle }
+    pub const fn mapping_handle(&self) -> MmioMappingHandle {
+        self.mapping_handle
+    }
     /// Whether this lease still owns an active MMIO user reference.
-    pub const fn is_active(&self) -> bool { self.active }
+    pub const fn is_active(&self) -> bool {
+        self.active
+    }
 }
 
 /// Coordinates PCI BAR address reservations with the canonical MMIO registry.
@@ -68,10 +78,7 @@ pub struct PciBarMappingRegistry {
 impl PciBarMappingRegistry {
     /// Creates a coordinator over a firmware-discovered PCI MMIO aperture
     /// `[aperture_start, aperture_end)`.
-    pub fn new(
-        aperture_start: u64,
-        aperture_end: u64,
-    ) -> Result<Self, PciBarMappingError> {
+    pub fn new(aperture_start: u64, aperture_end: u64) -> Result<Self, PciBarMappingError> {
         let resources = PciResourceManager::new(aperture_start, aperture_end)
             .map_err(PciBarMappingError::Resource)?;
         Ok(Self { resources })
@@ -102,7 +109,9 @@ impl PciBarMappingRegistry {
 
         // Reserve the PCI aperture first. If the MMIO registry rejects the
         // range, roll this reservation back before returning.
-        let reservation_id = self.resources.reserve(owner, bar)
+        let reservation_id = self
+            .resources
+            .reserve(owner, bar)
             .map_err(PciBarMappingError::Resource)?;
         let mapping_handle = match mmio.register(bar.base, bar.size, policy) {
             Ok(handle) => handle,
@@ -169,9 +178,11 @@ impl PciBarMappingRegistry {
         if lease.active || reservation.handle() != lease.mapping_handle {
             return Err(PciBarMappingError::InvalidLeaseState);
         }
-        let plan = mmio.complete_unmap(reservation)
+        let plan = mmio
+            .complete_unmap(reservation)
             .map_err(PciBarMappingError::Mmio)?;
-        self.resources.release(lease.reservation_id)
+        self.resources
+            .release(lease.reservation_id)
             .map_err(PciBarMappingError::Resource)?;
         // Prevent accidental reuse of the released token.
         lease.active = false;
@@ -189,8 +200,10 @@ impl PciBarMappingRegistry {
         if lease.active || reservation.handle() != lease.mapping_handle {
             return Err(PciBarMappingError::InvalidLeaseState);
         }
-        mmio.abort_unmap(reservation).map_err(PciBarMappingError::Mmio)?;
-        mmio.acquire(lease.mapping_handle).map_err(PciBarMappingError::Mmio)?;
+        mmio.abort_unmap(reservation)
+            .map_err(PciBarMappingError::Mmio)?;
+        mmio.acquire(lease.mapping_handle)
+            .map_err(PciBarMappingError::Mmio)?;
         lease.active = true;
         Ok(())
     }
@@ -206,7 +219,8 @@ impl PciBarMappingRegistry {
         if lease.active || reservation.handle() != lease.mapping_handle {
             return Err(PciBarMappingError::InvalidLeaseState);
         }
-        mmio.quarantine_unmap(reservation).map_err(PciBarMappingError::Mmio)
+        mmio.quarantine_unmap(reservation)
+            .map_err(PciBarMappingError::Mmio)
     }
 
     /// Number of BAR address reservations currently held.
@@ -224,7 +238,13 @@ mod tests {
     const APERTURE_END: u64 = 0x9000_0000;
 
     fn bar(index: u8, base: u64, size: u64) -> PciBar {
-        PciBar { index, kind: BarKind::Memory32, base, size, prefetchable: false }
+        PciBar {
+            index,
+            kind: BarKind::Memory32,
+            base,
+            size,
+            prefetchable: false,
+        }
     }
 
     #[test]
@@ -232,7 +252,12 @@ mod tests {
         let mut coordinator = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
         let mmio = SynchronizedMmioMappingRegistry::new();
         assert!(matches!(
-            coordinator.register(&mmio, OWNER, bar(0, 0x7000_0000, 0x1000), MmioCachePolicy::Uncacheable),
+            coordinator.register(
+                &mmio,
+                OWNER,
+                bar(0, 0x7000_0000, 0x1000),
+                MmioCachePolicy::Uncacheable
+            ),
             Err(PciBarMappingError::Resource(PciResourceError::OutsideWindow))
         ));
         assert_eq!(coordinator.reservation_count(), 0);
@@ -243,9 +268,21 @@ mod tests {
     fn rejects_overlapping_bar_ranges_before_mmio_registration() {
         let mut coordinator = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
         let mmio = SynchronizedMmioMappingRegistry::new();
-        let _first = coordinator.register(&mmio, OWNER, bar(0, APERTURE_START, 0x2000), MmioCachePolicy::Uncacheable).unwrap();
+        let _first = coordinator
+            .register(
+                &mmio,
+                OWNER,
+                bar(0, APERTURE_START, 0x2000),
+                MmioCachePolicy::Uncacheable
+            )
+            .unwrap();
         assert!(matches!(
-            coordinator.register(&mmio, PciAddress::new(0, 0, 4, 0), bar(0, APERTURE_START + 0x1000, 0x1000), MmioCachePolicy::Uncacheable),
+            coordinator.register(
+                &mmio,
+                PciAddress::new(0, 0, 4, 0),
+                bar(0, APERTURE_START + 0x1000, 0x1000),
+                MmioCachePolicy::Uncacheable
+            ),
             Err(PciBarMappingError::Resource(PciResourceError::Conflict))
         ));
         assert_eq!(coordinator.reservation_count(), 1);
@@ -255,13 +292,24 @@ mod tests {
     fn rejects_port_io_and_unimplemented_write_combining() {
         let mut coordinator = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
         let mmio = SynchronizedMmioMappingRegistry::new();
-        let port = PciBar { index: 0, kind: BarKind::Io, base: 0xC000, size: 0x100, prefetchable: false };
+        let port = PciBar {
+            index: 0,
+            kind: BarKind::Io,
+            base: 0xC000,
+            size: 0x100,
+            prefetchable: false,
+        };
         assert!(matches!(
             coordinator.register(&mmio, OWNER, port, MmioCachePolicy::Uncacheable),
             Err(PciBarMappingError::PortIoUnsupported)
         ));
         assert!(matches!(
-            coordinator.register(&mmio, OWNER, bar(0, APERTURE_START, 0x1000), MmioCachePolicy::WriteCombining),
+            coordinator.register(
+                &mmio,
+                OWNER,
+                bar(0, APERTURE_START, 0x1000),
+                MmioCachePolicy::WriteCombining
+            ),
             Err(PciBarMappingError::UnsupportedCachePolicy)
         ));
         assert_eq!(coordinator.reservation_count(), 0);
@@ -272,11 +320,23 @@ mod tests {
     fn mapping_handle_is_leased_until_explicit_two_phase_release() {
         let mut coordinator = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
         let mmio = SynchronizedMmioMappingRegistry::new();
-        let mut lease = coordinator.register(&mmio, OWNER, bar(0, APERTURE_START, 0x1000), MmioCachePolicy::Uncacheable).unwrap();
+        let mut lease = coordinator
+            .register(
+                &mmio,
+                OWNER,
+                bar(0, APERTURE_START, 0x1000),
+                MmioCachePolicy::Uncacheable
+            )
+            .unwrap();
         assert!(lease.is_active());
-        assert_eq!(mmio.reserve_unmap(lease.mapping_handle()), Err(MmioRegistryError::ActiveUsers));
+        assert_eq!(
+            mmio.reserve_unmap(lease.mapping_handle()),
+            Err(MmioRegistryError::ActiveUsers)
+        );
         let reservation = coordinator.begin_release(&mmio, &mut lease).unwrap();
-        let plan = coordinator.complete_release(&mmio, &mut lease, reservation).unwrap();
+        let plan = coordinator
+            .complete_release(&mmio, &mut lease, reservation)
+            .unwrap();
         assert!(!lease.is_active());
         assert_eq!(coordinator.reservation_count(), 0);
         assert_eq!(plan.pages(), &[APERTURE_START]);
@@ -296,6 +356,8 @@ mod tests {
         assert!(lease.is_active());
         mmio.release_user(lease.mapping_handle()).unwrap();
         let reservation = coordinator.begin_release(&mmio, &mut lease).unwrap();
-        coordinator.complete_release(&mmio, &mut lease, reservation).unwrap();
+        coordinator
+            .complete_release(&mmio, &mut lease, reservation)
+            .unwrap();
     }
 }
