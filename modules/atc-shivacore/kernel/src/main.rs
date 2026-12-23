@@ -2593,12 +2593,12 @@ fn map_mmio_range(
         let existing =
             unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
                 .map_err(|error| {
-            MmioMapError::preflight(alloc::format!(
-                "invalid MMIO PTE at 0x{:X}: {:?}",
-                page_base,
-                error
-            ))
-        })?;
+                    MmioMapError::preflight(alloc::format!(
+                        "invalid MMIO PTE at 0x{:X}: {:?}",
+                        page_base,
+                        error
+                    ))
+                })?;
         if let Some(state) = existing {
             validate_existing_mmio_page(state, page_base).map_err(|error| {
                 MmioMapError::preflight(alloc::format!(
