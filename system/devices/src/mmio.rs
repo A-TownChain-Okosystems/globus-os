@@ -19,6 +19,70 @@
 /// Granularitaet, auf der ein Registerfenster liegen muss (4 KiB).
 pub const MMIO_GRANULE: u64 = 4096;
 
+/// Cache-Typ fuer eine physische Geraeteabbildung.
+///
+/// Dies ist eine Anforderung an das plattformspezifische Mapping-Backend,
+/// keine direkte Seitentabellen-Flag-Kombination. Das Backend muss PAT/MTRR
+/// beruecksichtigen und darf einen nicht unterstuetzten Typ nicht still
+/// durch Write-Back ersetzen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MmioCachePolicy {
+    /// Uncacheable: fuer Registerbereiche wie APIC und uebliche PCI-BARs.
+    Uncacheable,
+    /// Write-combining: nur fuer dafuer geeignete Speicherfenster, z. B. Framebuffer.
+    WriteCombining,
+}
+
+/// Seitengenaue Geometrie fuer eine BAR oder ein anderes physisches MMIO-Fenster.
+///
+/// Die physische BAR-Basis bleibt unveraendert; page_base und mapped_size
+/// beschreiben ausschliesslich den fuer Seitentabellen erforderlichen Bereich.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MmioMappingGeometry {
+    physical_base: u64,
+    size: u64,
+    page_base: u64,
+    page_offset: u64,
+    mapped_size: u64,
+}
+
+impl MmioMappingGeometry {
+    /// Berechnet die seitenausgerichtete Abbildung fuer [physical_base, base + size).
+    ///
+    /// # Errors
+    /// Leere Fenster oder ein Ueberlauf beim Berechnen des Endes bzw. der
+    /// aufgerundeten Seitengrenze werden abgewiesen.
+    pub fn new(physical_base: u64, size: u64) -> Result<Self, MmioError> {
+        if size == 0 {
+            return Err(MmioError::EmptyWindow);
+        }
+        let end = physical_base
+            .checked_add(size)
+            .ok_or(MmioError::InvalidGeometry)?;
+        let page_base = physical_base & !(MMIO_GRANULE - 1);
+        let page_end = end
+            .checked_add(MMIO_GRANULE - 1)
+            .ok_or(MmioError::InvalidGeometry)?
+            & !(MMIO_GRANULE - 1);
+        let mapped_size = page_end
+            .checked_sub(page_base)
+            .ok_or(MmioError::InvalidGeometry)?;
+        if mapped_size == 0 {
+            return Err(MmioError::InvalidGeometry);
+        }
+        Ok(Self { physical_base, size, page_base, page_offset: physical_base - page_base, mapped_size })
+    }
+    /// Urspruengliche physische BAR-Basis.
+    pub const fn physical_base(self) -> u64 { self.physical_base }
+    /// Urspruengliche Fensterlaenge in Byte.
+    pub const fn size(self) -> u64 { self.size }
+    /// Auf 4 KiB abgerundete physische Mapping-Basis.
+    pub const fn page_base(self) -> u64 { self.page_base }
+    /// Offset der BAR-Basis innerhalb der ersten gemappten Seite.
+    pub const fn page_offset(self) -> u64 { self.page_offset }
+    /// Auf 4 KiB aufgerundete Mapping-Laenge.
+    pub const fn mapped_size(self) -> u64 { self.mapped_size }
+}
 /// Breite eines Registerzugriffs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MmioWidth {
@@ -266,6 +330,29 @@ mod tests {
         MappedBar::map(Ram::new(1024), window())
     }
 
+    #[test]
+    fn mmio_mapping_geometry_preserves_unaligned_bar_offset() {
+        let geometry = MmioMappingGeometry::new(0xFEE0_0123, 0x800).unwrap();
+        assert_eq!(geometry.physical_base(), 0xFEE0_0123);
+        assert_eq!(geometry.size(), 0x800);
+        assert_eq!(geometry.page_base(), 0xFEE0_0000);
+        assert_eq!(geometry.page_offset(), 0x123);
+        assert_eq!(geometry.mapped_size(), 0x1000);
+    }
+
+    #[test]
+    fn mmio_mapping_geometry_spans_multiple_pages() {
+        let geometry = MmioMappingGeometry::new(0x1000, 0x3001).unwrap();
+        assert_eq!(geometry.page_base(), 0x1000);
+        assert_eq!(geometry.page_offset(), 0);
+        assert_eq!(geometry.mapped_size(), 0x4000);
+    }
+
+    #[test]
+    fn mmio_mapping_geometry_rejects_empty_and_overflow() {
+        assert_eq!(MmioMappingGeometry::new(0x1000, 0), Err(MmioError::EmptyWindow));
+        assert_eq!(MmioMappingGeometry::new(u64::MAX - 0x7ff, 0x1000), Err(MmioError::InvalidGeometry));
+    }
     #[test]
     fn mmio_001_valid_mapping_roundtrips_registers() {
         let mut bar = mapped();
