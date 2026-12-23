@@ -36,10 +36,10 @@ pub mod interrupt;
 pub mod iommu;
 /// Einheitlicher Vertrag fuer Geraeteregister.
 pub mod mmio;
-/// Registry and lifecycle contract for physical MMIO mappings.
-pub mod mmio_registry;
 /// Checked MMIO OperationRegion access with registry-backed lifetime leases.
 pub mod mmio_operation_region;
+/// Registry and lifecycle contract for physical MMIO mappings.
+pub mod mmio_registry;
 /// Message-Signalled Interrupts.
 pub mod msi;
 /// NVMe-Kommandos und Queues.
