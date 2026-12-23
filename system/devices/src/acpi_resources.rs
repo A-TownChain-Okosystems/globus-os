@@ -36,6 +36,13 @@ pub struct ResourceRange {
     pub translation_offset: u64,
     /// Number of bytes or bus numbers in the range.
     pub length: u64,
+    /// Raw General Flags from an address-space descriptor; absent on legacy descriptors.
+    pub general_flags: Option<u8>,
+    /// Raw Type-Specific Flags from an address-space descriptor; absent on legacy descriptors.
+    pub type_specific_flags: Option<u8>,
+    /// Explicit ResourceProducer classification where the descriptor format defines it.
+    /// `None` means the wire format does not provide an unambiguous producer bit.
+    pub producer: Option<bool>,
 }
 
 impl ResourceRange {
@@ -204,6 +211,8 @@ pub fn parse_resource_template(bytes: &[u8]) -> Result<Vec<ResourceRange>, Resou
                 0x08 => parse_address_descriptor(payload, 2, &mut ranges)?,
                 0x07 => parse_address_descriptor(payload, 4, &mut ranges)?,
                 0x0a => parse_address_descriptor(payload, 8, &mut ranges)?,
+                // Extended Address Space descriptor carries an explicit producer/consumer bit.
+                0x0b => parse_extended_address_descriptor(payload, &mut ranges)?,
                 _ => {}
             }
         }
@@ -226,11 +235,49 @@ fn parse_address_descriptor(
         2 => ResourceKind::BusNumber,
         other => return Err(ResourceError::UnsupportedAddressSpace(other)),
     };
+    let general_flags = payload[1];
+    let type_specific_flags = payload[2];
+    // ACPI 6.6 defines bit 0 as ignored for Word/DWord/QWord descriptors.
+    // Do not infer ResourceProducer from it; only the Extended descriptor below
+    // carries an explicit producer/consumer classification.
     let minimum = read_width(payload, 3 + width, width)?;
     let maximum = read_width(payload, 3 + width * 2, width)?;
     let translation_offset = read_width(payload, 3 + width * 3, width)?;
     let length = read_width(payload, 3 + width * 4, width)?;
-    push_range(ranges, kind, minimum, maximum, translation_offset, length)
+    push_range_with_flags(
+        ranges, kind, minimum, maximum, translation_offset, length,
+        Some(general_flags), Some(type_specific_flags), None,
+    )
+}
+
+fn parse_extended_address_descriptor(
+    payload: &[u8],
+    ranges: &mut Vec<ResourceRange>,
+) -> Result<(), ResourceError> {
+    // Resource type, general flags, type flags, revision, reserved, then five
+    // 64-bit address fields and the 64-bit type-specific attribute field.
+    require_len(payload, 53)?;
+    let kind = match payload[0] {
+        0 => ResourceKind::Memory,
+        1 => ResourceKind::Io,
+        2 => ResourceKind::BusNumber,
+        other => return Err(ResourceError::UnsupportedAddressSpace(other)),
+    };
+    if payload[4] != 0 {
+        return Err(ResourceError::InvalidDescriptorLength);
+    }
+    let general_flags = payload[1];
+    if general_flags & 0xf0 != 0 {
+        return Err(ResourceError::InvalidDescriptorLength);
+    }
+    let minimum = read_width(payload, 13, 8)?;
+    let maximum = read_width(payload, 21, 8)?;
+    let translation_offset = read_width(payload, 29, 8)?;
+    let length = read_width(payload, 37, 8)?;
+    push_range_with_flags(
+        ranges, kind, minimum, maximum, translation_offset, length,
+        Some(general_flags), Some(payload[2]), Some(general_flags & 1 == 0),
+    )
 }
 
 fn push_range(
@@ -250,12 +297,40 @@ fn push_range(
     if last > maximum {
         return Err(ResourceError::InvalidRange);
     }
+    push_range_with_flags(
+        ranges, kind, minimum, maximum, translation_offset, length, None, None, None,
+    )
+}
+
+fn push_range_with_flags(
+    ranges: &mut Vec<ResourceRange>,
+    kind: ResourceKind,
+    minimum: u64,
+    maximum: u64,
+    translation_offset: u64,
+    length: u64,
+    general_flags: Option<u8>,
+    type_specific_flags: Option<u8>,
+    producer: Option<bool>,
+) -> Result<(), ResourceError> {
+    if length == 0 || maximum < minimum {
+        return Err(ResourceError::InvalidRange);
+    }
+    let last = minimum
+        .checked_add(length - 1)
+        .ok_or(ResourceError::AddressOverflow)?;
+    if last > maximum {
+        return Err(ResourceError::InvalidRange);
+    }
     let range = ResourceRange {
         kind,
         minimum,
         maximum,
         translation_offset,
         length,
+        general_flags,
+        type_specific_flags,
+        producer,
     };
     // Validate the translated aperture now, not later during MMIO mapping.
     range.translated_end()?;
@@ -322,6 +397,9 @@ mod tests {
         assert_eq!(ranges[0].kind, ResourceKind::Memory);
         assert_eq!(ranges[0].minimum, 0x1_0000_0000);
         assert_eq!(ranges[0].translation_offset, 0x1000);
+        assert_eq!(ranges[0].general_flags, Some(0));
+        assert_eq!(ranges[0].type_specific_flags, Some(0));
+        assert_eq!(ranges[0].producer, None);
         assert_eq!(ranges[0].translated_start(), Ok(0x1_0000_1000));
         assert_eq!(ranges[0].translated_end(), Ok(0x1_0000_1fff));
     }
