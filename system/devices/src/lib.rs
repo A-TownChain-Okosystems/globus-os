@@ -22,8 +22,6 @@ pub mod block_cache;
 pub mod block_manager;
 /// Speicherkarte und Bildpuffer aus der Firmware.
 pub mod boot;
-/// PCI Capability-Listen und read-only Parsing.
-pub mod pci_capability;
 /// Seitenrahmen fuer DMA-Puffer.
 pub mod dma_alloc;
 /// Treiberzustaende und ihre Aufsicht.
@@ -50,6 +48,8 @@ pub mod nvme_mmio;
 pub mod pci;
 /// Groessenermittlung einer BAR ueber den Konfigurationsvertrag.
 pub mod pci_bar_probe;
+/// PCI Capability-Listen und read-only Parsing.
+pub mod pci_capability;
 /// Ressourcenverwaltung der PCI-BARs.
 pub mod pci_resource;
 /// Erkannte Geraete und Treiberbindung.
