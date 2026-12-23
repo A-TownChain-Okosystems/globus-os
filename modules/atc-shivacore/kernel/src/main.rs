@@ -137,10 +137,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 summary.unknown_entries
             );
 
-            // Wie viele CPUs sind aktiv? Die Frame-Freigabe prueft das, weil
-            // ohne IPI-Shootdown niemand beweisen kann, dass ein anderer
-            // Prozessor den Adressraum nicht mehr benutzt.
-            crate::interrupts::set_online_cpus(summary.processors_enabled as usize);
+            // MADT "processors_enabled" beschreibt Firmware-Topology, nicht
+            // bereits gestartete APs. Der aktive Kernel hat noch keinen INIT/SIPI-
+            // Startup-Pfad; daher ist bis zur AP-Online-Bestaetigung nur der BSP
+            // tatsaechlich online. Reclaim/Unmap muessen reale Online-CPUs zaehlen.
+            crate::interrupts::set_online_cpus(1);
+            serial_println!(
+                "ShivaCore: SMP topology: firmware-enabled={} actual-online=1 (BSP; AP startup pending).",
+                summary.processors_enabled
+            );
             if summary.local_apic_address == 0 {
                 shivacore::apic::LAPIC_DEFAULT_BASE
             } else {
