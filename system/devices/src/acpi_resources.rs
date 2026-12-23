@@ -236,6 +236,9 @@ fn parse_address_descriptor(
         other => return Err(ResourceError::UnsupportedAddressSpace(other)),
     };
     let general_flags = payload[1];
+    if general_flags & 0xf0 != 0 {
+        return Err(ResourceError::InvalidDescriptorLength);
+    }
     let type_specific_flags = payload[2];
     // ACPI 6.6 defines bit 0 as ignored for Word/DWord/QWord descriptors.
     // Do not infer ResourceProducer from it; only the Extended descriptor below
@@ -245,8 +248,15 @@ fn parse_address_descriptor(
     let translation_offset = read_width(payload, 3 + width * 3, width)?;
     let length = read_width(payload, 3 + width * 4, width)?;
     push_range_with_flags(
-        ranges, kind, minimum, maximum, translation_offset, length,
-        Some(general_flags), Some(type_specific_flags), None,
+        ranges,
+        kind,
+        minimum,
+        maximum,
+        translation_offset,
+        length,
+        Some(general_flags),
+        Some(type_specific_flags),
+        None,
     )
 }
 
@@ -275,8 +285,15 @@ fn parse_extended_address_descriptor(
     let translation_offset = read_width(payload, 29, 8)?;
     let length = read_width(payload, 37, 8)?;
     push_range_with_flags(
-        ranges, kind, minimum, maximum, translation_offset, length,
-        Some(general_flags), Some(payload[2]), Some(general_flags & 1 == 0),
+        ranges,
+        kind,
+        minimum,
+        maximum,
+        translation_offset,
+        length,
+        Some(general_flags),
+        Some(payload[2]),
+        Some(general_flags & 1 == 0),
     )
 }
 
@@ -288,17 +305,16 @@ fn push_range(
     translation_offset: u64,
     length: u64,
 ) -> Result<(), ResourceError> {
-    if length == 0 || maximum < minimum {
-        return Err(ResourceError::InvalidRange);
-    }
-    let last = minimum
-        .checked_add(length - 1)
-        .ok_or(ResourceError::AddressOverflow)?;
-    if last > maximum {
-        return Err(ResourceError::InvalidRange);
-    }
     push_range_with_flags(
-        ranges, kind, minimum, maximum, translation_offset, length, None, None, None,
+        ranges,
+        kind,
+        minimum,
+        maximum,
+        translation_offset,
+        length,
+        None,
+        None,
+        None,
     )
 }
 
@@ -417,7 +433,6 @@ mod tests {
         assert_eq!(ranges[0].kind, ResourceKind::Io);
         assert_eq!(ranges[0].translated_end(), Ok(0x1ff));
     }
-
 
     fn extended_memory_descriptor(general_flags: u8) -> Vec<u8> {
         let mut bytes = alloc::vec![0x8b, 53, 0];
