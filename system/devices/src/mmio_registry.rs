@@ -23,13 +23,21 @@ impl MmioMappingHandle {
 /// Lifecycle or consistency failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MmioRegistryError {
+    /// The requested physical range is empty or overflows the address space.
     InvalidGeometry,
+    /// An overlapping mapping uses a different cache policy.
     CachePolicyConflict,
+    /// The mapping or an overlapping mapping is currently reserved for unmapping.
     UnmapInProgress,
+    /// The supplied mapping handle is not present in the registry.
     UnknownHandle,
+    /// The mapping still has active users and cannot be unmapped.
     ActiveUsers,
+    /// An attempt was made to release a mapping with no active references.
     ReferenceUnderflow,
+    /// A handle or reservation identifier could not be incremented safely.
     CounterOverflow,
+    /// The reservation token is stale, mismatched, or no longer valid.
     InvalidReservation,
 }
 
