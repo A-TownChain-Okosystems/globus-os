@@ -116,6 +116,10 @@ pub(crate) unsafe fn from_registered_mapping<'a>(
 > {
     let access = unsafe { VolatileMmioAccess::new(physical_base as *mut u8, size) }
         .map_err(VolatileMmioAccessErrorOrRegion::Backend)?;
+    // The pointer is only stored at this point. No pointer arithmetic or
+    // volatile access occurs until MmioOperationRegion::new has acquired the
+    // active registry lease; if unmapping wins the race, lease acquisition
+    // fails and the backend is dropped without dereferencing the pointer.
     MmioOperationRegion::new(
         registry,
         handle,
