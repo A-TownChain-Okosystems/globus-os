@@ -929,18 +929,30 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                     );
                 }
             }
-            let (masks_before, unmasks_before) = shivacore::apic::mask_unmask_counts();
+            let masks_before = crate::interrupts::GSI_MASK_SUCCESSES
+                .load(core::sync::atomic::Ordering::Acquire);
+            let unmasks_before = crate::interrupts::GSI_UNMASK_SUCCESSES
+                .load(core::sync::atomic::Ordering::Acquire);
+            let failures_before = crate::interrupts::GSI_MASK_FAILURES
+                .load(core::sync::atomic::Ordering::Acquire)
+                + crate::interrupts::GSI_UNMASK_FAILURES
+                    .load(core::sync::atomic::Ordering::Acquire);
             let apic_probe = measure_ticks(PROBE_TICKS);
             let apic_delta = apic_probe.map(|(tsc, _)| tsc);
-            // Ab hier ist der IOAPIC der Zustellweg: die Sperren und
-            // Freigaben dieses Fensters zeigen, ob der Handler wirklich
-            // maskiert und erst im ACK freigibt.
-            let (masks_after, unmasks_after) = shivacore::apic::mask_unmask_counts();
+            let masks_after = crate::interrupts::GSI_MASK_SUCCESSES
+                .load(core::sync::atomic::Ordering::Acquire);
+            let unmasks_after = crate::interrupts::GSI_UNMASK_SUCCESSES
+                .load(core::sync::atomic::Ordering::Acquire);
+            let failures_after = crate::interrupts::GSI_MASK_FAILURES
+                .load(core::sync::atomic::Ordering::Acquire)
+                + crate::interrupts::GSI_UNMASK_FAILURES
+                    .load(core::sync::atomic::Ordering::Acquire);
             serial_println!(
-                "ShivaCore: IRQ-Pfad: {} Ticks ueber IOAPIC, {} Sperren, {} Freigaben",
+                "ShivaCore: IOAPIC GSI regression: ticks={} masks={} unmasks={} failures={}",
+                PROBE_TICKS,
                 masks_after.saturating_sub(masks_before),
-                masks_after.saturating_sub(masks_before),
-                unmasks_after.saturating_sub(unmasks_before)
+                unmasks_after.saturating_sub(unmasks_before),
+                failures_after.saturating_sub(failures_before)
             );
             let apic_rate = tsc_per_second.and_then(|tsc| measure_tick_rate(PROBE_TICKS, tsc));
             match (pic_delta, apic_delta) {
