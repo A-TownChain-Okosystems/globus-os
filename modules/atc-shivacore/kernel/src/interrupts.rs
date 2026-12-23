@@ -2416,7 +2416,6 @@ extern "x86-interrupt" fn keyboard_interrupt_handler_at_device_vector(
     }
 }
 
-
 /// GSI bridge regression tests. IOAPIC register semantics are tested in the
 /// architecture driver; these tests prove the kernel vector-to-GSI handoff.
 #[cfg(test)]
@@ -2427,7 +2426,10 @@ mod ioapic_gsi_bridge_tests {
     fn routed_vector_resolves_to_gsi_and_missing_controller_fails_closed() {
         let route = fix_route(0xFE, 0xF000, 0xE0).expect("unique test route");
         assert_eq!(route.gsi, 0xF000);
-        assert_eq!(line_for_vector(0xE0).map(|resolved| resolved.gsi), Some(0xF000));
+        assert_eq!(
+            line_for_vector(0xE0).map(|resolved| resolved.gsi),
+            Some(0xF000)
+        );
         assert_eq!(
             mask_routed_vector(0xE0),
             Err(shivacore::apic::ApicError::UnsupportedMasking)
