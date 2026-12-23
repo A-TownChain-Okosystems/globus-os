@@ -6,34 +6,56 @@
 use alloc::vec::Vec;
 use crate::pci::{PciAddress, PciConfigAccess, PciError};
 
+/// PCI Status-register bit indicating that a conventional capability list exists.
 pub const PCI_STATUS_CAPABILITIES_LIST: u32 = 1 << 20;
+/// First legal offset for a conventional PCI capability header.
 pub const PCI_CAPABILITY_MIN_OFFSET: u8 = 0x40;
+/// Last legal DWORD-aligned offset for a conventional PCI capability header.
 pub const PCI_CAPABILITY_MAX_OFFSET: u8 = 0xFC;
+/// Maximum number of distinct conventional capability headers.
 pub const MAX_PCI_CAPABILITIES: usize = 48;
 
+/// Well-known conventional PCI capability identifiers.
 pub mod id {
+    /// Power Management Interface capability.
     pub const POWER_MANAGEMENT: u8 = 0x01;
+    /// Message Signaled Interrupts capability.
     pub const MSI: u8 = 0x05;
+    /// PCI Express capability.
     pub const PCI_EXPRESS: u8 = 0x10;
+    /// MSI-X capability.
     pub const MSIX: u8 = 0x11;
+    /// Advanced Features capability.
     pub const ADVANCED_FEATURES: u8 = 0x13;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One discovered conventional PCI capability header.
 pub struct PciCapability {
+    /// Byte offset of the capability header in configuration space.
     pub offset: u8,
+    /// Capability identifier from the first header byte.
     pub id: u8,
+    /// Next capability offset, or None when this is the final entry.
     pub next_offset: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Failure while traversing a conventional PCI capability list.
 pub enum PciCapabilityError {
+    /// The configuration-space backend rejected a read.
     ConfigAccessFailed,
+    /// The function uses a header type without a supported capability pointer.
     UnsupportedHeaderType,
+    /// A non-zero pointer is outside the conventional capability area.
     PointerOutOfRange,
+    /// A capability pointer is not DWORD aligned.
     MisalignedPointer,
+    /// Capability ID zero is reserved.
     InvalidCapabilityId,
+    /// The linked list contains a cycle.
     CycleDetected,
+    /// The list exceeds the possible conventional capability header slots.
     TooManyCapabilities,
 }
 
