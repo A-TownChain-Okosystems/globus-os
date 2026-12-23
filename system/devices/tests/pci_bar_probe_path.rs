@@ -153,7 +153,10 @@ fn probed_bars_are_reserved_without_hardware() {
     assert_eq!(bars[0].size, 0x4000);
     {
         let state = device.state.borrow();
-        assert_eq!(state.command, 0x0007, "Command-Register muss wiederhergestellt sein");
+        assert_eq!(
+            state.command, 0x0007,
+            "Command-Register muss wiederhergestellt sein"
+        );
         assert!(
             !state.probe_saw_decode_enabled,
             "BAR-Probe-Write darf nicht bei aktivem Decode oder Bus Mastering erfolgen"
