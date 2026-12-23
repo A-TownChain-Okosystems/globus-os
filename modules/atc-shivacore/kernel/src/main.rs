@@ -264,7 +264,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     // SC-006 REQ-03: Die LAPIC-Registerschicht an das MMIO-Fenster anbinden.
     // Ohne diesen Schritt blieb `apic.rs` folgenlos.
-    let lapic_address = map_mmio_page(&mut mapper, &mut frame_allocator, lapic_base);
+    let lapic_address = map_mmio_range(&mut mapper, &mut frame_allocator, lapic_base);
     let mut lapic = unsafe {
         shivacore::apic::LocalApic::new(shivacore::apic::MappedRegisters::new(
             lapic_address.as_u64() as *mut u32,
@@ -681,7 +681,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 info.address
             );
             let ioapic_base =
-                map_mmio_page(&mut mapper, &mut frame_allocator, u64::from(info.address));
+                map_mmio_range(&mut mapper, &mut frame_allocator, u64::from(info.address));
             serial_println!(
                 "ShivaCore: IOAPIC-Fenster bei 0x{:X}.",
                 ioapic_base.as_u64()
@@ -2009,25 +2009,69 @@ fn measure_ticks(target: u64) -> Option<(u64, u64)> {
     Some((end.saturating_sub(start), mono_end.wrapping_sub(mono_start)))
 }
 
-fn map_mmio_page(
+/// Mappt ein physisches MMIO-Fenster identity-basiert ueber alle benoetigten 4-KiB-Seiten.
+///
+/// Bereits vorhandene Abbildungen werden nur akzeptiert, wenn sie auf exakt
+/// denselben physischen Frame zeigen. Ein abweichender Frame wird fail-closed
+/// abgewiesen. Der Rueckgabewert zeigt auf die urspruengliche BAR-Adresse,
+/// nicht auf den Beginn der abgerundeten ersten Seite.
+///
+/// # Safety boundary
+/// Die aktuelle Boot-Page-Table-API erlaubt hier nur die Pruefung der Frame-
+/// Identitaet. Effektive PTE-Rechte und PAT/MTRR-Cacheattribute werden in
+/// diesem Schritt noch nicht verifiziert; deshalb ist dies noch keine
+/// vollstaendige UC/WC-geschuetzte MMIO-Abbildung.
+fn map_mmio_range(
     mapper: &mut x86_64::structures::paging::mapper::OffsetPageTable,
     frame_allocator: &mut crate::memory::BootInfoFrameAllocator,
     base: u64,
 ) -> x86_64::VirtAddr {
+    use globus_devices::mmio::{MmioMappingGeometry, MMIO_GRANULE};
     use x86_64::structures::paging::{
-        FrameAllocator, Mapper, PageTableFlags, PhysFrame, Size4KiB, mapper::MapToError, page::Page,
+        FrameAllocator, Mapper, PageTableFlags, PhysFrame, Size4KiB, page::Page,
     };
     use x86_64::{PhysAddr, VirtAddr};
 
-    let virt = VirtAddr::new(base);
-    let page = Page::<Size4KiB>::containing_address(virt);
-    let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(base));
+    // APIC caller maps its complete 4-KiB register page. The shared geometry
+    // also handles unaligned BAR ranges when a caller supplies their length.
+    let geometry = MmioMappingGeometry::new(base, MMIO_GRANULE)
+        .unwrap_or_else(|error| panic!("Ungueltige MMIO-Geometrie bei 0x{:X}: {:?}", base, error));
+    let page_count = geometry.mapped_size() / MMIO_GRANULE;
     let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
-    match unsafe { mapper.map_to(page, frame, flags, frame_allocator) } {
-        Ok(flush) => flush.flush(),
-        // Der Bootloader kann die Seite bereits identity-gemappt haben.
-        Err(MapToError::PageAlreadyMapped(_)) => {}
-        Err(error) => panic!("MMIO-Mapping bei 0x{:X} fehlgeschlagen: {:?}", base, error),
+
+    // Preflight every page before modifying any PTE. This prevents a known
+    // conflicting identity mapping halfway through a multi-page window from
+    // leaving a partially installed MMIO range.
+    for index in 0..page_count {
+        let page_base = geometry.page_base()
+            .checked_add(index * MMIO_GRANULE)
+            .expect("MMIO page address overflow");
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
+        let expected = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(page_base));
+        if let Ok(existing) = mapper.translate_page(page) {
+            assert_eq!(
+                existing, expected,
+                "MMIO virtual page 0x{:X} zeigt auf falschen physischen Frame",
+                page_base
+            );
+        }
     }
-    virt
+
+    for index in 0..page_count {
+        let page_base = geometry.page_base()
+            .checked_add(index * MMIO_GRANULE)
+            .expect("MMIO page address overflow");
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
+        let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(page_base));
+        if mapper.translate_page(page).is_ok() {
+            // Frame identity was checked in the preflight pass above.
+            continue;
+        }
+        match unsafe { mapper.map_to(page, frame, flags, frame_allocator) } {
+            Ok(flush) => flush.flush(),
+            Err(error) => panic!("MMIO-Mapping bei 0x{:X} fehlgeschlagen: {:?}", page_base, error),
+        }
+    }
+
+    VirtAddr::new(geometry.physical_base())
 }
