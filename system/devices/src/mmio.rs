@@ -33,6 +33,86 @@ pub enum MmioCachePolicy {
     WriteCombining,
 }
 
+
+/// Cache-Typfehler beim Validieren der x86-64-PAT/MTRR-Konfiguration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MmioCacheError {
+    /// Ein PAT-Eintrag enthaelt einen reservierten Speichertyp.
+    InvalidPatType { index: u8, memory_type: u8 },
+    /// PAT-Eintrag 3 ist nicht UC und darf daher nicht als UC selektiert werden.
+    PatEntryThreeNotUncacheable { memory_type: u8 },
+    /// Ein MTRR-Eintrag enthaelt einen reservierten Speichertyp.
+    InvalidMtrrType { memory_type: u8 },
+    /// Das MTRR-Default-Type-Register enthaelt reservierte Bits oder einen ungueltigen Typ.
+    InvalidMtrrDefaultType { value: u64 },
+    /// Diese Cache-Policy wird vom aktuellen Backend noch nicht implementiert.
+    UnsupportedPolicy,
+}
+
+/// PAT-Index, der in der x86-64-Standardbelegung UC repraesentiert.
+pub const MMIO_UC_PAT_INDEX: u8 = 3;
+/// PTE-Bits PWT=1 und PCD=1 selektieren PAT-Index 3 fuer 4-KiB-Seiten.
+pub const MMIO_UC_PTE_BITS: u64 = (1 << 3) | (1 << 4);
+
+/// Validiert alle acht PAT-Bytes und fordert den UC-Eintrag an Index 3.
+/// PAT-Typen 0, 1, 4, 5, 6 und 7 sind architektonisch definiert.
+pub fn validate_pat_msr(value: u64) -> Result<(), MmioCacheError> {
+    for index in 0..8u8 {
+        let memory_type = ((value >> (u32::from(index) * 8)) & 0xff) as u8;
+        if !matches!(memory_type, 0 | 1 | 4 | 5 | 6 | 7) {
+            return Err(MmioCacheError::InvalidPatType { index, memory_type });
+        }
+    }
+    let entry_three = ((value >> 24) & 0xff) as u8;
+    if entry_three != 0 {
+        return Err(MmioCacheError::PatEntryThreeNotUncacheable {
+            memory_type: entry_three,
+        });
+    }
+    Ok(())
+}
+
+/// Prueft, ob ein Speichertyp in einem MTRR-Register gueltig ist.
+/// MTRR unterstuetzt UC, WC, WT, WP und WB (0, 1, 4, 5, 6).
+pub const fn is_valid_mtrr_type(memory_type: u8) -> bool {
+    matches!(memory_type, 0 | 1 | 4 | 5 | 6)
+}
+
+/// Validiert den Typ und die reservierten Bits von IA32_MTRR_DEF_TYPE.
+pub fn validate_mtrr_default_type(value: u64) -> Result<(), MmioCacheError> {
+    const VALID_BITS: u64 = 0x0cff;
+    let memory_type = (value & 0xff) as u8;
+    if value & !VALID_BITS != 0 || !is_valid_mtrr_type(memory_type) {
+        return Err(MmioCacheError::InvalidMtrrDefaultType { value });
+    }
+    Ok(())
+}
+
+/// Validiert alle acht Speichertyp-Bytes eines Fixed-MTRR-Registers.
+pub fn validate_mtrr_type_register(value: u64) -> Result<(), MmioCacheError> {
+    for index in 0..8u8 {
+        let memory_type = ((value >> (u32::from(index) * 8)) & 0xff) as u8;
+        if !is_valid_mtrr_type(memory_type) {
+            return Err(MmioCacheError::InvalidMtrrType { memory_type });
+        }
+    }
+    Ok(())
+}
+
+/// Liefert den PAT-Selektor fuer die aktuell implementierte UC-Policy.
+/// WC bleibt absichtlich gesperrt, bis dessen MTRR-Bereichskompatibilitaet
+/// separat nachgewiesen wird.
+pub fn pat_selector_for_policy(
+    pat_msr: u64,
+    policy: MmioCachePolicy,
+) -> Result<u8, MmioCacheError> {
+    validate_pat_msr(pat_msr)?;
+    match policy {
+        MmioCachePolicy::Uncacheable => Ok(MMIO_UC_PAT_INDEX),
+        MmioCachePolicy::WriteCombining => Err(MmioCacheError::UnsupportedPolicy),
+    }
+}
+
 /// Seitengenaue Geometrie fuer eine BAR oder ein anderes physisches MMIO-Fenster.
 ///
 /// Die physische BAR-Basis bleibt unveraendert; page_base und mapped_size
@@ -344,6 +424,53 @@ mod tests {
 
     fn mapped() -> MappedBar<Ram> {
         MappedBar::map(Ram::new(1024), window())
+    }
+
+
+    #[test]
+    fn pat_default_layout_selects_uc_at_index_three() {
+        let default_pat = 0x0007_0406_0007_0406;
+        assert_eq!(
+            pat_selector_for_policy(default_pat, MmioCachePolicy::Uncacheable),
+            Ok(MMIO_UC_PAT_INDEX)
+        );
+        assert_eq!(MMIO_UC_PTE_BITS, (1 << 3) | (1 << 4));
+    }
+
+    #[test]
+    fn pat_layout_rejects_reserved_types_and_non_uc_index_three() {
+        let reserved = 0x0007_0406_0007_0206;
+        assert!(matches!(
+            validate_pat_msr(reserved),
+            Err(MmioCacheError::InvalidPatType { .. })
+        ));
+        let no_uc_at_three = 0x0007_0406_0007_0406 ^ (6 << 24);
+        assert!(matches!(
+            validate_pat_msr(no_uc_at_three),
+            Err(MmioCacheError::PatEntryThreeNotUncacheable { .. })
+        ));
+    }
+
+    #[test]
+    fn write_combining_is_fail_closed_until_its_mtrr_contract_exists() {
+        assert_eq!(
+            pat_selector_for_policy(0x0007_0406_0007_0406, MmioCachePolicy::WriteCombining),
+            Err(MmioCacheError::UnsupportedPolicy)
+        );
+    }
+
+    #[test]
+    fn mtrr_default_and_fixed_types_are_validated() {
+        assert_eq!(validate_mtrr_default_type(6 | (1 << 11)), Ok(()));
+        assert_eq!(validate_mtrr_type_register(0x0605_0401_0006_0000), Ok(()));
+        assert!(matches!(
+            validate_mtrr_default_type(2),
+            Err(MmioCacheError::InvalidMtrrDefaultType { .. })
+        ));
+        assert_eq!(
+            validate_mtrr_type_register(0x0200_0000_0000_0000),
+            Err(MmioCacheError::InvalidMtrrType { memory_type: 2 })
+        );
     }
 
     #[test]

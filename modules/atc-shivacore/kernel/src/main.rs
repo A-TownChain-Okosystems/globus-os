@@ -82,6 +82,10 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         panic!("ShivaCore: CPU lacks required x86-64 boot features (SSE2/NX/APIC)");
     }
     serial_println!("ShivaCore: CPU HAL compatibility check OK.");
+    // PAT/MTRR are validated before the first device MMIO mapping. The backend
+    // uses PAT entry 3 (UC) and rejects WC until its range semantics are proven.
+    let mmio_cache_flags = validate_mmio_cache_configuration();
+
 
     let phys_mem_offset_raw = boot_info
         .physical_memory_offset
@@ -271,6 +275,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         boot_cr3_frame.start_address().as_u64(),
         lapic_base,
         0x1000,
+        mmio_cache_flags,
     );
     let mut lapic = unsafe {
         shivacore::apic::LocalApic::new(shivacore::apic::MappedRegisters::new(
@@ -694,6 +699,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 boot_cr3_frame.start_address().as_u64(),
                 u64::from(info.address),
                 0x1000,
+                mmio_cache_flags,
             );
             serial_println!(
                 "ShivaCore: IOAPIC-Fenster bei 0x{:X}.",
@@ -2165,8 +2171,7 @@ unsafe fn inspect_mmio_pte(
     Err(MmioPteError::InvalidTableAddress)
 }
 
-/// PAT index 0 is only the observed page-table selector. Actual PAT/MTRR
-/// resolution remains a separate hardware-configuration gate.
+/// The active MMIO backend requires PAT index 3, validated as UC at boot.
 fn validate_existing_mmio_page(
     state: MmioPteState,
     expected_page_base: u64,
@@ -2183,7 +2188,7 @@ fn validate_existing_mmio_page(
     if !state.no_execute {
         return Err(MmioPteError::Executable);
     }
-    if state.pat_index != 0 {
+    if state.pat_index != globus_devices::mmio::MMIO_UC_PAT_INDEX {
         return Err(MmioPteError::UnsupportedPatIndex {
             index: state.pat_index,
         });
@@ -2312,6 +2317,91 @@ pub fn unmap_mmio_mapping(
     }
 }
 
+
+/**
+ * Reads a model-specific register from the current CPU.
+ *
+ * # Safety
+ * Caller must execute at CPL0 on a CPU that advertises the corresponding MSR.
+ */
+unsafe fn read_msr(msr: u32) -> u64 {
+    let low: u32;
+    let high: u32;
+    unsafe {
+        core::arch::asm!(
+            "rdmsr",
+            in("ecx") msr,
+            out("eax") low,
+            out("edx") high,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    (u64::from(high) << 32) | u64::from(low)
+}
+
+/// Validates active PAT and programmed MTRR memory-type encodings, then
+/// returns PTE bits selecting PAT entry 3 (UC).
+fn validate_mmio_cache_configuration() -> x86_64::structures::paging::PageTableFlags {
+    use globus_devices::mmio::{
+        is_valid_mtrr_type, pat_selector_for_policy, validate_mtrr_default_type,
+        validate_mtrr_type_register, MmioCachePolicy, MMIO_UC_PTE_BITS,
+    };
+    use x86_64::structures::paging::PageTableFlags;
+
+    let features = unsafe { core::arch::x86_64::__cpuid(1) };
+    const PAT: u32 = 1 << 16;
+    const MTRR: u32 = 1 << 12;
+    if features.edx & PAT == 0 || features.edx & MTRR == 0 {
+        panic!("ShivaCore: CPU lacks required PAT/MTRR support for device MMIO");
+    }
+
+    let pat = unsafe { read_msr(0x277) }; // IA32_PAT
+    let selector = pat_selector_for_policy(pat, MmioCachePolicy::Uncacheable)
+        .unwrap_or_else(|error| panic!("ShivaCore: unsupported IA32_PAT layout: {:?}", error));
+    assert_eq!(selector, globus_devices::mmio::MMIO_UC_PAT_INDEX);
+
+    let mtrr_cap = unsafe { read_msr(0x0fe) }; // IA32_MTRRCAP
+    let mtrr_default = unsafe { read_msr(0x2ff) }; // IA32_MTRR_DEF_TYPE
+    validate_mtrr_default_type(mtrr_default)
+        .unwrap_or_else(|error| panic!("ShivaCore: invalid IA32_MTRR_DEF_TYPE: {:?}", error));
+
+    let variable_count = (mtrr_cap & 0xff) as u32;
+    for index in 0..variable_count {
+        let base_msr = 0x200 + index * 2;
+        let mask_msr = base_msr + 1;
+        let base = unsafe { read_msr(base_msr) };
+        let mask = unsafe { read_msr(mask_msr) };
+        if mask & (1 << 11) != 0 {
+            let memory_type = (base & 0xff) as u8;
+            if !is_valid_mtrr_type(memory_type) {
+                panic!(
+                    "ShivaCore: invalid variable MTRR type in pair {}: {}",
+                    index, memory_type
+                );
+            }
+        }
+    }
+
+    const FIXED_MTRRS: [u32; 11] = [
+        0x250, 0x258, 0x259, 0x268, 0x269, 0x26a, 0x26b, 0x26c, 0x26d, 0x26e, 0x26f,
+    ];
+    let mtrr_enabled = mtrr_default & (1 << 11) != 0;
+    let fixed_supported = mtrr_cap & (1 << 8) != 0;
+    let fixed_enabled = mtrr_default & (1 << 10) != 0;
+    if mtrr_enabled && fixed_supported && fixed_enabled {
+        for msr in FIXED_MTRRS {
+            let value = unsafe { read_msr(msr) };
+            validate_mtrr_type_register(value).unwrap_or_else(|error| {
+                panic!("ShivaCore: invalid fixed MTRR {:#x}: {:?}", msr, error)
+            });
+        }
+    }
+
+    // PAT UC has precedence over every valid MTRR type. WC remains disabled:
+    // it requires per-range MTRR compatibility analysis.
+    PageTableFlags::from_bits_truncate(MMIO_UC_PTE_BITS)
+}
+
 /// Maps an identity-based MMIO range. Existing mappings are validated across
 /// all paging levels; missing pages are installed only after full preflight.
 fn map_mmio_range(
@@ -2321,6 +2411,7 @@ fn map_mmio_range(
     page_table_root: u64,
     base: u64,
     size: u64,
+    cache_flags: x86_64::structures::paging::PageTableFlags,
 ) -> x86_64::VirtAddr {
     use globus_devices::mmio::{MMIO_GRANULE, MmioMappingGeometry};
     use x86_64::structures::paging::{
@@ -2331,7 +2422,7 @@ fn map_mmio_range(
     let geometry = MmioMappingGeometry::new(base, size)
         .unwrap_or_else(|error| panic!("Invalid MMIO geometry at 0x{:X}: {:?}", base, error));
     let page_count = geometry.mapped_size() / MMIO_GRANULE;
-    let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
+    let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE | cache_flags;
 
     for index in 0..page_count {
         let page_base = geometry
@@ -2450,7 +2541,7 @@ mod mmio_pte_tests {
                 physical_page_base: 0x20_0000,
                 writable: true,
                 no_execute: true,
-                pat_index: 0,
+                pat_index: globus_devices::mmio::MMIO_UC_PAT_INDEX,
                 leaf_level: level,
             };
             assert_eq!(
@@ -2466,7 +2557,7 @@ mod mmio_pte_tests {
             physical_page_base: 0x20_0000,
             writable: true,
             no_execute: true,
-            pat_index: 0,
+            pat_index: globus_devices::mmio::MMIO_UC_PAT_INDEX,
             leaf_level: 3,
         };
         assert_eq!(validate_mmio_unmap_page(state, 0x20_0000), Ok(()));
