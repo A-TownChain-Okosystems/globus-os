@@ -136,15 +136,18 @@ fn unmask_ioapic_gsi(gsi: u32) -> Result<(), shivacore::apic::ApicError> {
         .map_err(|_| shivacore::apic::ApicError::UnsupportedMasking)
 }
 
-/// Masks the IOAPIC redirection entry associated with a routed LAPIC vector.
-/// The vector is only a software dispatch identifier; the hardware mask is
-/// always applied to the route's GSI.
-/// Counts successful and failed hardware GSI mask/unmask operations.
+/// Number of successful IOAPIC GSI mask operations.
 pub static GSI_MASK_SUCCESSES: AtomicU64 = AtomicU64::new(0);
+/// Number of successful IOAPIC GSI unmask operations.
 pub static GSI_UNMASK_SUCCESSES: AtomicU64 = AtomicU64::new(0);
+/// Number of failed IOAPIC GSI mask operations.
 pub static GSI_MASK_FAILURES: AtomicU64 = AtomicU64::new(0);
+/// Number of failed IOAPIC GSI unmask operations.
 pub static GSI_UNMASK_FAILURES: AtomicU64 = AtomicU64::new(0);
 
+/// Masks the IOAPIC redirection entry associated with a routed LAPIC vector.
+/// The vector is only a software dispatch identifier; the hardware mask is
+/// always applied to the route's GSI. Updates the corresponding operation counter.
 pub fn mask_routed_vector(vector: u8) -> Result<(), shivacore::apic::ApicError> {
     let result = line_for_vector(vector)
         .ok_or(shivacore::apic::ApicError::UnsupportedMasking)
