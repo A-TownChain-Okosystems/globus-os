@@ -416,6 +416,38 @@ mod tests {
             .complete_release(&mmio, &mut lease, reservation)
             .unwrap();
     }
+
+    #[test]
+    fn registry_from_acpi_resources_enforces_each_disjoint_aperture() {
+        let range = |start| ResourceRange {
+            kind: crate::acpi_resources::ResourceKind::Memory,
+            minimum: start,
+            maximum: start + 0xfff,
+            translation_offset: 0,
+            length: 0x1000,
+            general_flags: Some(0),
+            type_specific_flags: Some(0),
+            producer: Some(true),
+        };
+        let ranges = [range(0x8000_0000), range(0x9000_0000)];
+        let mut registry = PciBarMappingRegistry::from_acpi_resources(&ranges).unwrap();
+        let mmio = SynchronizedMmioMappingRegistry::new();
+
+        assert!(registry.register(
+            &mmio, OWNER, bar(0, 0x9000_0000, 0x1000), MmioCachePolicy::Uncacheable,
+        ).is_ok());
+        assert!(matches!(
+            registry.register(
+                &mmio,
+                PciAddress::new(0, 0, 4, 0),
+                bar(0, 0x8000_0000, 0x2000),
+                MmioCachePolicy::Uncacheable,
+            ),
+            Err(PciBarMappingError::Resource(PciResourceError::OutsideWindow))
+        ));
+        assert_eq!(registry.reservation_count(), 1);
+    }
+
     #[test]
     fn rejects_a_lease_from_another_registry_instance() {
         let mut owner_registry = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
