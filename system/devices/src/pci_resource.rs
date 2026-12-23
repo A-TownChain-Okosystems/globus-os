@@ -126,13 +126,17 @@ impl PciResourceManager {
         Ok(Self { apertures, reservations: Vec::new(), next_id: 0 })
     }
 
-    /// Konstruiert ausschließlich aus explizit als ResourceProducer markierten
-    /// ACPI-Memory-Address-Space-Deskriptoren. Legacy- und Consumer-Ressourcen
-    /// werden nicht als PCI-Fenster interpretiert.
+    /// Konstruiert aus dem _CRS-Ressourcentemplate einer PCI-Host-Bridge.
+    /// Explizite Extended-Descriptor-Consumer werden ausgeschlossen. Bei
+    /// Word/DWord/QWord-Deskriptoren ist das Producer-Bit laut ACPI 6.6
+    /// ignoriert; diese Address-Space-Deskriptoren gelten im Root-Bridge-_CRS
+    /// als Aperture. Legacy Memory24/Memory32-Deskriptoren bleiben ausgeschlossen.
     pub fn from_acpi_resources(ranges: &[ResourceRange]) -> Result<Self, PciResourceError> {
         let mut windows = Vec::new();
         for range in ranges.iter().filter(|range| {
-            range.kind == ResourceKind::Memory && range.producer == Some(true)
+            range.kind == ResourceKind::Memory
+                && (range.producer == Some(true)
+                    || (range.producer.is_none() && range.general_flags.is_some()))
         }) {
             let start = range.translated_start().map_err(|_| PciResourceError::InvalidAperture)?;
             let end = range.translated_end().map_err(|_| PciResourceError::InvalidAperture)?;
@@ -543,7 +547,10 @@ mod tests {
             range(ResourceKind::Io, Some(true), 0xe000),
         ];
         let m = PciResourceManager::from_acpi_resources(&ranges).unwrap();
-        assert_eq!(m.apertures(), &[PciAperture { start: 0x8000, end_inclusive: 0x8fff }]);
+        assert_eq!(m.apertures(), &[
+            PciAperture { start: 0x8000, end_inclusive: 0x8fff },
+            PciAperture { start: 0xc000, end_inclusive: 0xcfff },
+        ]);
     }
 
     #[test]
