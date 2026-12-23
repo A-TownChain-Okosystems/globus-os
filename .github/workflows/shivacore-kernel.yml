@@ -250,9 +250,9 @@ jobs:
             fi
           done
           gsi_line="$(grep 'IOAPIC GSI regression:' "target/shivacore-qemu-${{ matrix.cpu }}.log" | tail -n 1)"
-          gsi_masks="$(sed -n 's/.* masks=\\([0-9][0-9]*\\).*/\\1/p' <<<"$gsi_line")"
-          gsi_unmasks="$(sed -n 's/.* unmasks=\\([0-9][0-9]*\\).*/\\1/p' <<<"$gsi_line")"
-          gsi_failures="$(sed -n 's/.* failures=\\([0-9][0-9]*\\).*/\\1/p' <<<"$gsi_line")"
+          gsi_masks="$(sed -n 's/.* masks=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+          gsi_unmasks="$(sed -n 's/.* unmasks=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+          gsi_failures="$(sed -n 's/.* failures=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
           [[ "${gsi_masks:-0}" -ge 40 && "${gsi_unmasks:-0}" -ge 40 && "${gsi_failures:-1}" -eq 0 ]] || {
             echo "BIOS IOAPIC GSI regression failed: $gsi_line"
             exit 1
@@ -355,9 +355,9 @@ jobs:
             fi
           done
           gsi_line="$(grep 'IOAPIC GSI regression:' "$log" | tail -n 1)"
-          gsi_masks="$(sed -n 's/.* masks=\\([0-9][0-9]*\\).*/\\1/p' <<<"$gsi_line")"
-          gsi_unmasks="$(sed -n 's/.* unmasks=\\([0-9][0-9]*\\).*/\\1/p' <<<"$gsi_line")"
-          gsi_failures="$(sed -n 's/.* failures=\\([0-9][0-9]*\\).*/\\1/p' <<<"$gsi_line")"
+          gsi_masks="$(sed -n 's/.* masks=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+          gsi_unmasks="$(sed -n 's/.* unmasks=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+          gsi_failures="$(sed -n 's/.* failures=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
           [[ "${gsi_masks:-0}" -ge 40 && "${gsi_unmasks:-0}" -ge 40 && "${gsi_failures:-1}" -eq 0 ]] || {
             echo "UEFI IOAPIC GSI regression failed: $gsi_line"
             exit 1
