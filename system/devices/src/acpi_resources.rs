@@ -2,8 +2,8 @@
 //!
 //! This module deliberately does not parse AML bytecode. Callers must pass the
 //! evaluated byte buffer returned by a PCI root bridge's _CRS method.
-//! Supported descriptors are the standard Word/DWord/QWord address-space
-//! descriptors, Memory24/Memory32/FixedMemory32, and IO/FixedIO descriptors.
+//! Supported descriptors are the standard Word/DWord/QWord and Extended
+//! address-space descriptors, Memory24/Memory32/FixedMemory32, and IO/FixedIO.
 //! Unknown descriptors are skipped according to their encoded length.
 //!
 //! Address-space translation offsets are preserved and applied with checked
@@ -263,7 +263,7 @@ fn parse_extended_address_descriptor(
         2 => ResourceKind::BusNumber,
         other => return Err(ResourceError::UnsupportedAddressSpace(other)),
     };
-    if payload[4] != 0 {
+    if payload[3] != 1 || payload[4] != 0 {
         return Err(ResourceError::InvalidDescriptorLength);
     }
     let general_flags = payload[1];
