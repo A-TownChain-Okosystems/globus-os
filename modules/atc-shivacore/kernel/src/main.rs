@@ -2211,7 +2211,10 @@ pub enum MmioUnmapError {
     /// Registry lifecycle transition failed.
     Registry(globus_devices::mmio_registry::MmioRegistryError),
     /// The page-table entry failed validation.
-    Pte { page_base: u64, source: MmioPteError },
+    Pte {
+        page_base: u64,
+        source: MmioPteError,
+    },
     /// A page in the reserved unmap plan has no mapping.
     MissingMapping { page_base: u64 },
     /// The page-table mapper refused to remove a preflighted page.
@@ -2239,23 +2242,23 @@ pub fn unmap_mmio_mapping(
     page_table_root: u64,
 ) -> Result<globus_devices::mmio_registry::MmioUnmapPlan, MmioUnmapError> {
     use globus_devices::mmio_registry::MmioUnmapReservation;
-    use x86_64::structures::paging::{Mapper, Size4KiB, page::Page};
     use x86_64::VirtAddr;
+    use x86_64::structures::paging::{Mapper, Size4KiB, page::Page};
 
     let online_cpus = crate::interrupts::online_cpus();
     if online_cpus != 1 {
         return Err(MmioUnmapError::TlbShootdownUnavailable { online_cpus });
     }
 
-    let reservation: MmioUnmapReservation =
-        registry.reserve_unmap(handle).map_err(MmioUnmapError::Registry)?;
+    let reservation: MmioUnmapReservation = registry
+        .reserve_unmap(handle)
+        .map_err(MmioUnmapError::Registry)?;
 
     // Phase 1: inspect every page before the first page-table mutation.
     for &page_base in reservation.pages() {
-        let inspected = unsafe {
-            inspect_mmio_pte(physical_memory_offset, page_table_root, page_base)
-        }
-        .map_err(|source| MmioUnmapError::Pte { page_base, source });
+        let inspected =
+            unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
+                .map_err(|source| MmioUnmapError::Pte { page_base, source });
         let state = match inspected {
             Ok(Some(state)) => state,
             Ok(None) => {
