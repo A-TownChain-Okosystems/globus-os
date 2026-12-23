@@ -264,7 +264,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     // SC-006 REQ-03: Die LAPIC-Registerschicht an das MMIO-Fenster anbinden.
     // Ohne diesen Schritt blieb `apic.rs` folgenlos.
-    let lapic_address = map_mmio_range(&mut mapper, &mut frame_allocator, phys_mem_offset, lapic_base, 0x1000);
+    let lapic_address = map_mmio_range(&mut mapper, &mut frame_allocator, phys_mem_offset, boot_cr3_frame.start_address().as_u64(), lapic_base, 0x1000);
     let mut lapic = unsafe {
         shivacore::apic::LocalApic::new(shivacore::apic::MappedRegisters::new(
             lapic_address.as_u64() as *mut u32,
@@ -681,7 +681,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 info.address
             );
             let ioapic_base =
-                map_mmio_range(&mut mapper, &mut frame_allocator, phys_mem_offset, u64::from(info.address), 0x1000);
+                map_mmio_range(&mut mapper, &mut frame_allocator, phys_mem_offset, boot_cr3_frame.start_address().as_u64(), u64::from(info.address), 0x1000);
             serial_println!(
                 "ShivaCore: IOAPIC-Fenster bei 0x{:X}.",
                 ioapic_base.as_u64()
@@ -2082,10 +2082,10 @@ fn decode_mmio_pte_path(
 /// contains leaf flags only; parent restrictions must be combined separately.
 unsafe fn inspect_mmio_pte(
     physical_memory_offset: x86_64::VirtAddr,
+    page_table_root: u64,
     virtual_address: u64,
 ) -> Result<Option<MmioPteState>, MmioPteError> {
     use core::ptr::read_volatile;
-    use x86_64::registers::control::Cr3;
     use x86_64::VirtAddr;
 
     const PRESENT: u64 = 1;
@@ -2097,8 +2097,7 @@ unsafe fn inspect_mmio_pte(
         ((virtual_address >> 21) & 0x1ff) as usize,
         ((virtual_address >> 12) & 0x1ff) as usize,
     ];
-    let (root_frame, _) = Cr3::read();
-    let mut table_physical = root_frame.start_address().as_u64();
+    let mut table_physical = page_table_root;
     let mut entries = [0u64; 4];
 
     for level in 0..4 {
@@ -2154,6 +2153,7 @@ fn map_mmio_range(
     mapper: &mut x86_64::structures::paging::mapper::OffsetPageTable,
     frame_allocator: &mut crate::memory::BootInfoFrameAllocator,
     physical_memory_offset: x86_64::VirtAddr,
+    page_table_root: u64,
     base: u64,
     size: u64,
 ) -> x86_64::VirtAddr {
@@ -2172,7 +2172,7 @@ fn map_mmio_range(
         let page_base = geometry.page_base()
             .checked_add(index * MMIO_GRANULE)
             .expect("MMIO page address overflow");
-        let existing = unsafe { inspect_mmio_pte(physical_memory_offset, page_base) }
+        let existing = unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
             .unwrap_or_else(|error| panic!("Invalid MMIO PTE at 0x{:X}: {:?}", page_base, error));
         if let Some(state) = existing {
             validate_existing_mmio_page(state, page_base)
