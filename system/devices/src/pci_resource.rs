@@ -85,6 +85,10 @@ pub struct PciAperture {
     pub start: u64,
     /// Letzte vom Host-Bridge-Fenster bereitgestellte Adresse (inklusiv).
     pub end_inclusive: u64,
+    /// Originale ACPI Type-Specific Flags, falls aus _CRS abgeleitet.
+    pub type_specific_flags: Option<u8>,
+    /// Originale ACPI Extended Type-Specific Attributes, falls vorhanden.
+    pub type_specific_attributes: Option<u64>,
 }
 
 /// Verwaltet BAR-Regionen innerhalb validierter PCI-Host-Bridge-Fenster.
@@ -113,13 +117,21 @@ impl PciResourceManager {
         if windows.is_empty() {
             return Err(PciResourceError::NoApertures);
         }
-        let mut apertures: Vec<PciAperture> = windows
+        let apertures = windows
             .iter()
             .map(|(start, end_inclusive)| PciAperture {
                 start: *start,
                 end_inclusive: *end_inclusive,
+                type_specific_flags: None,
+                type_specific_attributes: None,
             })
             .collect();
+        Self::from_aperture_records(apertures)
+    }
+
+    fn from_aperture_records(
+        mut apertures: Vec<PciAperture>,
+    ) -> Result<Self, PciResourceError> {
         if apertures.iter().any(|a| a.start > a.end_inclusive) {
             return Err(PciResourceError::InvalidAperture);
         }
@@ -143,11 +155,23 @@ impl PciResourceManager {
     /// ignoriert; diese Address-Space-Deskriptoren gelten im Root-Bridge-_CRS
     /// als Aperture. Legacy Memory24/Memory32-Deskriptoren bleiben ausgeschlossen.
     pub fn from_acpi_resources(ranges: &[ResourceRange]) -> Result<Self, PciResourceError> {
-        let mut windows = Vec::new();
+        let mut apertures = Vec::new();
         for range in ranges.iter().filter(|range| {
-            range.kind == ResourceKind::Memory
-                && (range.producer == Some(true)
-                    || (range.producer.is_none() && range.general_flags.is_some()))
+            if range.kind != ResourceKind::Memory {
+                return false;
+            }
+            match range.producer {
+                Some(producer) => producer,
+                None => {
+                    // Legacy Word/DWord/QWord descriptors have no producer bit.
+                    // Their Memory-to-I/O translation flag must be clear and
+                    // reserved type-specific bits must remain zero.
+                    range.general_flags.is_some()
+                        && range
+                            .type_specific_flags
+                            .is_some_and(|flags| flags & 0xE0 == 0)
+                }
+            }
         }) {
             let start = range
                 .translated_start()
@@ -155,9 +179,14 @@ impl PciResourceManager {
             let end = range
                 .translated_end()
                 .map_err(|_| PciResourceError::InvalidAperture)?;
-            windows.push((start, end));
+            apertures.push(PciAperture {
+                start,
+                end_inclusive: end,
+                type_specific_flags: range.type_specific_flags,
+                type_specific_attributes: range.type_specific_attributes,
+            });
         }
-        Self::from_apertures(&windows)
+        Self::from_aperture_records(apertures)
     }
 
     /// Die einzelnen validierten Fenster, aufsteigend nach Startadresse.
@@ -564,6 +593,7 @@ mod tests {
             general_flags: Some(0),
             type_specific_flags: Some(0),
             producer,
+            type_specific_attributes: None,
         };
         let ranges = [
             range(ResourceKind::Memory, Some(true), 0x8000),
@@ -573,8 +603,18 @@ mod tests {
         ];
         let m = PciResourceManager::from_acpi_resources(&ranges).unwrap();
         assert_eq!(m.apertures(), &[
-            PciAperture { start: 0x8000, end_inclusive: 0x8fff },
-            PciAperture { start: 0xc000, end_inclusive: 0xcfff },
+            PciAperture {
+                start: 0x8000,
+                end_inclusive: 0x8fff,
+                type_specific_flags: Some(0),
+                type_specific_attributes: None,
+            },
+            PciAperture {
+                start: 0xc000,
+                end_inclusive: 0xcfff,
+                type_specific_flags: Some(0),
+                type_specific_attributes: None,
+            },
         ]);
     }
 
@@ -589,6 +629,7 @@ mod tests {
             general_flags: Some(1),
             type_specific_flags: Some(0),
             producer: Some(false),
+            type_specific_attributes: None,
         };
         assert_eq!(
             PciResourceManager::from_acpi_resources(&[consumer]).err(),
