@@ -43,8 +43,9 @@ pub unsafe fn switch_acknowledge_to_apic(
     mapping_handle: globus_devices::mmio_registry::MmioMappingHandle,
 ) {
     assert!(mapping_handle.id() != 0, "LAPIC EOI requires a live registry handle");
-    assert!(mapped_base != 0 && mapped_base.checked_add(EOI_BASE_OFFSET).is_some());
-    assert!(mapped_base.is_multiple_of(core::mem::align_of::<u32>() as u64));
+    assert!(mapped_base != 0 && mapped_base.checked_add(0x1000).is_some());
+    assert_eq!(mapped_base & 0xFFF, 0, "LAPIC mapping base must be page aligned");
+    assert_eq!(mapped_base % core::mem::align_of::<u32>() as u64, 0);
     // The caller acquired and retains the permanent registry lease before
     // publishing this pointer; the boot path intentionally never releases it.
     EOI_BASE.store(mapped_base, Ordering::Release);
@@ -73,7 +74,7 @@ pub fn acknowledge_interrupt() {
     if handle_id == 0 || base == 0 {
         return;
     }
-    // SAFETY: base stammt aus dem gemappten LAPIC-Fenster (map_mmio_page) und
+    // SAFETY: base stammt aus dem validierten, registry-leased LAPIC-Fenster (map_mmio_range) und
     // deckt das EOI-Register bei Offset 0x0B0 ab.
     unsafe {
         core::ptr::write_volatile((base + EOI_BASE_OFFSET) as *mut u32, 0);
