@@ -70,6 +70,8 @@ pub enum ResourceError {
     InvalidRange,
     /// The resource template has no EndTag descriptor.
     MissingEndTag,
+    /// A non-zero EndTag checksum does not validate the complete template.
+    InvalidChecksum,
     /// Bytes follow EndTag other than its optional checksum byte.
     TrailingData,
     /// Address arithmetic overflowed.
@@ -101,10 +103,19 @@ pub fn parse_resource_template(bytes: &[u8]) -> Result<Vec<ResourceRange>, Resou
                 if length != 1 {
                     return Err(ResourceError::InvalidDescriptorLength);
                 }
-                if offset == bytes.len() || offset + 1 == bytes.len() {
-                    return Ok(ranges);
+                if offset != bytes.len() {
+                    return Err(ResourceError::TrailingData);
                 }
-                return Err(ResourceError::TrailingData);
+                let checksum = bytes[offset - 1];
+                if checksum != 0
+                    && bytes[..offset]
+                        .iter()
+                        .fold(0u8, |sum, byte| sum.wrapping_add(*byte))
+                        != 0
+                {
+                    return Err(ResourceError::InvalidChecksum);
+                }
+                return Ok(ranges);
             }
 
             match item_type {
@@ -362,6 +373,24 @@ mod tests {
         assert_eq!(
             parse_resource_template(&bytes),
             Err(ResourceError::MissingEndTag)
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_nonzero_end_tag_checksum() {
+        let bytes = [0x79, 1];
+        assert_eq!(
+            parse_resource_template(&bytes),
+            Err(ResourceError::InvalidChecksum)
+        );
+    }
+
+    #[test]
+    fn rejects_trailing_bytes_after_end_tag() {
+        let bytes = [0x79, 0, 0];
+        assert_eq!(
+            parse_resource_template(&bytes),
+            Err(ResourceError::TrailingData)
         );
     }
 
