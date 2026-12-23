@@ -22,6 +22,7 @@ mod hal;
 mod identity_gate;
 mod interrupts;
 mod memory;
+mod mmio_operation_region;
 mod serial;
 /// Diensteverwaltung: dieselbe Instanz wie in der Bibliothek, hier fuer den
 /// Kernel-Start noetig, weil der Exit-Pfad im Binaerbaum liegt.
@@ -292,6 +293,28 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         ))
     };
     let spurious = lapic.enable();
+    // Exercise the same registry-bound, width-checked path that the AML
+    // OperationRegion Handler will use. LAPIC ID is a read-only register.
+    let lapic_operation_region = unsafe {
+        mmio_operation_region::from_registered_mapping(
+            &MMIO_MAPPING_REGISTRY,
+            lapic_window.handle,
+            lapic_window.address.as_u64(),
+            lapic_window.size,
+        )
+    }
+    .unwrap_or_else(|error| panic!("LAPIC OperationRegion creation failed: {:?}", error));
+    let lapic_id_register = lapic_operation_region
+        .read(
+            0x20,
+            globus_devices::mmio_operation_region::MmioOperationWidth::Dword,
+        )
+        .unwrap_or_else(|error| panic!("LAPIC OperationRegion read failed: {:?}", error));
+    drop(lapic_operation_region);
+    serial_println!(
+        "ShivaCore: LAPIC OperationRegion lease/read OK (ID register=0x{:08X}).",
+        lapic_id_register
+    );
     serial_println!(
         "ShivaCore: LAPIC aktiv (id={}, spurious=0x{:X}).",
         lapic.id(),
@@ -2399,6 +2422,7 @@ fn validate_mmio_cache_configuration() -> x86_64::structures::paging::PageTableF
 struct MappedMmioWindow {
     address: x86_64::VirtAddr,
     handle: globus_devices::mmio_registry::MmioMappingHandle,
+    size: u64,
 }
 
 /// Maps and registers an identity-based MMIO range. Registry ownership is
@@ -2486,6 +2510,7 @@ fn map_mmio_range(
     MappedMmioWindow {
         address: VirtAddr::new(geometry.physical_base()),
         handle,
+        size,
     }
 }
 
