@@ -5,9 +5,7 @@
 //! access before the backend can touch device memory.
 
 use crate::mmio::MmioCachePolicy;
-use crate::mmio_registry::{
-    MmioMappingHandle, MmioRegistryError, SynchronizedMmioMappingRegistry,
-};
+use crate::mmio_registry::{MmioMappingHandle, MmioRegistryError, SynchronizedMmioMappingRegistry};
 
 /// Width of one OperationRegion register access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
