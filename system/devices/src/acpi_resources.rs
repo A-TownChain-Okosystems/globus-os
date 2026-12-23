@@ -43,6 +43,8 @@ pub struct ResourceRange {
     /// Explicit ResourceProducer classification where the descriptor format defines it.
     /// `None` means the wire format does not provide an unambiguous producer bit.
     pub producer: Option<bool>,
+    /// Extended-descriptor Type-Specific Attributes (_ATT), when present.
+    pub type_specific_attributes: Option<u64>,
 }
 
 impl ResourceRange {
@@ -257,6 +259,7 @@ fn parse_address_descriptor(
         Some(general_flags),
         Some(type_specific_flags),
         None,
+        None,
     )
 }
 
@@ -284,6 +287,7 @@ fn parse_extended_address_descriptor(
     let maximum = read_width(payload, 21, 8)?;
     let translation_offset = read_width(payload, 29, 8)?;
     let length = read_width(payload, 37, 8)?;
+    let type_specific_attributes = read_width(payload, 45, 8)?;
     push_range_with_flags(
         ranges,
         kind,
@@ -294,6 +298,7 @@ fn parse_extended_address_descriptor(
         Some(general_flags),
         Some(payload[2]),
         Some(general_flags & 1 == 0),
+        Some(type_specific_attributes),
     )
 }
 
@@ -315,6 +320,7 @@ fn push_range(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -328,6 +334,7 @@ fn push_range_with_flags(
     general_flags: Option<u8>,
     type_specific_flags: Option<u8>,
     producer: Option<bool>,
+    type_specific_attributes: Option<u64>,
 ) -> Result<(), ResourceError> {
     if length == 0 || maximum < minimum {
         return Err(ResourceError::InvalidRange);
@@ -347,6 +354,7 @@ fn push_range_with_flags(
         general_flags,
         type_specific_flags,
         producer,
+        type_specific_attributes,
     };
     // Validate the translated aperture now, not later during MMIO mapping.
     range.translated_end()?;
@@ -416,6 +424,7 @@ mod tests {
         assert_eq!(ranges[0].general_flags, Some(0));
         assert_eq!(ranges[0].type_specific_flags, Some(0));
         assert_eq!(ranges[0].producer, None);
+        assert_eq!(ranges[0].type_specific_attributes, None);
         assert_eq!(ranges[0].translated_start(), Ok(0x1_0000_1000));
         assert_eq!(ranges[0].translated_end(), Ok(0x1_0000_1fff));
     }
@@ -456,6 +465,7 @@ mod tests {
         assert_eq!(producer[0].producer, Some(true));
         assert_eq!(producer[0].general_flags, Some(0));
         assert_eq!(producer[0].type_specific_flags, Some(0));
+        assert_eq!(producer[0].type_specific_attributes, Some(0));
         assert_eq!(producer[0].translated_start(), Ok(0x8000_0000));
         assert_eq!(producer[0].translated_end(), Ok(0x80ff_ffff));
 
