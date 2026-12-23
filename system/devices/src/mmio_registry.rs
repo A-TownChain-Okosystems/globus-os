@@ -199,17 +199,19 @@ impl MmioMappingRegistry {
     ///
     /// Prefer acquire_range when a caller will access only a subrange.
     pub fn acquire(&mut self, handle: MmioMappingHandle) -> Result<(), MmioRegistryError> {
-        let record = self
+        let (physical_base, size, cache_policy) = self
             .records
             .iter()
             .find(|record| record.handle == handle)
+            .map(|record| {
+                (
+                    record.geometry.physical_base(),
+                    record.geometry.size(),
+                    record.cache_policy,
+                )
+            })
             .ok_or(MmioRegistryError::UnknownHandle)?;
-        self.acquire_range(
-            handle,
-            record.geometry.physical_base(),
-            record.geometry.size(),
-            record.cache_policy,
-        )
+        self.acquire_range(handle, physical_base, size, cache_policy)
     }
 
     /// Releases one active-use reference.
@@ -462,6 +464,40 @@ mod tests {
         assert_eq!(
             registry.reserve_unmap(MmioMappingHandle(999)),
             Err(MmioRegistryError::UnknownHandle)
+        );
+    }
+
+    #[test]
+    fn range_lease_requires_containment_and_matching_cache_policy() {
+        let registry = SynchronizedMmioMappingRegistry::new();
+        let handle = registry
+            .register(0x1000, 0x3000, MmioCachePolicy::Uncacheable)
+            .unwrap();
+
+        registry
+            .acquire_range(handle, 0x1800, 0x800, MmioCachePolicy::Uncacheable)
+            .unwrap();
+        assert_eq!(
+            registry.reserve_unmap(handle),
+            Err(MmioRegistryError::ActiveUsers)
+        );
+        registry.release_user(handle).unwrap();
+
+        assert_eq!(
+            registry.acquire_range(handle, 0x3f00, 0x200, MmioCachePolicy::Uncacheable),
+            Err(MmioRegistryError::InvalidGeometry)
+        );
+        assert_eq!(
+            registry.acquire_range(handle, 0x1800, 0x100, MmioCachePolicy::WriteCombining),
+            Err(MmioRegistryError::CachePolicyConflict)
+        );
+        assert_eq!(
+            registry.acquire_range(handle, 0x0800, 0x100, MmioCachePolicy::Uncacheable),
+            Err(MmioRegistryError::InvalidGeometry)
+        );
+        assert_eq!(
+            registry.acquire_range(handle, 0x1800, 0, MmioCachePolicy::Uncacheable),
+            Err(MmioRegistryError::InvalidGeometry)
         );
     }
 
