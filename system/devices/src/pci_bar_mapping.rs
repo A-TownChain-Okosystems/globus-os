@@ -94,9 +94,10 @@ impl PciBarMappingRegistry {
         Self::from_resources(resources)
     }
 
-    /// Creates a coordinator from validated ACPI ResourceProducer memory
-    /// apertures. Consumer, legacy, I/O, and unclassified descriptors are
-    /// deliberately excluded by the resource manager.
+    /// Creates a coordinator from a PCI host bridge's validated ACPI _CRS.
+    /// Explicit Extended-descriptor consumers and non-memory resources are
+    /// excluded. Legacy Word/DWord/QWord descriptors are treated as windows
+    /// in this PCI-root-bridge context, per ACPI 6.6 compatibility semantics.
     pub fn from_acpi_resources(ranges: &[ResourceRange]) -> Result<Self, PciBarMappingError> {
         let resources = PciResourceManager::from_acpi_resources(ranges)
             .map_err(PciBarMappingError::Resource)?;
@@ -433,9 +434,14 @@ mod tests {
         let mut registry = PciBarMappingRegistry::from_acpi_resources(&ranges).unwrap();
         let mmio = SynchronizedMmioMappingRegistry::new();
 
-        assert!(registry.register(
-            &mmio, OWNER, bar(0, 0x9000_0000, 0x1000), MmioCachePolicy::Uncacheable,
-        ).is_ok());
+        assert!(registry
+            .register(
+                &mmio,
+                OWNER,
+                bar(0, 0x9000_0000, 0x1000),
+                MmioCachePolicy::Uncacheable,
+            )
+            .is_ok());
         assert!(matches!(
             registry.register(
                 &mmio,
@@ -477,5 +483,4 @@ mod tests {
             .complete_release(&mmio, &mut lease, reservation)
             .unwrap();
     }
-
 }
