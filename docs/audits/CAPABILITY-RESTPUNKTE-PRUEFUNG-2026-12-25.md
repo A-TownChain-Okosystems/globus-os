@@ -5,7 +5,9 @@
 **Audit-Basis vor Korrekturen:** `6eb055b281a5f722e2bdd987a8100a9b530ed1ad`  
 **Ausgangslage an der Auditbasis:** 36 Commits vor `main`.  
 **Aktueller CAP-S4-01-Code-HEAD:** `b665ce8481e54fe8f02657d27c16e509af04c789`.  
-**Aktueller Vergleich:** 64 Commits ahead, 0 behind; `main` bleibt auf `249cf66ed273eae84991ebc7238068f2c0f04f87` unverändert.  
+**Vergleich am CAP-S4-01-Code-HEAD:** 64 Commits ahead, 0 behind.  
+**Aktueller Branch-HEAD nach Dokumentationsupdates:** `887fd061c6645a2c5f6e29e1ba104fc2fa2c399f` (68 ahead, 0 behind).  
+`main` bleibt auf `249cf66ed273eae84991ebc7238068f2c0f04f87` unverändert.  
 **Status:** Teilweise korrigiert; CI und die Architektur-Restentscheidungen sind offen. Dieses Dokument ist ein Audit-Addendum, keine Änderung der historischen Owner-Entscheidungen.
 
 ## 1. Umgesetzte Korrekturen
