@@ -2916,6 +2916,10 @@ mod mmio_pte_tests {
                 leaf_level: level,
             };
             assert_eq!(
+                validate_existing_mmio_page(state, 0x20_0000),
+                Err(MmioPteError::UnsupportedHugePage { level })
+            );
+            assert_eq!(
                 validate_mmio_map_target(Some(state), 0x20_0000),
                 Err(MmioPteError::UnsupportedHugePage { level })
             );
