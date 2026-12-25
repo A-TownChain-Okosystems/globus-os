@@ -2,6 +2,21 @@
 //! Physical memory and paging initialization for the x86-64 boot path.
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+/// Physischer Speicheroffset des Bootloaders, benoetigt fuer sichere PTE-Walks.
+static PHYSICAL_MEMORY_OFFSET: AtomicU64 = AtomicU64::new(0);
+
+/// Liefert den beim Paging-Setup gesetzten physischen Speicheroffset.
+pub fn physical_memory_offset() -> Option<VirtAddr> {
+    let offset = PHYSICAL_MEMORY_OFFSET.load(Ordering::Acquire);
+    (offset != 0).then(|| VirtAddr::new(offset))
+}
+
+/// Uebernimmt den Bootloader-Offset in die Bibliotheksinstanz des Kernels.
+pub fn set_physical_memory_offset(offset: VirtAddr) {
+    PHYSICAL_MEMORY_OFFSET.store(offset.as_u64(), Ordering::Release);
+}
 
 use bootloader_api::info::{MemoryRegionKind, MemoryRegions};
 use x86_64::{
@@ -11,6 +26,7 @@ use x86_64::{
 
 /// Abbildet die aktiven Seitentabellen ueber den physischen Speicherabstand und gibt die Offset-Abbildung darauf zurueck.
 pub unsafe fn init(physical_memory_offset: VirtAddr) -> OffsetPageTable<'static> {
+    PHYSICAL_MEMORY_OFFSET.store(physical_memory_offset.as_u64(), Ordering::Release);
     let level_4_table = active_level_4_table(physical_memory_offset);
     OffsetPageTable::new(level_4_table, physical_memory_offset)
 }

@@ -210,7 +210,7 @@ pub struct AuditEntry {
     pub result: AuditResult,
     /// Hash des Vorgaengers; bei Eintrag eins alle Nullen.
     pub prev_hash: [u8; 32],
-    /// Keccak-256 ueber Nummer, Zeit, Akteur, Aktion, Ressource und Vorgaengerhash.
+    /// Version-2-Keccak-256 ueber alle Felder einschliesslich Ergebnis und Vorgaengerhash.
     pub entry_hash: [u8; 32],
 }
 
@@ -261,15 +261,9 @@ impl AuditLog {
         let seq = entries.len() as u64 + 1;
         let prev_hash = *self.last_hash.lock();
 
-        // Einfacher Hash: seq + timestamp + did + action + resource + prev_hash
-        let mut hasher_input = Vec::new();
-        hasher_input.extend_from_slice(&seq.to_be_bytes());
-        hasher_input.extend_from_slice(&timestamp.to_be_bytes());
-        hasher_input.extend_from_slice(actor_did.as_bytes());
-        hasher_input.extend_from_slice(action.as_bytes());
-        hasher_input.extend_from_slice(resource.as_bytes());
-        hasher_input.extend_from_slice(&prev_hash);
-        let entry_hash = simple_hash(&hasher_input);
+        let entry_hash = audit_entry_hash(
+            seq, timestamp, &actor_did, &action, &resource, result, &prev_hash,
+        );
 
         *self.last_hash.lock() = entry_hash;
         entries.push(AuditEntry {
@@ -296,15 +290,15 @@ impl AuditLog {
             if entry.prev_hash != expected_prev {
                 return false;
             }
-            // Recompute hash
-            let mut hasher_input = Vec::new();
-            hasher_input.extend_from_slice(&entry.seq.to_be_bytes());
-            hasher_input.extend_from_slice(&entry.timestamp.to_be_bytes());
-            hasher_input.extend_from_slice(entry.actor_did.as_bytes());
-            hasher_input.extend_from_slice(entry.action.as_bytes());
-            hasher_input.extend_from_slice(entry.resource.as_bytes());
-            hasher_input.extend_from_slice(&entry.prev_hash);
-            let recomputed = simple_hash(&hasher_input);
+            let recomputed = audit_entry_hash(
+                entry.seq,
+                entry.timestamp,
+                &entry.actor_did,
+                &entry.action,
+                &entry.resource,
+                entry.result,
+                &entry.prev_hash,
+            );
             if recomputed != entry.entry_hash {
                 return false;
             }
@@ -341,6 +335,40 @@ impl AuditLog {
             .cloned()
             .collect()
     }
+}
+
+/// Computes the canonical version-2 audit entry digest.
+///
+/// Domain separation and length-prefixed strings prevent ambiguous field
+/// concatenation. The result tag is part of the digest, so changing Allowed,
+/// Denied, or Error invalidates the chain.
+fn audit_entry_hash(
+    seq: u64,
+    timestamp: u64,
+    actor_did: &str,
+    action: &str,
+    resource: &str,
+    result: AuditResult,
+    prev_hash: &[u8; 32],
+) -> [u8; 32] {
+    let mut input = Vec::new();
+    input.extend_from_slice(b"SHIVACORE-AUDIT-V2\0");
+    input.extend_from_slice(&seq.to_be_bytes());
+    input.extend_from_slice(&timestamp.to_be_bytes());
+
+    for field in [actor_did, action, resource] {
+        input.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        input.extend_from_slice(field.as_bytes());
+    }
+
+    let result_tag = match result {
+        AuditResult::Allowed => 1u8,
+        AuditResult::Denied => 2u8,
+        AuditResult::Error => 3u8,
+    };
+    input.push(result_tag);
+    input.extend_from_slice(prev_hash);
+    simple_hash(&input)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -980,6 +1008,37 @@ mod tests {
             AuditResult::Denied,
         );
         assert!(log.verify_chain());
+    }
+
+    #[test]
+    fn test_audit_log_result_mutation_invalidates_chain() {
+        let log = AuditLog::new();
+        log.log(
+            1000,
+            "did:security".into(),
+            "capability.check".into(),
+            "cap:42".into(),
+            AuditResult::Denied,
+        );
+        assert!(log.verify_chain());
+
+        log.entries.lock()[0].result = AuditResult::Allowed;
+        assert!(
+            !log.verify_chain(),
+            "result mutation must invalidate digest"
+        );
+    }
+
+    #[test]
+    fn test_audit_log_hash_binds_all_result_variants() {
+        let prev = [0u8; 32];
+        let allowed = audit_entry_hash(1, 10, "did:a", "read", "/x", AuditResult::Allowed, &prev);
+        let denied = audit_entry_hash(1, 10, "did:a", "read", "/x", AuditResult::Denied, &prev);
+        let error = audit_entry_hash(1, 10, "did:a", "read", "/x", AuditResult::Error, &prev);
+
+        assert_ne!(allowed, denied);
+        assert_ne!(allowed, error);
+        assert_ne!(denied, error);
     }
 
     #[test]

@@ -753,15 +753,11 @@ fn handle_console(pid: Pid, request: SyscallRequest) -> shivacore::syscall::Sysc
             if !space.range_readable(request.buffer_ptr, len) {
                 return SyscallResponse::err(AbiError::InvalidPayload);
             }
-            // Der Bereich ist gegen das Prozessabbild geprueft und die Laenge
-            // begrenzt: die Kopie bleibt im Fenster und im Stapelpuffer.
+            // Live-PTE-Pruefung und Kopie erfolgen atomar gegen lokale Preemption.
             let mut bytes = [0u8; CONSOLE_MAX_BYTES];
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    request.buffer_ptr as *const u8,
-                    bytes.as_mut_ptr(),
-                    len,
-                );
+            if !shivacore::addr_space::copy_from_active_user(&mut bytes[..len], request.buffer_ptr)
+            {
+                return SyscallResponse::err(AbiError::InvalidPayload);
             }
             // Ungueltiges UTF-8 wird nicht erfunden, sondern leer gelassen:
             // ein falsches Zeichen auf dem Bildschirm waere eine Behauptung.
@@ -824,14 +820,10 @@ fn handle_identity_check(pid: Pid, request: SyscallRequest) -> shivacore::syscal
         return SyscallResponse::err(AbiError::InvalidPayload);
     }
 
-    // Kopie in den Kernel, danach wird nur noch Kernspeicher gelesen.
+    // Live-PTE-Pruefung aller Seiten vor dem Lesen des Passwortpuffers.
     let mut password = [0u8; IDENTITY_MAX_PASSWORD_BYTES];
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            request.buffer_ptr as *const u8,
-            password.as_mut_ptr(),
-            length,
-        );
+    if !shivacore::addr_space::copy_from_active_user(&mut password[..length], request.buffer_ptr) {
+        return SyscallResponse::err(AbiError::InvalidPayload);
     }
     let started = unsafe { core::arch::x86_64::_rdtsc() };
     let outcome = crate::identity_gate::check(&password[..length]);
@@ -2046,12 +2038,11 @@ extern "C" fn syscall_gate_rust(frame: &mut UserTrapFrame) {
         }
     }
 
-    // Kopie in den Kernel, danach wird nur noch der Kernspeicher gelesen.
+    // Kopie nur nach Live-PTE-Pruefung aller betroffenen User-Seiten.
     let mut block_bytes = [0u8; libshivacore::SYSCALL_BLOCK_MAX_SIZE];
-    // Der Bereich ist als beschreibbarer User-Bereich geprueft und die Laenge
-    // ist auf SYSCALL_BLOCK_MAX_SIZE begrenzt — die Kopie bleibt im Fenster.
-    unsafe {
-        core::ptr::copy_nonoverlapping(block_ptr as *const u8, block_bytes.as_mut_ptr(), block_len);
+    if !shivacore::addr_space::copy_from_active_user(&mut block_bytes[..block_len], block_ptr) {
+        reply(frame, 0, Some(libshivacore::AbiError::InvalidPayload));
+        return;
     }
 
     // Diagnose: den rohen Opcode mitloggen, wenn er weder Yield noch
