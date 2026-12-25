@@ -35,6 +35,9 @@ pub enum PciBarMappingError {
     RegistryMismatch,
     /// No further unique registry identity can be allocated.
     RegistryIdExhausted,
+    /// A failed cross-registry operation could not safely roll back; the PCI
+    /// aperture reservation is intentionally retained to prevent reuse.
+    RollbackFailed,
     /// The lease is already released or is in an invalid transition state.
     InvalidLeaseState,
 }
@@ -162,17 +165,28 @@ impl PciBarMappingRegistry {
         let mapping_handle = match mmio.register(bar.base, bar.size, policy) {
             Ok(handle) => handle,
             Err(error) => {
-                let _ = self.resources.release(reservation_id);
+                self.resources
+                    .release(reservation_id)
+                    .map_err(|_| PciBarMappingError::RollbackFailed)?;
                 return Err(PciBarMappingError::Mmio(error));
             }
         };
         if let Err(error) = mmio.acquire(mapping_handle) {
             // The handle has not escaped this function. Retire its empty
-            // registration and roll back the PCI reservation.
-            if let Ok(reservation) = mmio.reserve_unmap(mapping_handle) {
-                let _ = mmio.complete_unmap(reservation);
+            // registration before releasing the PCI aperture. If either
+            // registry transition fails, keep the PCI reservation occupied:
+            // releasing it could let another device claim a range whose MMIO
+            // registry state is still live or uncertain.
+            let reservation = mmio
+                .reserve_unmap(mapping_handle)
+                .map_err(|_| PciBarMappingError::RollbackFailed)?;
+            if mmio.complete_unmap(reservation.clone()).is_err() {
+                let _ = mmio.quarantine_unmap(reservation);
+                return Err(PciBarMappingError::RollbackFailed);
             }
-            let _ = self.resources.release(reservation_id);
+            self.resources
+                .release(reservation_id)
+                .map_err(|_| PciBarMappingError::RollbackFailed)?;
             return Err(PciBarMappingError::Mmio(error));
         }
 
