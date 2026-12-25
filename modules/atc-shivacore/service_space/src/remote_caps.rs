@@ -154,15 +154,16 @@ impl RemoteCapabilityTicket {
     }
 }
 
-/// Erzeugt ein neues RCT (vom Issuer signiert)
-pub fn issue_ticket<C: CryptoProvider>(
+/// Erzeugt ein neues RCT nach strikter Rechtevalidierung.
+pub fn try_issue_ticket<C: CryptoProvider>(
     issuer: &C,
     subject_did: Did,
     resource: ResourceDescriptor,
     constraints: Constraints,
     parent_ticket_nonce: Option<String>,
     nonce: String,
-) -> RemoteCapabilityTicket {
+) -> Result<RemoteCapabilityTicket, TicketError> {
+    Rights::try_from_bits(resource.rights.bits()).map_err(|_| TicketError::InvalidRights)?;
     let unsigned = RemoteCapabilityTicket {
         issuer_did: issuer.did().clone(),
         subject_did: subject_did.clone(),
@@ -173,7 +174,7 @@ pub fn issue_ticket<C: CryptoProvider>(
         parent_ticket_nonce,
     };
     let signature = issuer.sign(&unsigned.signing_payload());
-    RemoteCapabilityTicket {
+    Ok(RemoteCapabilityTicket {
         issuer_did: issuer.did().clone(),
         subject_did,
         resource,
@@ -181,7 +182,28 @@ pub fn issue_ticket<C: CryptoProvider>(
         nonce,
         issuer_signature: signature,
         parent_ticket_nonce: unsigned.parent_ticket_nonce,
-    }
+    })
+}
+
+/// Kompatibilitaetswrapper fuer vertrauenswuerdige interne Aufrufer.
+/// Ungepruefte Rechtewerte muessen try_issue_ticket verwenden.
+pub fn issue_ticket<C: CryptoProvider>(
+    issuer: &C,
+    subject_did: Did,
+    resource: ResourceDescriptor,
+    constraints: Constraints,
+    parent_ticket_nonce: Option<String>,
+    nonce: String,
+) -> RemoteCapabilityTicket {
+    try_issue_ticket(
+        issuer,
+        subject_did,
+        resource,
+        constraints,
+        parent_ticket_nonce,
+        nonce,
+    )
+    .expect("Ticket-Ausstellung mit ungueltigen Rechtebits")
 }
 
 /// Lokale Capability nach erfolgreicher Ticket-Einloesung
@@ -260,6 +282,11 @@ impl NonceStore {
         }
         self.seen.insert(nonce.to_string());
         true
+    }
+
+    /// Prueft, ob ein Nonce bereits eingeloest wurde, ohne ihn zu veraendern.
+    pub fn contains(&self, nonce: &str) -> bool {
+        self.seen.contains(nonce)
     }
 }
 
@@ -414,8 +441,34 @@ impl RemoteCapabilityResolver {
             }
         }
 
-        // 4. Letztes Ticket einloesen
-        self.resolve::<C>(&chain[chain.len() - 1])
+        // 4. Alle Nonces der Kette muessen neu und untereinander eindeutig sein.
+        let mut chain_nonces = BTreeSet::new();
+        for ticket in chain {
+            if self.nonces.contains(&ticket.nonce) || !chain_nonces.insert(ticket.nonce.clone()) {
+                return Err(TicketError::Replay);
+            }
+        }
+
+        // 5. Vorab pruefen, damit Parent-Nonces nur bei einer ansonsten
+        // gueltigen Kette verbraucht werden.
+        let final_ticket = &chain[chain.len() - 1];
+        if final_ticket.subject_did != self.own_did {
+            return Err(TicketError::WrongSubject);
+        }
+        if self.current_time > final_ticket.constraints.deadline_unix {
+            return Err(TicketError::Expired);
+        }
+        if final_ticket.constraints.max_operations == 0 {
+            return Err(TicketError::ConstraintsTooStrict);
+        }
+
+        // Parent-Tickets sind nach einer erfolgreichen Delegation verbraucht.
+        for ticket in &chain[..chain.len() - 1] {
+            self.nonces.check_and_record(&ticket.nonce);
+        }
+
+        // 6. Letztes Ticket einloesen (zeichnet dessen Nonce ebenfalls auf).
+        self.resolve::<C>(final_ticket)
     }
 }
 
@@ -505,6 +558,25 @@ mod tests {
     }
 
     #[test]
+    fn test_ticket_issuer_rejects_unknown_rights_before_signing() {
+        let alice = alice();
+        let bob = bob();
+        let result = try_issue_ticket(
+            &alice,
+            bob.did().clone(),
+            ResourceDescriptor {
+                resource_type: "MEMORY".to_string(),
+                resource_id: 0x1000,
+                rights: Rights(0x2000),
+            },
+            make_constraints(10, 2_000_000.0),
+            None,
+            "nonce-invalid-issue".to_string(),
+        );
+        assert_eq!(result, Err(TicketError::InvalidRights));
+    }
+
+    #[test]
     fn test_unknown_rights_rejected_after_signature_verification() {
         let alice = alice();
         let bob = bob();
@@ -524,6 +596,54 @@ mod tests {
         assert_eq!(
             resolver.resolve::<SoftwareSigner>(&ticket),
             Err(TicketError::InvalidRights)
+        );
+    }
+
+    #[test]
+    fn test_parent_ticket_cannot_be_replayed_for_another_child() {
+        let alice = alice();
+        let bob = bob();
+        let charlie = charlie();
+        let mut resolver = RemoteCapabilityResolver::new(charlie.did().clone());
+        let parent = issue_ticket(
+            &alice,
+            bob.did().clone(),
+            make_delegating_resource(),
+            make_constraints(10, 2_000_000.0),
+            None,
+            "nonce-parent-once".to_string(),
+        );
+        let child = issue_ticket(
+            &bob,
+            charlie.did().clone(),
+            ResourceDescriptor {
+                resource_type: "MEMORY".to_string(),
+                resource_id: 0x1000,
+                rights: Rights::READ,
+            },
+            make_constraints(5, 1_500_000.0),
+            Some("nonce-parent-once".to_string()),
+            "nonce-child-once".to_string(),
+        );
+        resolver
+            .resolve_chain::<SoftwareSigner>(&[parent.clone(), child])
+            .unwrap();
+
+        let second_child = issue_ticket(
+            &bob,
+            charlie.did().clone(),
+            ResourceDescriptor {
+                resource_type: "MEMORY".to_string(),
+                resource_id: 0x1000,
+                rights: Rights::READ,
+            },
+            make_constraints(5, 1_500_000.0),
+            Some("nonce-parent-once".to_string()),
+            "nonce-child-second".to_string(),
+        );
+        assert_eq!(
+            resolver.resolve_chain::<SoftwareSigner>(&[parent, second_child]),
+            Err(TicketError::Replay)
         );
     }
 
