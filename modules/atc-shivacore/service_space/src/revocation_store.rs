@@ -662,6 +662,25 @@ mod tests {
     }
 
     #[test]
+    fn blank_store_requires_explicit_format_and_cannot_be_reformatted() {
+        let device = MemoryBlockDevice::new(BlockGeometry {
+            block_size: 512,
+            block_count: 8,
+        })
+        .unwrap();
+        assert!(matches!(
+            BlockRevocationStore::open(device.clone(), 0, 4),
+            Err(RevocationStoreError::NotInitialized)
+        ));
+        let store = BlockRevocationStore::format(device, 0, 4).unwrap();
+        let device = store.into_device();
+        assert!(matches!(
+            BlockRevocationStore::format(device, 0, 4),
+            Err(RevocationStoreError::AlreadyInitialized)
+        ));
+    }
+
+    #[test]
     fn corrupt_or_torn_record_fails_closed() {
         let device = MemoryBlockDevice::new(BlockGeometry {
             block_size: 512,
