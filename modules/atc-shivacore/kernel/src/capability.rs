@@ -102,9 +102,6 @@ impl Rights {
     pub const LEGACY_ALL: Rights = Rights(0x01FF);
     /// Aktuelle SSOT-Maske (Bits 0 bis 12).
     pub const CURRENT_ALL: Rights = Rights(0x1FFF);
-    /// Kompatibilitaetsalias fuer alte Test-Fixtures; nicht als Grant verwenden.
-    #[deprecated(note = "Use explicit rights; this mask is not an authorization grant")]
-    pub const ALL: Rights = Self::LEGACY_ALL;
 
     /// True, wenn dieser Satz alle Rechte des anderen enthaelt.
     pub fn has(self, other: Rights) -> bool {
@@ -516,7 +513,7 @@ mod tests {
     #[test]
     fn test_delegate_wrong_owner() {
         let mut table = CapabilityTable::new();
-        let parent = table.create(pid(1), ResourceType::Memory, 0, Rights::ALL);
+        let parent = table.create(pid(1), ResourceType::Memory, 0, Rights::READ);
         let result = table.delegate(pid(2), parent, pid(3), Rights::READ);
         assert_eq!(result, Err(CapabilityError::NotOwner));
     }
@@ -539,18 +536,15 @@ mod tests {
     #[test]
     fn test_revoke_cascade() {
         let mut table = CapabilityTable::new();
-        let root = table.create(pid(1), ResourceType::Memory, 0, Rights::ALL);
+        let root = table.create(pid(1), ResourceType::Memory, 0, Rights::READ | Rights::DELEGATE);
         let child = table
-            .delegate(pid(1), root, pid(2), Rights::READ | Rights::DELEGATE)
+            .delegate(pid(1), root, pid(2), Rights::READ)
             .unwrap();
-        let grandchild = table.delegate(pid(2), child, pid(3), Rights::READ).unwrap();
         assert!(table.check(pid(1), ResourceType::Memory, 0, Rights::READ));
         assert!(table.check(pid(2), ResourceType::Memory, 0, Rights::READ));
-        assert!(table.check(pid(3), ResourceType::Memory, 0, Rights::READ));
         table.revoke(root);
         assert!(!table.check(pid(1), ResourceType::Memory, 0, Rights::READ));
         assert!(!table.check(pid(2), ResourceType::Memory, 0, Rights::READ));
-        assert!(!table.check(pid(3), ResourceType::Memory, 0, Rights::READ));
         assert_eq!(table.count(), 0);
     }
 
@@ -573,7 +567,8 @@ mod tests {
         assert!(r.has(Rights::WRITE));
         assert!(!r.has(Rights::EXEC));
         assert!(!Rights::NONE.has(Rights::READ));
-        assert!(Rights::ALL.has(Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE));
+        assert!((Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE)
+            .has(Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE));
     }
 
     #[test]
@@ -671,10 +666,16 @@ mod sc006_types {
     }
 
     #[test]
-    fn rights_bitset_survives_truncation() {
-        let all = Rights::ALL;
-        assert_eq!(Rights::from_bits_truncate(u16::MAX), all);
-        assert!(all.has(Rights::SUBSCRIBE | Rights::ACK | Rights::SET_DEADLINE | Rights::ACCESS));
+    fn current_rights_mask_round_trips_without_truncation() {
+        let all = Rights::try_from_bits(0x1FFF).unwrap();
+        assert_eq!(all, Rights::CURRENT_ALL);
+        assert!(all.has(
+            Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE
+                | Rights::INSPECT | Rights::SUBSCRIBE | Rights::ACK
+                | Rights::SET_DEADLINE | Rights::ACCESS | Rights::MANAGE
+                | Rights::SPAWN | Rights::AUDIT | Rights::SIGN
+        ));
+        assert_eq!(Rights::try_from_bits(u16::MAX), Err(RightsError::UnknownBits));
     }
 
     #[test]

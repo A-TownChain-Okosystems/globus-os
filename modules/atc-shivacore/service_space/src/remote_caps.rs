@@ -759,7 +759,7 @@ mod tests {
         let t2 = issue_ticket(
             &bob,
             charlie.did().clone(),
-            make_resource(),
+            ResourceDescriptor { resource_type: "MEMORY".to_string(), resource_id: 0x1000, rights: Rights::READ },
             make_constraints(50, 1_500_000.0),
             Some("nonce-ops-1".to_string()),
             "nonce-ops-2".to_string(),
@@ -788,7 +788,7 @@ mod tests {
         let t2 = issue_ticket(
             &bob,
             charlie.did().clone(),
-            make_resource(),
+            ResourceDescriptor { resource_type: "MEMORY".to_string(), resource_id: 0x1000, rights: Rights::READ },
             make_constraints(50, 2_000_000.0), // laenger!
             Some("nonce-dl-1".to_string()),
             "nonce-dl-2".to_string(),
