@@ -794,9 +794,7 @@ mod tests {
     fn test_constraints_too_strict() {
         let alice = alice();
         let bob = bob();
-        let mut resolver = RemoteCapabilityResolver::new(bob.did().clone());
-
-        let ticket = issue_ticket(
+        let result = try_issue_ticket(
             &alice,
             bob.did().clone(),
             make_resource(),
@@ -804,9 +802,22 @@ mod tests {
             None,
             "nonce-strict".to_string(),
         );
-
-        let result = resolver.resolve::<SoftwareSigner>(&ticket);
         assert_eq!(result, Err(TicketError::ConstraintsTooStrict));
+    }
+
+    #[test]
+    fn test_non_finite_deadline_rejected_before_signing() {
+        let alice = alice();
+        let bob = bob();
+        let result = try_issue_ticket(
+            &alice,
+            bob.did().clone(),
+            make_resource(),
+            make_constraints(10, f64::NAN),
+            None,
+            "nonce-invalid-deadline".to_string(),
+        );
+        assert_eq!(result, Err(TicketError::InvalidDeadline));
     }
 
     #[test]
