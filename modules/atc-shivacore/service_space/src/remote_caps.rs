@@ -451,8 +451,7 @@ impl RemoteCapabilityResolver {
                 return Err(TicketError::ChainOpsExpanded);
             }
             // Deadline erweitert
-            if !child.constraints.deadline_unix.is_finite()
-                || child.constraints.deadline_unix < 0.0
+            if !child.constraints.deadline_unix.is_finite() || child.constraints.deadline_unix < 0.0
             {
                 return Err(TicketError::InvalidDeadline);
             }
@@ -691,8 +690,12 @@ mod tests {
         let bob = bob();
         let mut resolver = RemoteCapabilityResolver::new(bob.did().clone());
         let ticket = issue_ticket(
-            &alice, bob.did().clone(), make_resource(),
-            make_constraints(10, 2_000_000.0), None, "nonce-revoked".to_string(),
+            &alice,
+            bob.did().clone(),
+            make_resource(),
+            make_constraints(10, 2_000_000.0),
+            None,
+            "nonce-revoked".to_string(),
         );
         assert!(resolver.revoke_ticket("nonce-revoked"));
         assert_eq!(
@@ -708,8 +711,12 @@ mod tests {
         let charlie = charlie();
         let mut resolver = RemoteCapabilityResolver::new(charlie.did().clone());
         let parent = issue_ticket(
-            &alice, bob.did().clone(), make_delegating_resource(),
-            make_constraints(10, 2_000_000.0), None, "nonce-parent-revoked".to_string(),
+            &alice,
+            bob.did().clone(),
+            make_delegating_resource(),
+            make_constraints(10, 2_000_000.0),
+            None,
+            "nonce-parent-revoked".to_string(),
         );
         let child = issue_ticket(
             &bob,
@@ -1127,7 +1134,11 @@ mod tests {
         let t2 = issue_ticket(
             &bob,
             charlie.did().clone(),
-            ResourceDescriptor { resource_type: "MEMORY".to_string(), resource_id: 0x1000, rights: Rights::READ },
+            ResourceDescriptor {
+                resource_type: "MEMORY".to_string(),
+                resource_id: 0x1000,
+                rights: Rights::READ,
+            },
             make_constraints(50, 2_000_000.0), // laenger!
             Some("nonce-dl-1".to_string()),
             "nonce-dl-2".to_string(),
