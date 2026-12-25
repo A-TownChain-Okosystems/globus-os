@@ -407,8 +407,8 @@
 | `modules/atc-shivacore/service_space/src/net.rs` | 926 |
 | `modules/atc-shivacore/service_space/src/p2p.rs` | 1102 |
 | `modules/atc-shivacore/service_space/src/p2p_secure.rs` | 1629 |
-| `modules/atc-shivacore/service_space/src/remote_caps.rs` | 1596 |
-| `modules/atc-shivacore/service_space/src/revocation_store.rs` | 324 |
+| `modules/atc-shivacore/service_space/src/remote_caps.rs` | 1636 |
+| `modules/atc-shivacore/service_space/src/revocation_store.rs` | 709 |
 | `modules/atc-shivacore/service_space/src/security_audit.rs` | 1703 |
 | `modules/atc-shivacore/service_space/src/service_init.rs` | 221 |
 | `modules/atc-shivacore/service_space/src/sockets.rs` | 2196 |
@@ -458,7 +458,7 @@
 | `system/devices/Cargo.toml` | 11 |
 | `system/devices/src/acpi.rs` | 409 |
 | `system/devices/src/apic.rs` | 104 |
-| `system/devices/src/block.rs` | 227 |
+| `system/devices/src/block.rs` | 231 |
 | `system/devices/src/block_cache.rs` | 102 |
 | `system/devices/src/block_manager.rs` | 135 |
 | `system/devices/src/boot.rs` | 86 |
