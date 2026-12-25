@@ -887,6 +887,57 @@ mod tests {
     }
 
     #[test]
+    fn durable_parent_revocation_survives_resolver_restart_and_invalidates_derived_cap() {
+        use crate::revocation_store::BlockRevocationStore;
+        use globus_devices::block::{BlockGeometry, MemoryBlockDevice};
+
+        let alice = alice();
+        let bob = bob();
+        let charlie = charlie();
+        let device = MemoryBlockDevice::new(BlockGeometry {
+            block_size: 512,
+            block_count: 32,
+        }).unwrap();
+        let store = BlockRevocationStore::open(device, 4, 20).unwrap();
+        let mut resolver = RemoteCapabilityResolver::with_store(charlie.did().clone(), store).unwrap();
+
+        let parent = issue_ticket(
+            &alice,
+            bob.did().clone(),
+            make_delegating_resource(),
+            make_constraints(10, 2_000_000.0),
+            None,
+            "durable-parent".to_string(),
+        );
+        let child = issue_ticket(
+            &bob,
+            charlie.did().clone(),
+            make_resource(),
+            make_constraints(5, 1_500_000.0),
+            Some("durable-parent".to_string()),
+            "durable-child".to_string(),
+        );
+        let mut derived = resolver.resolve_chain::<SoftwareSigner>(&[parent, child]).unwrap();
+
+        // Simulate process restart: close resolver, reopen the same block range and recover.
+        let device = resolver.into_store().into_device();
+        let store = BlockRevocationStore::open(device, 4, 20).unwrap();
+        let mut after_restart = RemoteCapabilityResolver::with_store(charlie.did().clone(), store).unwrap();
+
+        // Revoke the parent after the child capability has already been derived.
+        assert!(after_restart.revoke_ticket_for(&alice.did(), "durable-parent").unwrap());
+        let device = after_restart.into_store().into_device();
+
+        // Simulate another restart after the durable revoke commit.
+        let store = BlockRevocationStore::open(device, 4, 20).unwrap();
+        let recovered = RemoteCapabilityResolver::with_store(charlie.did().clone(), store).unwrap();
+        assert_eq!(
+            recovered.consume_operation(&mut derived),
+            Err(TicketError::CapabilityRevoked)
+        );
+    }
+
+    #[test]
     fn test_wrong_subject_rejected() {
         let alice = alice();
         let bob = bob();
