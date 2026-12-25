@@ -443,6 +443,17 @@ mod tests {
     }
 
     #[test]
+    fn try_create_rejects_unknown_rights_without_mutating_table() {
+        let mut table = CapabilityTable::new();
+        assert_eq!(
+            table.try_create(pid(1), ResourceType::Memory, 0x1000, Rights(0x2000)),
+            Err(CapabilityError::InvalidRights)
+        );
+        assert_eq!(table.count(), 0);
+        assert_eq!(table.count_for(pid(1)), 0);
+    }
+
+    #[test]
     fn test_create_and_check() {
         let mut table = CapabilityTable::new();
         let cap = table.create(

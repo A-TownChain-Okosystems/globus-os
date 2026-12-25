@@ -623,16 +623,36 @@ mod tests {
 
     #[test]
     fn capability_rights_are_monotonic_and_lossless() {
+        let expected = [
+            (CapabilityRight::Read, CapabilityRights::READ),
+            (CapabilityRight::Write, CapabilityRights::WRITE),
+            (CapabilityRight::Execute, CapabilityRights::EXECUTE),
+            (CapabilityRight::Delegate, CapabilityRights::DELEGATE),
+            (CapabilityRight::Inspect, CapabilityRights::INSPECT),
+            (CapabilityRight::Subscribe, CapabilityRights::SUBSCRIBE),
+            (CapabilityRight::Ack, CapabilityRights::ACK),
+            (CapabilityRight::SetDeadline, CapabilityRights::SET_DEADLINE),
+            (CapabilityRight::Access, CapabilityRights::ACCESS),
+            (CapabilityRight::Manage, CapabilityRights::MANAGE),
+            (CapabilityRight::Spawn, CapabilityRights::SPAWN),
+            (CapabilityRight::Audit, CapabilityRights::AUDIT),
+            (CapabilityRight::Sign, CapabilityRights::SIGN),
+        ];
+        for (right, bits) in expected {
+            assert_eq!(right as u16, bits.bits());
+            assert_eq!(CapabilityRights::try_from_bits(bits.bits()), Ok(bits));
+        }
         let rights = CapabilityRights::READ | CapabilityRights::ACCESS | CapabilityRights::SPAWN;
         assert!(rights.contains(CapabilityRights::READ));
         assert!(rights.contains(CapabilityRights::ACCESS));
         assert!(rights.contains(CapabilityRights::SPAWN));
         assert!(!rights.contains(CapabilityRights::WRITE));
-        assert_eq!(CapabilityRights::try_from_bits(0x1FFF), Ok(CapabilityRights::CURRENT_ALL));
+        assert_eq!(CapabilityRights::LEGACY_ALL.bits(), 0x01FF);
+        assert_eq!(CapabilityRights::CURRENT_ALL.bits(), 0x1FFF);
         assert_eq!(CapabilityRights::try_from_bits(0x2000), Err(CapabilityRightsError::UnknownBits));
         assert_eq!(CapabilityRights::try_from_bits(0xFFFF), Err(CapabilityRightsError::UnknownBits));
-        assert_eq!(CapabilityRight::Access as u16, CapabilityRights::ACCESS.bits());
-        assert_eq!(CapabilityRight::Sign as u16, CapabilityRights::SIGN.bits());
+        assert_eq!(core::mem::size_of::<CapabilityRights>(), 2);
+        assert_eq!(SYSCALL_BLOCK_MIN_SIZE, 56);
     }
 
     #[test]

@@ -337,7 +337,20 @@ impl RemoteCapabilityResolver {
             return Err(TicketError::EmptyChain);
         }
 
-        // 1. Kettenintegritaet pruefen (Attenuation)
+        // 1. Signaturen aller Kettenglieder vor jeder Rechteauswertung pruefen.
+        for ticket in chain {
+            if !C::verify(&ticket.issuer_did, &ticket.signing_payload(), &ticket.issuer_signature) {
+                return Err(TicketError::InvalidSignature);
+            }
+        }
+
+        // 2. Rechtebits aller Kettenglieder fail-closed validieren.
+        for ticket in chain {
+            Rights::try_from_bits(ticket.resource.rights.bits())
+                .map_err(|_| TicketError::InvalidRights)?;
+        }
+
+        // 3. Kettenintegritaet pruefen (Attenuation).
         for i in 1..chain.len() {
             let parent = &chain[i - 1];
             let child = &chain[i];
@@ -374,19 +387,6 @@ impl RemoteCapabilityResolver {
             if child.constraints.deadline_unix > parent.constraints.deadline_unix {
                 return Err(TicketError::ChainDeadlineExtended);
             }
-        }
-
-        // 2. Alle Kettenglieder signaturgueltig?
-        for t in chain {
-            if !C::verify(&t.issuer_did, &t.signing_payload(), &t.issuer_signature) {
-                return Err(TicketError::InvalidSignature);
-            }
-        }
-
-        // 3. Rechte jedes Kettenglieds strikt validieren, bevor ein Recht wirkt.
-        for ticket in chain {
-            Rights::try_from_bits(ticket.resource.rights.bits())
-                .map_err(|_| TicketError::InvalidRights)?;
         }
 
         // 4. Letztes Ticket einloesen

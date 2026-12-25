@@ -100,7 +100,14 @@ impl IpcSubsystem {
         let sender_rights = Rights::try_from_bits(sender_rights.bits())?;
         let receiver_rights = Rights::try_from_bits(receiver_rights.bits())?;
         if !sender_rights.has(Rights::WRITE) || !receiver_rights.has(Rights::READ) {
-            return Err(crate::capability::RightsError::UnknownBits);
+            return Err(crate::capability::RightsError::MissingRequiredRight);
+        }
+        let sender_allowed = Rights::WRITE | Rights::DELEGATE;
+        let receiver_allowed = Rights::READ | Rights::DELEGATE;
+        if (sender_rights.0 & !sender_allowed.0) != 0
+            || (receiver_rights.0 & !receiver_allowed.0) != 0
+        {
+            return Err(crate::capability::RightsError::DisallowedRight);
         }
         let id = ChannelId(self.next_channel_id.fetch_add(1, Ordering::SeqCst));
         let resource_id = id.0;
@@ -242,8 +249,8 @@ impl IpcSubsystem {
         count
     }
 
-    /// Erlaubt einem anderen Prozess, auf den Channel zuzugreifen,
-    /// durch Delegation der entsprechenden Capability.
+    /// Erlaubt einem anderen Prozess, genau ein Sende- oder Empfangsrecht
+    /// zu erhalten. Das Kind erhaelt niemals DELEGATE.
     pub fn grant_access(
         &mut self,
         caps: &mut CapabilityTable,
@@ -258,6 +265,11 @@ impl IpcSubsystem {
             .ok_or(CapabilityError::NotFound)?;
         if channel.owner != owner {
             return Err(CapabilityError::NotOwner);
+        }
+
+        // IPC-Delegation darf nur genau WRITE oder READ uebertragen.
+        if rights != Rights::WRITE && rights != Rights::READ {
+            return Err(CapabilityError::RightsExceeded);
         }
 
         // Finde die entsprechende Cap des Owners
@@ -325,6 +337,21 @@ mod tests {
         let msg = ipc.recv(&caps, pid(1), ch).unwrap();
         assert_eq!(msg.data, b"hello");
         assert_eq!(msg.sender, pid(1));
+    }
+
+    #[test]
+    fn channel_rights_reject_unrelated_privileges() {
+        let mut caps = CapabilityTable::new();
+        let mut ipc = IpcSubsystem::new();
+        assert_eq!(
+            ipc.create_channel_with_rights(
+                &mut caps, pid(1), 16,
+                Rights::WRITE | Rights::SPAWN,
+                Rights::READ,
+            ),
+            Err(crate::capability::RightsError::DisallowedRight)
+        );
+        assert_eq!(caps.count(), 0);
     }
 
     #[test]
