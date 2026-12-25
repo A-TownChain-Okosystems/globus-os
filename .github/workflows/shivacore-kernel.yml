@@ -375,7 +375,12 @@ jobs:
             echo "job=${GITHUB_JOB:-unknown}"
             echo "matrix_cpu=${{ matrix.cpu }}"
             echo "requested_qemu_cpu_model=${{ matrix.qemu_cpu }}"
-            echo "qemu_version=$(qemu-system-x86_64 --version | head -n 1)"
+            if command -v qemu-system-x86_64 >/dev/null 2>&1; then
+              qemu_version="$(qemu-system-x86_64 --version | head -n 1)"
+            else
+              qemu_version="NOT_INSTALLED (boot build failed before QEMU setup)"
+            fi
+            echo "qemu_version=$qemu_version"
             echo "runner_os=${RUNNER_OS:-unknown}"
             echo "build_kernel_outcome=$BUILD_KERNEL_OUTCOME"
             echo "build_images_outcome=$BUILD_IMAGES_OUTCOME"
