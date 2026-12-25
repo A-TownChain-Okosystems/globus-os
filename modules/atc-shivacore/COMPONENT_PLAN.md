@@ -181,7 +181,7 @@ Verstoß gegen die Kernel-Reinheit.
 **Zeilen:** 248
 **Typ:** .rs
 **Beschreibung:** ! ShivaCore Kernel — Capability-System (Rust).
-**Funktionen/Structs:** struct u8);, has, from_bits_truncate, bits, is_empty, bitor, bitand, struct u64); (+20 weitere)
+**Funktionen/Structs:** Rights(u16), try_from_bits, LEGACY_ALL, CURRENT_ALL, bits, has, is_empty, BitOr, BitAnd, Capability(u64) (+20 weitere)
 
 **Status:** 🟢 IMPLEMENTIERT
 
