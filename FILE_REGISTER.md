@@ -402,7 +402,7 @@
 | `modules/atc-shivacore/service_space/src/identity_key_hal.rs` | 116 |
 | `modules/atc-shivacore/service_space/src/identity_key_service.rs` | 107 |
 | `modules/atc-shivacore/service_space/src/knowledge_graph.rs` | 1099 |
-| `modules/atc-shivacore/service_space/src/lib.rs` | 65 |
+| `modules/atc-shivacore/service_space/src/lib.rs` | 68 |
 | `modules/atc-shivacore/service_space/src/mempool.rs` | 961 |
 | `modules/atc-shivacore/service_space/src/net.rs` | 926 |
 | `modules/atc-shivacore/service_space/src/p2p.rs` | 1102 |
