@@ -32,6 +32,7 @@ use bootloader_api::{
     BootInfo,
     config::{BootloaderConfig, Mapping},
     entry_point,
+    info::MemoryRegions,
 };
 use core::panic::PanicInfo;
 use shivacore::ats1000;
@@ -83,12 +84,28 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     }
     serial_println!("ShivaCore: CPU HAL compatibility check OK.");
 
+    // Initialisiere die visuelle Diagnoseausgabe vor ACPI-/MMIO-Pruefungen.
+    // Ein frueher Fehler bleibt dadurch neben COM1 auch auf dem Bildschirm sichtbar.
+    if let Some(fb) = boot_info.framebuffer.as_mut() {
+        framebuffer::init(fb);
+        serial_println!("ShivaCore: EARLY-FRAMEBUFFER initialisiert; ACPI-Pruefung folgt.");
+        println!("ShivaCore Kernel v0.0.3 -- Early Boot Diagnostics");
+        println!("CPU: OK | Serial: OK | Framebuffer: OK");
+    } else {
+        serial_println!("ShivaCore: WARNUNG -- kein Framebuffer vom Bootloader erhalten.");
+    }
+
+    // Nur die benoetigten BootInfo-Felder ausleihen. Der Framebuffer besitzt
+    // nach framebuffer::init() eine statische Lebensdauer; ein Borrow des
+    // gesamten BootInfo waehrend der ACPI-Pruefung waere deshalb unzulaessig.
+    let rsdp_address = boot_info.rsdp_addr.into_option();
+    let memory_regions = &boot_info.memory_regions;
     let phys_mem_offset_raw = boot_info
         .physical_memory_offset
         .into_option()
         .expect("Bootloader hat physical_memory_offset nicht gesetzt (Config fehlt?)");
     let (validated_tables, madt, hpet_base) =
-        validate_acpi_boot_tables(boot_info, phys_mem_offset_raw)
+        validate_acpi_boot_tables(rsdp_address, memory_regions, phys_mem_offset_raw)
             .unwrap_or_else(|error| panic!("ShivaCore: ACPI validation failed: {}", error));
     serial_println!(
         "ShivaCore: ACPI RSDP/root/table checksums validated; tables={}",
@@ -144,14 +161,6 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         }
     };
     let phys_mem_offset = x86_64::VirtAddr::new(phys_mem_offset_raw);
-
-    if let Some(fb) = boot_info.framebuffer.as_mut() {
-        framebuffer::init(fb);
-        println!("ShivaCore Kernel v0.0.3 -- K-Sprint 2");
-        println!("Boot: OK | Serial: OK | Framebuffer: OK");
-    } else {
-        serial_println!("ShivaCore: WARNUNG -- kein Framebuffer vom Bootloader erhalten.");
-    }
 
     gdt::init();
     interrupts::init_idt();
@@ -1704,7 +1713,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 /// Every read is bounded by a physical-memory region reported in BootInfo; the
 /// accepted table size is capped to avoid unbounded firmware-controlled reads.
 fn validate_acpi_boot_tables(
-    boot_info: &BootInfo,
+    rsdp_address: Option<u64>,
+    memory_regions: &MemoryRegions,
     physical_memory_offset: u64,
 ) -> Result<(usize, Option<shivacore::madt::MadtSummary>, Option<u64>), &'static str> {
     const RSDP_V1_LEN: usize = 20;
@@ -1713,11 +1723,13 @@ fn validate_acpi_boot_tables(
     const SDT_HEADER_LEN: usize = 36;
     const MAX_SDT_LEN: usize = 1024 * 1024;
 
-    let rsdp_address = boot_info
-        .rsdp_addr
-        .into_option()
-        .ok_or("bootloader did not provide an RSDP address")?;
-    let rsdp_v1 = read_physical(boot_info, physical_memory_offset, rsdp_address, RSDP_V1_LEN)?;
+    let rsdp_address = rsdp_address.ok_or("bootloader did not provide an RSDP address")?;
+    let rsdp_v1 = read_physical(
+        memory_regions,
+        physical_memory_offset,
+        rsdp_address,
+        RSDP_V1_LEN,
+    )?;
     if &rsdp_v1[0..8] != b"RSD PTR " {
         return Err("invalid RSDP signature");
     }
@@ -1728,7 +1740,7 @@ fn validate_acpi_boot_tables(
     let revision = rsdp_v1[15];
     let (root_address, root_signature) = if revision >= 2 {
         let prefix = read_physical(
-            boot_info,
+            memory_regions,
             physical_memory_offset,
             rsdp_address,
             RSDP_V2_MIN_LEN,
@@ -1738,7 +1750,12 @@ fn validate_acpi_boot_tables(
         if !(RSDP_V2_MIN_LEN..=MAX_RSDP_LEN).contains(&rsdp_length) {
             return Err("RSDP extended length is outside supported bounds");
         }
-        let extended = read_physical(boot_info, physical_memory_offset, rsdp_address, rsdp_length)?;
+        let extended = read_physical(
+            memory_regions,
+            physical_memory_offset,
+            rsdp_address,
+            rsdp_length,
+        )?;
         if !acpi_checksum_valid(extended) {
             return Err("invalid RSDP extended checksum");
         }
@@ -1768,7 +1785,7 @@ fn validate_acpi_boot_tables(
         return Err("RSDP contains a null root-table address");
     }
     let root_header = read_physical(
-        boot_info,
+        memory_regions,
         physical_memory_offset,
         root_address,
         SDT_HEADER_LEN,
@@ -1777,7 +1794,12 @@ fn validate_acpi_boot_tables(
         return Err("root-table signature does not match RSDP revision");
     }
     let root_length = sdt_length(root_header, MAX_SDT_LEN)?;
-    let root_table = read_physical(boot_info, physical_memory_offset, root_address, root_length)?;
+    let root_table = read_physical(
+        memory_regions,
+        physical_memory_offset,
+        root_address,
+        root_length,
+    )?;
     if !acpi_checksum_valid(root_table) {
         return Err("root-table checksum invalid");
     }
@@ -1805,9 +1827,14 @@ fn validate_acpi_boot_tables(
         if address == 0 {
             return Err("root table contains a null child-table address");
         }
-        let header = read_physical(boot_info, physical_memory_offset, address, SDT_HEADER_LEN)?;
+        let header = read_physical(
+            memory_regions,
+            physical_memory_offset,
+            address,
+            SDT_HEADER_LEN,
+        )?;
         let length = sdt_length(header, MAX_SDT_LEN)?;
-        let table = read_physical(boot_info, physical_memory_offset, address, length)?;
+        let table = read_physical(memory_regions, physical_memory_offset, address, length)?;
         if !acpi_checksum_valid(table) {
             return Err("referenced ACPI table checksum invalid");
         }
@@ -1845,7 +1872,7 @@ fn acpi_checksum_valid(bytes: &[u8]) -> bool {
 }
 
 fn read_physical(
-    boot_info: &BootInfo,
+    memory_regions: &MemoryRegions,
     physical_memory_offset: u64,
     physical_address: u64,
     length: usize,
@@ -1853,8 +1880,7 @@ fn read_physical(
     let end = physical_address
         .checked_add(length as u64)
         .ok_or("physical ACPI address overflow")?;
-    if !boot_info
-        .memory_regions
+    if !memory_regions
         .iter()
         .any(|region| region.start <= physical_address && end <= region.end)
     {
@@ -1882,30 +1908,9 @@ fn panic(info: &PanicInfo) -> ! {
     // Ein Panic im Panic-Handler wuerde sonst endlos rekursiv laufen.
     static IN_PANIC: AtomicBool = AtomicBool::new(false);
     if !IN_PANIC.swap(true, Ordering::SeqCst) {
-        serial_println!("ShivaCore: KERNEL PANIC -- {}", info);
-        // Auch ein Panic gehoert in die Audit-Kette, nicht nur auf die
-        // serielle Konsole. Der Eintrag ist der letzte vor dem Halt.
-        let message = alloc::format!("{}", info);
-        shivacore::security::record(
-            "kernel",
-            "kernel.panic",
-            &message,
-            shivacore::security::AuditResult::Error,
-        );
-        serial_println!(
-            "ShivaCore: Panic-Audit: {} Ereignisse, Kette {}, letzter Eintrag {}",
-            shivacore::security::recorded_events(),
-            if shivacore::security::audit_chain_intact() {
-                "intakt"
-            } else {
-                "GEBROCHEN"
-            },
-            shivacore::security::KERNEL_AUDIT
-                .entries()
-                .last()
-                .map(|e| e.action.clone())
-                .unwrap_or_else(|| alloc::string::String::from("keiner"))
-        );
+        // Keine Heap-Allokation, keine Audit-Registry und keine Spinlocks:
+        // der Panic-Pfad muss auch bei Heap-/Lock-Korruption ausgabefaehig bleiben.
+        crate::serial::panic_print(format_args!("ShivaCore: KERNEL PANIC -- {}\r\n", info));
     }
     loop {
         x86_64::instructions::hlt();
