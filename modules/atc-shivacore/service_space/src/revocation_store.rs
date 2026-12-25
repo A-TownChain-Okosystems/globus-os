@@ -181,7 +181,11 @@ impl<D: BlockDevice> BlockRevocationStore<D> {
         let mut existing = vec![0u8; size];
         device
             .read(
-                BlockRequest { lba: start_lba, blocks: 1, write: false },
+                BlockRequest {
+                    lba: start_lba,
+                    blocks: 1,
+                    write: false,
+                },
                 &mut existing,
             )
             .map_err(|_| RevocationStoreError::Io)?;
@@ -190,12 +194,26 @@ impl<D: BlockDevice> BlockRevocationStore<D> {
         }
         let mut superblock = vec![0u8; size];
         encode_superblock(start_lba, capacity, &mut superblock)?;
-        let request = BlockRequest { lba: start_lba, blocks: 1, write: true };
-        device.write(request, &superblock).map_err(|_| RevocationStoreError::Io)?;
-        device.flush().map_err(|_| RevocationStoreError::FlushUnsupported)?;
+        let request = BlockRequest {
+            lba: start_lba,
+            blocks: 1,
+            write: true,
+        };
+        device
+            .write(request, &superblock)
+            .map_err(|_| RevocationStoreError::Io)?;
+        device
+            .flush()
+            .map_err(|_| RevocationStoreError::FlushUnsupported)?;
         let mut verify = vec![0u8; size];
         device
-            .read(BlockRequest { write: false, ..request }, &mut verify)
+            .read(
+                BlockRequest {
+                    write: false,
+                    ..request
+                },
+                &mut verify,
+            )
             .map_err(|_| RevocationStoreError::Io)?;
         if verify != superblock {
             return Err(RevocationStoreError::Io);
@@ -214,7 +232,11 @@ impl<D: BlockDevice> BlockRevocationStore<D> {
         let mut superblock = vec![0u8; size];
         device
             .read(
-                BlockRequest { lba: start_lba, blocks: 1, write: false },
+                BlockRequest {
+                    lba: start_lba,
+                    blocks: 1,
+                    write: false,
+                },
                 &mut superblock,
             )
             .map_err(|_| RevocationStoreError::Io)?;
@@ -460,9 +482,7 @@ fn decode_superblock(
             .try_into()
             .map_err(|_| RevocationStoreError::InvalidSuperblock)?,
     );
-    if checksum(&input[..end]) != expected_sum
-        || input[28..end].iter().any(|byte| *byte != 0)
-    {
+    if checksum(&input[..end]) != expected_sum || input[28..end].iter().any(|byte| *byte != 0) {
         return Err(RevocationStoreError::InvalidSuperblock);
     }
     let start = u64::from_le_bytes(
