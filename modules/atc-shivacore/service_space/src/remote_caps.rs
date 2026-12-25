@@ -672,7 +672,7 @@ mod tests {
         let bob = bob();
         let mut resource = make_resource();
         resource.rights = Rights::READ | Rights::SIGN;
-        assert_eq!(
+        assert!(matches!(
             try_issue_ticket::<SoftwareSigner>(
                 &alice,
                 bob.did().clone(),
@@ -682,7 +682,7 @@ mod tests {
                 "nonce-sign-without-policy".to_string(),
             ),
             Err(TicketError::NonDelegableRights)
-        );
+        ));
     }
 
     #[test]
