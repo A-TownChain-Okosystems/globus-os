@@ -2566,7 +2566,9 @@ fn validate_mmio_identity_range(
 
 /// Maps and registers an identity-based MMIO range. Registry ownership is
 /// established before page-table changes; callers must acquire a lease before
-/// publishing device access to interrupt or driver paths.
+/// publishing device access to interrupt or driver paths. The current backend
+/// requires exactly one online CPU until acknowledged remote TLB shootdown is
+/// implemented; the topology guard runs before registry or PTE mutation.
 fn map_mmio_range(
     mapper: &mut x86_64::structures::paging::mapper::OffsetPageTable,
     frame_allocator: &mut crate::memory::BootInfoFrameAllocator,
