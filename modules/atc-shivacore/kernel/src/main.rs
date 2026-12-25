@@ -83,6 +83,17 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     }
     serial_println!("ShivaCore: CPU HAL compatibility check OK.");
 
+    // Initialisiere die visuelle Diagnoseausgabe vor ACPI-/MMIO-Pruefungen.
+    // Ein frueher Fehler bleibt dadurch neben COM1 auch auf dem Bildschirm sichtbar.
+    if let Some(fb) = boot_info.framebuffer.as_mut() {
+        framebuffer::init(fb);
+        serial_println!("ShivaCore: EARLY-FRAMEBUFFER initialisiert; ACPI-Pruefung folgt.");
+        println!("ShivaCore Kernel v0.0.3 -- Early Boot Diagnostics");
+        println!("CPU: OK | Serial: OK | Framebuffer: OK");
+    } else {
+        serial_println!("ShivaCore: WARNUNG -- kein Framebuffer vom Bootloader erhalten.");
+    }
+
     let phys_mem_offset_raw = boot_info
         .physical_memory_offset
         .into_option()
@@ -144,14 +155,6 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         }
     };
     let phys_mem_offset = x86_64::VirtAddr::new(phys_mem_offset_raw);
-
-    if let Some(fb) = boot_info.framebuffer.as_mut() {
-        framebuffer::init(fb);
-        println!("ShivaCore Kernel v0.0.3 -- K-Sprint 2");
-        println!("Boot: OK | Serial: OK | Framebuffer: OK");
-    } else {
-        serial_println!("ShivaCore: WARNUNG -- kein Framebuffer vom Bootloader erhalten.");
-    }
 
     gdt::init();
     interrupts::init_idt();
@@ -1882,30 +1885,9 @@ fn panic(info: &PanicInfo) -> ! {
     // Ein Panic im Panic-Handler wuerde sonst endlos rekursiv laufen.
     static IN_PANIC: AtomicBool = AtomicBool::new(false);
     if !IN_PANIC.swap(true, Ordering::SeqCst) {
-        serial_println!("ShivaCore: KERNEL PANIC -- {}", info);
-        // Auch ein Panic gehoert in die Audit-Kette, nicht nur auf die
-        // serielle Konsole. Der Eintrag ist der letzte vor dem Halt.
-        let message = alloc::format!("{}", info);
-        shivacore::security::record(
-            "kernel",
-            "kernel.panic",
-            &message,
-            shivacore::security::AuditResult::Error,
-        );
-        serial_println!(
-            "ShivaCore: Panic-Audit: {} Ereignisse, Kette {}, letzter Eintrag {}",
-            shivacore::security::recorded_events(),
-            if shivacore::security::audit_chain_intact() {
-                "intakt"
-            } else {
-                "GEBROCHEN"
-            },
-            shivacore::security::KERNEL_AUDIT
-                .entries()
-                .last()
-                .map(|e| e.action.clone())
-                .unwrap_or_else(|| alloc::string::String::from("keiner"))
-        );
+        // Keine Heap-Allokation, keine Audit-Registry und keine Spinlocks:
+        // der Panic-Pfad muss auch bei Heap-/Lock-Korruption ausgabefaehig bleiben.
+        crate::serial::panic_print(format_args!("ShivaCore: KERNEL PANIC -- {}\r\n", info));
     }
     loop {
         x86_64::instructions::hlt();
