@@ -807,7 +807,7 @@ mod tests {
             pid(1),
             ResourceType::IpcChannel,
             7,
-            Rights::READ | Rights::INSPECT,
+            Rights::READ | Rights::INSPECT | Rights::SPAWN | Rights::AUDIT | Rights::SIGN,
         );
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
@@ -819,7 +819,11 @@ mod tests {
             &mut table,
         );
         assert_eq!(r.error, None);
-        assert_eq!(r.value, (Rights::READ | Rights::INSPECT).bits() as u64);
+        assert_eq!(
+            r.value,
+            (Rights::READ | Rights::INSPECT | Rights::SPAWN | Rights::AUDIT | Rights::SIGN)
+                .bits() as u64
+        );
     }
 
     #[test]
