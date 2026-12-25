@@ -14,8 +14,8 @@
 use alloc::vec;
 extern crate alloc;
 
-use alloc::collections::BTreeSet;
 use crate::revocation_store::{InMemoryRevocationStore, RevocationKey, RevocationStore};
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -349,7 +349,9 @@ impl<S: RevocationStore> RemoteCapabilityResolver<S> {
         })
     }
 
-    pub fn into_store(self) -> S { self.revocation_store }
+    pub fn into_store(self) -> S {
+        self.revocation_store
+    }
 
     /// Setzt die Zeit, gegen die Fristen geprueft werden.
     pub fn set_time(&mut self, t: f64) {
@@ -363,21 +365,33 @@ impl<S: RevocationStore> RemoteCapabilityResolver<S> {
     }
 
     pub fn try_revoke_ticket(&mut self, nonce: &str) -> Result<bool, TicketError> {
-        let key = RevocationKey::global_nonce(nonce).map_err(|_| TicketError::RevocationStoreFailure)?;
-        self.revocation_store.revoke(&key).map_err(|_| TicketError::RevocationStoreFailure)
+        let key =
+            RevocationKey::global_nonce(nonce).map_err(|_| TicketError::RevocationStoreFailure)?;
+        self.revocation_store
+            .revoke(&key)
+            .map_err(|_| TicketError::RevocationStoreFailure)
     }
 
     /// Revokes exactly one issuer-scoped ticket identity.
     pub fn revoke_ticket_for(&mut self, issuer: &Did, nonce: &str) -> Result<bool, TicketError> {
-        let key = RevocationKey::new(issuer.as_str(), nonce).map_err(|_| TicketError::RevocationStoreFailure)?;
-        self.revocation_store.revoke(&key).map_err(|_| TicketError::RevocationStoreFailure)
+        let key = RevocationKey::new(issuer.as_str(), nonce)
+            .map_err(|_| TicketError::RevocationStoreFailure)?;
+        self.revocation_store
+            .revoke(&key)
+            .map_err(|_| TicketError::RevocationStoreFailure)
     }
 
     /// Revalidates a previously derived capability against the durable parent chain.
     pub fn validate_capability(&self, cap: &LocalCap) -> Result<(), TicketError> {
-        if cap.revoked || cap.lineage.is_empty() { return Err(TicketError::CapabilityRevoked); }
+        if cap.revoked || cap.lineage.is_empty() {
+            return Err(TicketError::CapabilityRevoked);
+        }
         let leaf = cap.lineage.last().ok_or(TicketError::CapabilityRevoked)?;
-        if self.revocation_store.is_revoked_in_chain(leaf).map_err(|_| TicketError::RevocationStoreFailure)? {
+        if self
+            .revocation_store
+            .is_revoked_in_chain(leaf)
+            .map_err(|_| TicketError::RevocationStoreFailure)?
+        {
             return Err(TicketError::CapabilityRevoked);
         }
         Ok(())
@@ -436,13 +450,16 @@ impl<S: RevocationStore> RemoteCapabilityResolver<S> {
         let lineage = match lineage {
             Some(keys) => keys,
             None => {
-                self.revocation_store.register_ticket(&key, None)
+                self.revocation_store
+                    .register_ticket(&key, None)
                     .map_err(|_| TicketError::RevocationStoreFailure)?;
                 vec![key.clone()]
             }
         };
         let leaf = lineage.last().ok_or(TicketError::ChainBroken)?;
-        if self.revocation_store.is_revoked_in_chain(leaf)
+        if self
+            .revocation_store
+            .is_revoked_in_chain(leaf)
             .map_err(|_| TicketError::RevocationStoreFailure)?
         {
             return Err(TicketError::Revoked);
@@ -468,7 +485,8 @@ impl<S: RevocationStore> RemoteCapabilityResolver<S> {
             ticket.resource.clone(),
             ticket.constraints.clone(),
             ticket.issuer_did.clone(),
-        ).with_lineage(lineage))
+        )
+        .with_lineage(lineage))
     }
 
     /// Mehrstufige Delegation (Bob -> Charlie -> Alice).
@@ -592,10 +610,17 @@ impl<S: RevocationStore> RemoteCapabilityResolver<S> {
         for (index, ticket) in chain.iter().enumerate() {
             let key = RevocationKey::new(ticket.issuer_did.as_str(), &ticket.nonce)
                 .map_err(|_| TicketError::RevocationStoreFailure)?;
-            let parent = if index == 0 { None } else { lineage.get(index - 1) };
-            self.revocation_store.register_ticket(&key, parent)
+            let parent = if index == 0 {
+                None
+            } else {
+                lineage.get(index - 1)
+            };
+            self.revocation_store
+                .register_ticket(&key, parent)
                 .map_err(|_| TicketError::RevocationStoreFailure)?;
-            if self.revocation_store.is_revoked_in_chain(&key)
+            if self
+                .revocation_store
+                .is_revoked_in_chain(&key)
                 .map_err(|_| TicketError::RevocationStoreFailure)?
             {
                 return Err(TicketError::Revoked);
@@ -897,9 +922,11 @@ mod tests {
         let device = MemoryBlockDevice::new(BlockGeometry {
             block_size: 512,
             block_count: 32,
-        }).unwrap();
+        })
+        .unwrap();
         let store = BlockRevocationStore::open(device, 4, 20).unwrap();
-        let mut resolver = RemoteCapabilityResolver::with_store(charlie.did().clone(), store).unwrap();
+        let mut resolver =
+            RemoteCapabilityResolver::with_store(charlie.did().clone(), store).unwrap();
 
         let parent = issue_ticket(
             &alice,
@@ -917,15 +944,22 @@ mod tests {
             Some("durable-parent".to_string()),
             "durable-child".to_string(),
         );
-        let mut derived = resolver.resolve_chain::<SoftwareSigner>(&[parent, child]).unwrap();
+        let mut derived = resolver
+            .resolve_chain::<SoftwareSigner>(&[parent, child])
+            .unwrap();
 
         // Simulate process restart: close resolver, reopen the same block range and recover.
         let device = resolver.into_store().into_device();
         let store = BlockRevocationStore::open(device, 4, 20).unwrap();
-        let mut after_restart = RemoteCapabilityResolver::with_store(charlie.did().clone(), store).unwrap();
+        let mut after_restart =
+            RemoteCapabilityResolver::with_store(charlie.did().clone(), store).unwrap();
 
         // Revoke the parent after the child capability has already been derived.
-        assert!(after_restart.revoke_ticket_for(&alice.did(), "durable-parent").unwrap());
+        assert!(
+            after_restart
+                .revoke_ticket_for(&alice.did(), "durable-parent")
+                .unwrap()
+        );
         let device = after_restart.into_store().into_device();
 
         // Simulate another restart after the durable revoke commit.
@@ -1035,8 +1069,14 @@ mod tests {
         let alice = alice();
         let bob = bob();
         let mut resolver = RemoteCapabilityResolver::new(bob.did().clone());
-        let ticket = issue_ticket(&alice, bob.did().clone(), make_resource(),
-            make_constraints(3, 2_000_000.0), None, "nonce-consume".to_string());
+        let ticket = issue_ticket(
+            &alice,
+            bob.did().clone(),
+            make_resource(),
+            make_constraints(3, 2_000_000.0),
+            None,
+            "nonce-consume".to_string(),
+        );
         let mut cap = resolver.resolve::<SoftwareSigner>(&ticket).unwrap();
 
         assert!(resolver.consume_operation(&mut cap).is_ok());
