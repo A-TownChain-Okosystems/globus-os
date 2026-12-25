@@ -172,6 +172,12 @@ pub fn try_issue_ticket<C: CryptoProvider>(
     nonce: String,
 ) -> Result<RemoteCapabilityTicket, TicketError> {
     Rights::try_from_bits(resource.rights.bits()).map_err(|_| TicketError::InvalidRights)?;
+    // SIGN bleibt ohne versionierte, explizite Policy bereits bei Ausstellung
+    // gesperrt; ein Ticket zu signieren, das jeder Resolver ablehnen muss,
+    // waere ein irrefuehrender und nicht nutzbarer Grant.
+    if resource.rights.has(Rights::SIGN) {
+        return Err(TicketError::NonDelegableRights);
+    }
     if !constraints.deadline_unix.is_finite() || constraints.deadline_unix < 0.0 {
         return Err(TicketError::InvalidDeadline);
     }
@@ -658,6 +664,25 @@ mod tests {
             "nonce-invalid-issue".to_string(),
         );
         assert!(matches!(result, Err(TicketError::InvalidRights)));
+    }
+
+    #[test]
+    fn test_issuer_rejects_sign_without_explicit_policy() {
+        let alice = alice();
+        let bob = bob();
+        let mut resource = make_resource();
+        resource.rights = Rights::READ | Rights::SIGN;
+        assert_eq!(
+            try_issue_ticket::<SoftwareSigner>(
+                &alice,
+                bob.did().clone(),
+                resource,
+                make_constraints(10, 2_000_000.0),
+                None,
+                "nonce-sign-without-policy".to_string(),
+            ),
+            Err(TicketError::NonDelegableRights)
+        );
     }
 
     #[test]
