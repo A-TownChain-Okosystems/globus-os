@@ -101,9 +101,22 @@ impl ProcessManager {
         }
     }
 
-    /// Erzeugt einen neuen Prozess und gibt ihm automatisch eine
-    /// Memory-Capability fuer seinen eigenen Adressraum.
+    /// Erzeugt einen Prozess mit minimalen Speicherrechten (READ | WRITE).
+    /// EXEC und DELEGATE muessen ueber den expliziten Rechtepfad angefordert werden.
     pub fn spawn(&mut self, ptype: ProcessType, priority: u8) -> Pid {
+        self.spawn_with_memory_rights(ptype, priority, Rights::READ | Rights::WRITE)
+            .expect("statische Standardrechte sind gueltig")
+    }
+
+    /// Erzeugt einen Prozess mit explizit angeforderten Speicherrechten.
+    /// Die Rechte werden vor PID-Vergabe validiert; unbekannte Bits lehnen den Spawn ab.
+    pub fn spawn_with_memory_rights(
+        &mut self,
+        ptype: ProcessType,
+        priority: u8,
+        memory_rights: Rights,
+    ) -> Result<Pid, crate::capability::RightsError> {
+        let memory_rights = Rights::try_from_bits(memory_rights.bits())?;
         let pid = Pid(self.next_pid.fetch_add(1, Ordering::SeqCst));
         let pcb = ProcessControlBlock {
             pid,
@@ -121,10 +134,10 @@ impl ProcessManager {
             pid,
             ResourceType::Memory,
             addr_space,
-            Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
+            memory_rights,
         );
 
-        pid
+        Ok(pid)
     }
 
     /// Erzeugt einen Kind-Prozess unter einem Elterprozess
@@ -295,6 +308,18 @@ mod tests {
     }
 
     #[test]
+    fn spawn_does_not_grant_exec_or_delegate_implicitly() {
+        let mut pm = ProcessManager::new();
+        let pid = pm.spawn(ProcessType::Agent, 128);
+        let memory = pid.0 as u64;
+        assert!(pm.check_capability(pid, ResourceType::Memory, memory, Rights::READ));
+        assert!(pm.check_capability(pid, ResourceType::Memory, memory, Rights::WRITE));
+        assert!(!pm.check_capability(pid, ResourceType::Memory, memory, Rights::EXEC));
+        assert!(!pm.check_capability(pid, ResourceType::Memory, memory, Rights::DELEGATE));
+        assert!(!pm.check_capability(pid, ResourceType::Memory, memory, Rights::SPAWN));
+    }
+
+    #[test]
     fn test_spawn_multiple_processes() {
         let mut pm = ProcessManager::new();
         let p1 = pm.spawn(ProcessType::Agent, 100);
@@ -308,7 +333,11 @@ mod tests {
     #[test]
     fn test_kill_revokes_all_capabilities() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::Agent, 128);
+        let p1 = pm.spawn_with_memory_rights(
+            ProcessType::Agent,
+            128,
+            Rights::READ | Rights::WRITE | Rights::DELEGATE,
+        ).unwrap();
         let p2 = pm.spawn(ProcessType::Service, 100);
 
         // p1 delegiert READ an p2

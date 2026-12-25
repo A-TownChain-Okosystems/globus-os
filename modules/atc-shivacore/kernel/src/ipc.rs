@@ -74,31 +74,38 @@ impl IpcSubsystem {
         }
     }
 
-    /// Erzeugt einen neuen IPC-Channel fuer einen Prozess.
-    /// Der Owner (Empfaenger) bekommt automatisch READ+WRITE+DELEGATE Capabilities.
+    /// Erzeugt einen IPC-Channel mit minimalen Owner-Rechten (WRITE und READ).
+    /// Delegation wird nicht implizit vergeben.
     pub fn create_channel(
         &mut self,
         caps: &mut CapabilityTable,
         owner: Pid,
         capacity: usize,
     ) -> ChannelId {
+        self.create_channel_with_rights(
+            caps, owner, capacity, Rights::WRITE, Rights::READ,
+        ).expect("statische IPC-Standardrechte sind gueltig")
+    }
+
+    /// Erzeugt einen Channel mit explizit festgelegten Owner-Rechten.
+    /// Damit muss DELEGATE bewusst und getrennt vom Sende-/Empfangsrecht angefordert werden.
+    pub fn create_channel_with_rights(
+        &mut self,
+        caps: &mut CapabilityTable,
+        owner: Pid,
+        capacity: usize,
+        sender_rights: Rights,
+        receiver_rights: Rights,
+    ) -> Result<ChannelId, crate::capability::RightsError> {
+        let sender_rights = Rights::try_from_bits(sender_rights.bits())?;
+        let receiver_rights = Rights::try_from_bits(receiver_rights.bits())?;
+        if !sender_rights.has(Rights::WRITE) || !receiver_rights.has(Rights::READ) {
+            return Err(crate::capability::RightsError::UnknownBits);
+        }
         let id = ChannelId(self.next_channel_id.fetch_add(1, Ordering::SeqCst));
         let resource_id = id.0;
-
-        // Owner bekommt WRITE (senden) und READ (empfangen) + DELEGATE
-        let send_cap = caps.create(
-            owner,
-            ResourceType::IpcChannel,
-            resource_id,
-            Rights::WRITE | Rights::DELEGATE,
-        );
-        let recv_cap = caps.create(
-            owner,
-            ResourceType::IpcChannel,
-            resource_id,
-            Rights::READ | Rights::DELEGATE,
-        );
-
+        let send_cap = caps.create(owner, ResourceType::IpcChannel, resource_id, sender_rights);
+        let recv_cap = caps.create(owner, ResourceType::IpcChannel, resource_id, receiver_rights);
         let channel = Channel {
             id,
             owner,
@@ -109,7 +116,7 @@ impl IpcSubsystem {
             closed: false,
         };
         self.channels.insert(id, channel);
-        id
+        Ok(id)
     }
 
     /// Sendet eine Message ueber einen Channel.
@@ -321,6 +328,17 @@ mod tests {
     }
 
     #[test]
+    fn channel_does_not_grant_delegate_implicitly() {
+        let mut caps = CapabilityTable::new();
+        let mut ipc = IpcSubsystem::new();
+        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let owner_caps = caps.list_for(pid(1));
+        assert!(owner_caps.iter().any(|c| c.resource_id == ch.0 && c.rights.has(Rights::WRITE)));
+        assert!(owner_caps.iter().any(|c| c.resource_id == ch.0 && c.rights.has(Rights::READ)));
+        assert!(!owner_caps.iter().any(|c| c.resource_id == ch.0 && c.rights.has(Rights::DELEGATE)));
+    }
+
+    #[test]
     fn test_send_without_write_cap_rejected() {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
@@ -349,7 +367,13 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel_with_rights(
+            &mut caps,
+            pid(1),
+            16,
+            Rights::WRITE | Rights::DELEGATE,
+            Rights::READ | Rights::DELEGATE,
+        ).unwrap();
 
         // pid(1) delegiert WRITE an pid(2), pid(2) kann senden
         ipc.grant_access(
