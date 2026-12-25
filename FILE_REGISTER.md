@@ -78,7 +78,7 @@
 | `docs/architecture/GLOBUSOS_PLATFORM_ARCHITECTURE.md` | 229 |
 | `docs/architecture/SHIVACORE-SYSCALL-ABI-001.md` | 332 |
 | `docs/assets/shivacore-boot-framebuffer.png` | binär |
-| `docs/audits/CAPABILITY-RESTPUNKTE-PRUEFUNG-2026-12-25.md` | 120 |
+| `docs/audits/CAPABILITY-RESTPUNKTE-PRUEFUNG-2026-12-25.md` | 126 |
 | `docs/audits/E-2-SPAWNPROCESS-PRUEFBERICHT.md` | 110 |
 | `docs/audits/F-9-ABSCHLUSS-UND-D8-PRAEZISIERUNG.md` | 98 |
 | `docs/audits/F-9-PRUEFBERICHT-HASH-MASKIERUNG.md` | 110 |
@@ -408,7 +408,7 @@
 | `modules/atc-shivacore/service_space/src/p2p.rs` | 1102 |
 | `modules/atc-shivacore/service_space/src/p2p_secure.rs` | 1629 |
 | `modules/atc-shivacore/service_space/src/remote_caps.rs` | 1636 |
-| `modules/atc-shivacore/service_space/src/revocation_store.rs` | 709 |
+| `modules/atc-shivacore/service_space/src/revocation_store.rs` | 752 |
 | `modules/atc-shivacore/service_space/src/security_audit.rs` | 1703 |
 | `modules/atc-shivacore/service_space/src/service_init.rs` | 221 |
 | `modules/atc-shivacore/service_space/src/sockets.rs` | 2196 |
