@@ -164,6 +164,12 @@ pub fn try_issue_ticket<C: CryptoProvider>(
     nonce: String,
 ) -> Result<RemoteCapabilityTicket, TicketError> {
     Rights::try_from_bits(resource.rights.bits()).map_err(|_| TicketError::InvalidRights)?;
+    if !constraints.deadline_unix.is_finite() || constraints.deadline_unix < 0.0 {
+        return Err(TicketError::InvalidDeadline);
+    }
+    if constraints.max_operations == 0 {
+        return Err(TicketError::ConstraintsTooStrict);
+    }
     let unsigned = RemoteCapabilityTicket {
         issuer_did: issuer.did().clone(),
         subject_did: subject_did.clone(),
@@ -356,6 +362,9 @@ impl RemoteCapabilityResolver {
             return Err(TicketError::Replay);
         }
         // 6. Deadline pruefen
+        if !ticket.constraints.deadline_unix.is_finite() || ticket.constraints.deadline_unix < 0.0 {
+            return Err(TicketError::InvalidDeadline);
+        }
         if self.current_time > ticket.constraints.deadline_unix {
             return Err(TicketError::Expired);
         }
@@ -403,13 +412,19 @@ impl RemoteCapabilityResolver {
         }
 
         // 3. Kettenintegritaet pruefen (Attenuation).
+        if chain[0].parent_ticket_nonce.is_some() {
+            return Err(TicketError::ChainBroken);
+        }
         for i in 1..chain.len() {
             let parent = &chain[i - 1];
             let child = &chain[i];
 
-            // Kettenbruch: child referenziert nicht parent
+            // Kettenbruch und Identitaetsbindung zwischen Parent-Subject und Child-Issuer.
             if child.parent_ticket_nonce.as_deref() != Some(&parent.nonce) {
                 return Err(TicketError::ChainBroken);
+            }
+            if child.issuer_did != parent.subject_did {
+                return Err(TicketError::ChainIssuerMismatch);
             }
             // Andere Ressource
             if child.resource.resource_type != parent.resource.resource_type
@@ -436,8 +451,23 @@ impl RemoteCapabilityResolver {
                 return Err(TicketError::ChainOpsExpanded);
             }
             // Deadline erweitert
+            if !child.constraints.deadline_unix.is_finite()
+                || child.constraints.deadline_unix < 0.0
+            {
+                return Err(TicketError::InvalidDeadline);
+            }
             if child.constraints.deadline_unix > parent.constraints.deadline_unix {
                 return Err(TicketError::ChainDeadlineExtended);
+            }
+            match (
+                parent.constraints.energy_budget_uj,
+                child.constraints.energy_budget_uj,
+            ) {
+                (Some(_), None) => return Err(TicketError::ChainEnergyBudgetExpanded),
+                (Some(parent_budget), Some(child_budget)) if child_budget > parent_budget => {
+                    return Err(TicketError::ChainEnergyBudgetExpanded);
+                }
+                _ => {}
             }
         }
 
@@ -454,6 +484,11 @@ impl RemoteCapabilityResolver {
         let final_ticket = &chain[chain.len() - 1];
         if final_ticket.subject_did != self.own_did {
             return Err(TicketError::WrongSubject);
+        }
+        if !final_ticket.constraints.deadline_unix.is_finite()
+            || final_ticket.constraints.deadline_unix < 0.0
+        {
+            return Err(TicketError::InvalidDeadline);
         }
         if self.current_time > final_ticket.constraints.deadline_unix {
             return Err(TicketError::Expired);
@@ -867,6 +902,39 @@ mod tests {
     }
 
     #[test]
+    fn test_chain_rejects_unrelated_child_issuer() {
+        let alice = alice();
+        let bob = bob();
+        let charlie = charlie();
+        let dave = SoftwareSigner::new("dave");
+        let mut resolver = RemoteCapabilityResolver::new(charlie.did().clone());
+        let parent = issue_ticket(
+            &alice,
+            bob.did().clone(),
+            make_delegating_resource(),
+            make_constraints(10, 2_000_000.0),
+            None,
+            "nonce-issuer-parent".to_string(),
+        );
+        let child = issue_ticket(
+            &dave,
+            charlie.did().clone(),
+            ResourceDescriptor {
+                resource_type: "MEMORY".to_string(),
+                resource_id: 0x1000,
+                rights: Rights::READ,
+            },
+            make_constraints(5, 1_500_000.0),
+            Some("nonce-issuer-parent".to_string()),
+            "nonce-issuer-child".to_string(),
+        );
+        assert_eq!(
+            resolver.resolve_chain::<SoftwareSigner>(&[parent, child]),
+            Err(TicketError::ChainIssuerMismatch)
+        );
+    }
+
+    #[test]
     fn test_chain_rights_expansion_rejected() {
         let alice = alice();
         let bob = bob();
@@ -988,6 +1056,42 @@ mod tests {
 
         let result = resolver.resolve_chain::<SoftwareSigner>(&[t1, t2]);
         assert_eq!(result, Err(TicketError::ChainOpsExpanded));
+    }
+
+    #[test]
+    fn test_chain_energy_budget_expansion_rejected() {
+        let alice = alice();
+        let bob = bob();
+        let charlie = charlie();
+        let mut resolver = RemoteCapabilityResolver::new(charlie.did().clone());
+        let mut parent_constraints = make_constraints(10, 2_000_000.0);
+        parent_constraints.energy_budget_uj = Some(100);
+        let parent = issue_ticket(
+            &alice,
+            bob.did().clone(),
+            make_delegating_resource(),
+            parent_constraints,
+            None,
+            "nonce-energy-parent".to_string(),
+        );
+        let mut child_constraints = make_constraints(5, 1_500_000.0);
+        child_constraints.energy_budget_uj = Some(101);
+        let child = issue_ticket(
+            &bob,
+            charlie.did().clone(),
+            ResourceDescriptor {
+                resource_type: "MEMORY".to_string(),
+                resource_id: 0x1000,
+                rights: Rights::READ,
+            },
+            child_constraints,
+            Some("nonce-energy-parent".to_string()),
+            "nonce-energy-child".to_string(),
+        );
+        assert_eq!(
+            resolver.resolve_chain::<SoftwareSigner>(&[parent, child]),
+            Err(TicketError::ChainEnergyBudgetExpanded)
+        );
     }
 
     #[test]
@@ -1169,7 +1273,7 @@ mod rct_signature_contract {
         t.resource.rights = Rights::ACCESS | Rights::SIGN;
         let payload = t.signing_payload();
         // 4+1 issuer, 4+1 subject, 4+3 resource type, 8-byte resource id.
-        let rights_offset = 5 + 5 + 7 + 8;
+        let rights_offset = RCT_DOMAIN_SEPARATION.len() + 5 + 5 + 7 + 8;
         assert_eq!(
             &payload[rights_offset..rights_offset + 2],
             &(0x1100u16).to_le_bytes()
