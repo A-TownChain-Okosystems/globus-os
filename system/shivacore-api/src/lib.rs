@@ -94,20 +94,22 @@ pub struct CapabilityHandle(pub u64);
 pub struct ObjectHandle(pub u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Rechte, die eine Capability tragen kann.
+#[repr(u16)]
+/// Kanonische Capability-Rechte. Die Werte sind identisch mit der Kernel-SSOT.
 pub enum CapabilityRight {
-    /// Lesen des Objekts.
-    Read,
-    /// Schreiben in das Objekt.
-    Write,
-    /// Ausfuehren des Objekts.
-    Execute,
-    /// Weitergeben der Capability an andere Prozesse.
-    Grant,
-    /// Entzug der Capability.
-    Revoke,
-    /// Nur Metadaten lesen, kein Zugriff auf Inhalte.
-    Inspect,
+    Read = 0x0001,
+    Write = 0x0002,
+    Execute = 0x0004,
+    Delegate = 0x0008,
+    Inspect = 0x0010,
+    Subscribe = 0x0020,
+    Ack = 0x0040,
+    SetDeadline = 0x0080,
+    Access = 0x0100,
+    Manage = 0x0200,
+    Spawn = 0x0400,
+    Audit = 0x0800,
+    Sign = 0x1000,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,32 +352,67 @@ pub fn simple_hash(data: &[u8]) -> Hash32 {
 }
 
 /// Public capability rights representation. Kernel storage remains private.
+/// Die u16-Breite ist Teil des Capability-SSOT-Vertrags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
-pub struct CapabilityRights(pub u8);
+pub struct CapabilityRights(pub u16);
+
+/// Fehler bei der Dekodierung eines oeffentlichen Rechtebitfelds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityRightsError {
+    /// Mindestens ein nicht definiertes Rechtebit ist gesetzt.
+    UnknownBits,
+}
 
 impl CapabilityRights {
-    /// Keine Rechte.
     pub const NONE: Self = Self(0);
-    /// Recht zum Lesen.
-    pub const READ: Self = Self(1);
-    /// Recht zum Schreiben.
-    pub const WRITE: Self = Self(2);
-    /// Recht zum Ausfuehren.
-    pub const EXECUTE: Self = Self(4);
-    /// Recht zum Weitergeben.
-    pub const DELEGATE: Self = Self(8);
-    /// Recht zum Lesen der Metadaten.
-    pub const INSPECT: Self = Self(16);
+    pub const READ: Self = Self(0x0001);
+    pub const WRITE: Self = Self(0x0002);
+    pub const EXECUTE: Self = Self(0x0004);
+    pub const DELEGATE: Self = Self(0x0008);
+    pub const INSPECT: Self = Self(0x0010);
+    pub const SUBSCRIBE: Self = Self(0x0020);
+    pub const ACK: Self = Self(0x0040);
+    pub const SET_DEADLINE: Self = Self(0x0080);
+    pub const ACCESS: Self = Self(0x0100);
+    pub const MANAGE: Self = Self(0x0200);
+    pub const SPAWN: Self = Self(0x0400);
+    pub const AUDIT: Self = Self(0x0800);
+    pub const SIGN: Self = Self(0x1000);
+    pub const LEGACY_ALL: Self = Self(0x01FF);
+    pub const CURRENT_ALL: Self = Self(0x1FFF);
 
     /// Wahr, wenn alle Bits von `required` gesetzt sind.
     pub const fn contains(self, required: Self) -> bool {
         self.0 & required.0 == required.0
     }
 
+    /// Validiert die vollstaendige Rechtebitmaske fail-closed.
+    pub const fn try_from_bits(bits: u16) -> Result<Self, CapabilityRightsError> {
+        if bits & !Self::CURRENT_ALL.0 != 0 {
+            Err(CapabilityRightsError::UnknownBits)
+        } else {
+            Ok(Self(bits))
+        }
+    }
+
     /// Rohe Bitdarstellung.
-    pub const fn bits(self) -> u8 {
+    pub const fn bits(self) -> u16 {
         self.0
+    }
+}
+
+impl core::ops::BitOr for CapabilityRights {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl core::ops::BitAnd for CapabilityRights {
+    type Output = Self;
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
     }
 }
 
@@ -585,10 +622,17 @@ mod tests {
     }
 
     #[test]
-    fn capability_rights_are_monotonic() {
-        let rights = CapabilityRights::READ;
+    fn capability_rights_are_monotonic_and_lossless() {
+        let rights = CapabilityRights::READ | CapabilityRights::ACCESS | CapabilityRights::SPAWN;
         assert!(rights.contains(CapabilityRights::READ));
+        assert!(rights.contains(CapabilityRights::ACCESS));
+        assert!(rights.contains(CapabilityRights::SPAWN));
         assert!(!rights.contains(CapabilityRights::WRITE));
+        assert_eq!(CapabilityRights::try_from_bits(0x1FFF), Ok(CapabilityRights::CURRENT_ALL));
+        assert_eq!(CapabilityRights::try_from_bits(0x2000), Err(CapabilityRightsError::UnknownBits));
+        assert_eq!(CapabilityRights::try_from_bits(0xFFFF), Err(CapabilityRightsError::UnknownBits));
+        assert_eq!(CapabilityRight::Access as u16, CapabilityRights::ACCESS.bits());
+        assert_eq!(CapabilityRight::Sign as u16, CapabilityRights::SIGN.bits());
     }
 
     #[test]
