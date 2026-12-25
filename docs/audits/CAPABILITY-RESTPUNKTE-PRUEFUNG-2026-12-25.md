@@ -36,6 +36,7 @@ Die Korrekturen verändern weder Syscall-IDs noch das 56-Byte-Minimum des `Sysca
 
 **Implementierungsstand auf dem Feature-Branch:**
 - Neues Modul `service_space/src/revocation_store.rs` mit versioniertem Append-only-Journal und `RevocationStore`-Vertrag.
+- Der Blockbereich muss explizit mit `BlockRevocationStore::format()` initialisiert werden. `open()` akzeptiert keinen unformatierten/blanken Bereich und `format()` verweigert eine erneute Initialisierung eines bereits markierten Bereichs.
 - `BlockRevocationStore` bindet das Journal an einen exklusiv reservierten Blockbereich. Es prüft Sequenznummern, Record-Version, Feldlängen, Padding und Prüfsumme beim Recovery.
 - Mutationen werden erst nach `BlockDevice::flush()` und Read-back-Verifikation bestätigt. Schreib-, Flush-, Read-back- oder Recovery-Fehler blockieren die Operation fail-closed.
 - `BlockDevice` besitzt jetzt einen Flush-Vertrag. Backends ohne Flush-Unterstützung liefern standardmäßig `NotReady`; damit kann ein nicht bestätigter Schreibvorgang nicht als dauerhaft ausgegeben werden.
@@ -48,6 +49,7 @@ Die Korrekturen verändern weder Syscall-IDs noch das 56-Byte-Minimum des `Sysca
 - Parent-Revocation blockiert bereits abgeleitete Child-/Grandchild-Capabilities.
 - Block-Journal wird nach Resolver-Neustart wieder geöffnet und rekonstruiert.
 - Ein beschädigter bzw. unvollständiger Record führt beim Recovery zum fail-closed Fehler.
+- Ein blanker Store kann nicht versehentlich als gültiger leerer Revocation-Bestand geöffnet oder erneut formatiert werden.
 - Integrationstest: Child-Capability wird eingelöst, Resolver wird neu gestartet, Parent wird widerrufen, Store wird erneut geöffnet und die bereits abgeleitete Child-Capability wird bei der nächsten Operation abgelehnt.
 
 **Technische Grenzen / offene Produktions-Gates:**
@@ -65,6 +67,10 @@ Die Korrekturen verändern weder Syscall-IDs noch das 56-Byte-Minimum des `Sysca
 - `e8730aa21b5d6f9b8d2a16ffc0af9598563ea79c` – Resolver-Integration und Parent-Chain-Prüfung.
 - `805ec14d87a7afe9282b6bc6816701c723bc5ee3` – Record-Encoding-Korrekturen.
 - `b8f4771e4b829b9d203d409f1ac2459a7d0e2a2e` – Crash-/Restart-Regressionstest.
+- `4af7772db306bb8dc601243f0b3dd0b5fbe2c0cd` – explizite Journal-Initialisierung mit Superblock.
+- `84e630ee655005758292a20d340cc8023010e8cf` – Integrationstest auf explizite Formatierung umgestellt.
+- `bd5e879e2cfe4cde65451376e9c5f63fac7273b9` – Rustfmt-Korrektur.
+- `aa7ff2c11e4b26694cad2a1b13d2881dc5ae0fc6` – Test für Blank-Store-/Reformat-Sperre.
 
 **Status:** IMPLEMENTIERT – CI-Abnahme ausstehend; produktive NVMe-Flush-Integration, Anti-Rollback-Schutz und Multi-Writer-Garantie bleiben BLOCKED. Keine Aussage `CI_VERIFIED` oder `VERIFIED`, solange die vollständige CI und die Produktions-Gates nicht nachgewiesen sind.
 
@@ -101,8 +107,8 @@ Die historische Entscheidungsdatei wurde nicht rückwirkend umgeschrieben. Diese
 
 ## 7. Verifikationsstatus und nächste Gates
 
-- Die CAP-S4-01-Journal- und Resolver-Änderungen sind auf dem bestehenden Feature-Branch committed; letzter geprüfter Implementierungs-HEAD: `b8f4771e4b829b9d203d409f1ac2459a7d0e2a2e`.
-- Repository Governance für diesen HEAD ist erfolgreich; SDK Build and Test ist erfolgreich. GlobusOS System CI läuft noch und muss vollständig abgeschlossen werden.
+- Die CAP-S4-01-Journal- und Resolver-Änderungen sind auf dem bestehenden Feature-Branch committed; letzter Implementierungs-HEAD: `aa7ff2c11e4b26694cad2a1b13d2881dc5ae0fc6`.
+- Für den vorangegangenen Code-HEAD `bd5e879e2cfe4cde65451376e9c5f63fac7273b9` ist SDK Build and Test erfolgreich; Repository Governance ist erfolgreich. GlobusOS System CI läuft noch. Der aktuelle HEAD `aa7ff2c11e4b26694cad2a1b13d2881dc5ae0fc6` benötigt eine eigene vollständige Abnahme.
 - CI-Grün wäre nur `CI_VERIFIED`, nicht automatisch `VERIFIED`.
 - CAP-ABI-01 bleibt bis zum externen Consumer-/Release-Nachweis offen.
 - CAP-S4-01 ist im Code umgesetzt, bleibt aber bis zu System-CI, echter Flush-Unterstützung, Anti-Rollback-Schutz und Multi-Writer-Entscheidung nicht produktionsabgenommen.
