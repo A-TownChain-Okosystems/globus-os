@@ -2323,9 +2323,8 @@ pub fn unmap_mmio_mapping(
     use x86_64::VirtAddr;
     use x86_64::structures::paging::{Mapper, Size4KiB, page::Page};
 
-    validate_mmio_cpu_topology(crate::interrupts::online_cpus()).map_err(|online_cpus| {
-        MmioUnmapError::TlbShootdownUnavailable { online_cpus }
-    })?;
+    validate_mmio_cpu_topology(crate::interrupts::online_cpus())
+        .map_err(|online_cpus| MmioUnmapError::TlbShootdownUnavailable { online_cpus })?;
 
     let reservation: MmioUnmapReservation = registry
         .reserve_unmap(handle)
