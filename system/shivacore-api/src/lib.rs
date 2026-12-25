@@ -97,18 +97,31 @@ pub struct ObjectHandle(pub u64);
 #[repr(u16)]
 /// Kanonische Capability-Rechte. Die Werte sind identisch mit der Kernel-SSOT.
 pub enum CapabilityRight {
+    /// Lesen eines Objekts.
     Read = 0x0001,
+    /// Schreiben in ein Objekt.
     Write = 0x0002,
+    /// Ausfuehren eines Objekts.
     Execute = 0x0004,
+    /// Explizite einmalige Delegationsberechtigung.
     Delegate = 0x0008,
+    /// Metadaten ohne Zugriff auf Inhalte lesen.
     Inspect = 0x0010,
+    /// Ereignisse abonnieren.
     Subscribe = 0x0020,
+    /// Ereignisse bestaetigen.
     Ack = 0x0040,
+    /// Eine Deadline setzen.
     SetDeadline = 0x0080,
+    /// Auf eine Ressource zugreifen.
     Access = 0x0100,
+    /// Eine Ressource verwalten.
     Manage = 0x0200,
+    /// Prozesse erzeugen.
     Spawn = 0x0400,
+    /// Sicherheitsereignisse auditieren.
     Audit = 0x0800,
+    /// Kryptografisch signieren.
     Sign = 0x1000,
 }
 
@@ -365,21 +378,37 @@ pub enum CapabilityRightsError {
 }
 
 impl CapabilityRights {
+    /// Keine Rechte.
     pub const NONE: Self = Self(0);
+    /// Lesen.
     pub const READ: Self = Self(0x0001);
+    /// Schreiben.
     pub const WRITE: Self = Self(0x0002);
+    /// Ausfuehren.
     pub const EXECUTE: Self = Self(0x0004);
+    /// Delegieren.
     pub const DELEGATE: Self = Self(0x0008);
+    /// Metadaten inspizieren.
     pub const INSPECT: Self = Self(0x0010);
+    /// Ereignisse abonnieren.
     pub const SUBSCRIBE: Self = Self(0x0020);
+    /// Ereignisse bestaetigen.
     pub const ACK: Self = Self(0x0040);
+    /// Deadline setzen.
     pub const SET_DEADLINE: Self = Self(0x0080);
+    /// Auf Ressource zugreifen.
     pub const ACCESS: Self = Self(0x0100);
+    /// Ressource verwalten.
     pub const MANAGE: Self = Self(0x0200);
+    /// Prozesse erzeugen.
     pub const SPAWN: Self = Self(0x0400);
+    /// Sicherheitsereignisse auditieren.
     pub const AUDIT: Self = Self(0x0800);
+    /// Kryptografisch signieren.
     pub const SIGN: Self = Self(0x1000);
+    /// Historische Versionsmaske, kein Berechtigungsgrant.
     pub const LEGACY_ALL: Self = Self(0x01FF);
+    /// Aktuelle SSOT-Maske, kein Berechtigungsgrant.
     pub const CURRENT_ALL: Self = Self(0x1FFF);
 
     /// Wahr, wenn alle Bits von `required` gesetzt sind.

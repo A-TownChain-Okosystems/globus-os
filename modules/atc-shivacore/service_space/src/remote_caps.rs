@@ -619,7 +619,7 @@ mod tests {
             None,
             "nonce-invalid-issue".to_string(),
         );
-        assert_eq!(result, Err(TicketError::InvalidRights));
+        assert!(matches!(result, Err(TicketError::InvalidRights)));
     }
 
     #[test]
@@ -824,7 +824,7 @@ mod tests {
             None,
             "nonce-strict".to_string(),
         );
-        assert_eq!(result, Err(TicketError::ConstraintsTooStrict));
+        assert!(matches!(result, Err(TicketError::ConstraintsTooStrict)));
     }
 
     #[test]
@@ -839,7 +839,7 @@ mod tests {
             None,
             "nonce-invalid-deadline".to_string(),
         );
-        assert_eq!(result, Err(TicketError::InvalidDeadline));
+        assert!(matches!(result, Err(TicketError::InvalidDeadline)));
     }
 
     #[test]
