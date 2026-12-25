@@ -89,16 +89,33 @@ impl Rights {
     pub const SET_DEADLINE: Rights = Rights(128);
     /// SC-006: Zugriff auf genau ein Geraet (MMIO/DMA).
     pub const ACCESS: Rights = Rights(256);
-    /// Alle neun Rechte, die der Standard kennt.
-    pub const ALL: Rights = Rights(1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256);
+    /// Rechtebit 9: Ressourcen verwalten.
+    pub const MANAGE: Rights = Rights(1 << 9);
+    /// Rechtebit 10: Prozesse erzeugen.
+    pub const SPAWN: Rights = Rights(1 << 10);
+    /// Rechtebit 11: Sicherheitsereignisse auditieren.
+    pub const AUDIT: Rights = Rights(1 << 11);
+    /// Rechtebit 12: kryptografisch signieren.
+    pub const SIGN: Rights = Rights(1 << 12);
+
+    /// Versionsmaske fuer das historische Rechtevokabular (Bits 0 bis 8).
+    pub const LEGACY_ALL: Rights = Rights(0x01FF);
+    /// Aktuelle SSOT-Maske (Bits 0 bis 12).
+    pub const CURRENT_ALL: Rights = Rights(0x1FFF);
+    /// Kompatibilitaetsalias fuer alte Test-Fixtures; nicht als Grant verwenden.
+    #[deprecated(note = "Use explicit rights; this mask is not an authorization grant")]
+    pub const ALL: Rights = Self::LEGACY_ALL;
 
     /// True, wenn dieser Satz alle Rechte des anderen enthaelt.
     pub fn has(self, other: Rights) -> bool {
         (self.0 & other.0) == other.0
     }
-    /// Setzt unbekannte Bits auf null, statt sie zu behalten.
-    pub fn from_bits_truncate(bits: u16) -> Rights {
-        Rights(bits & Self::ALL.bits())
+    /// Validiert ein Rechtebitfeld ohne unbekannte Bits stillschweigend abzuschneiden.
+    pub fn try_from_bits(bits: u16) -> Result<Rights, RightsError> {
+        if bits & !Self::CURRENT_ALL.bits() != 0 {
+            return Err(RightsError::UnknownBits);
+        }
+        Ok(Rights(bits))
     }
     /// Der Satz als Zahl.
     pub fn bits(self) -> u16 {
@@ -122,6 +139,13 @@ impl BitAnd for Rights {
     fn bitand(self, rhs: Rights) -> Rights {
         Rights(self.0 & rhs.0)
     }
+}
+
+/// Fehler bei der Dekodierung eines Rechtebitfelds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightsError {
+    /// Mindestens ein nicht definiertes Rechtebit ist gesetzt.
+    UnknownBits,
 }
 
 /// Eindeutige Capability-ID
@@ -496,35 +520,27 @@ mod tests {
     }
 
     #[test]
-    fn test_from_bits_truncate_preserves_known_rights_and_discards_unknown_bits() {
-        assert_eq!(
-            Rights::from_bits_truncate(Rights::READ.bits()),
-            Rights::READ
-        );
-        assert_eq!(
-            Rights::from_bits_truncate(Rights::WRITE.bits()),
-            Rights::WRITE
-        );
-        assert_eq!(
-            Rights::from_bits_truncate(Rights::EXEC.bits()),
-            Rights::EXEC
-        );
-        assert_eq!(
-            Rights::from_bits_truncate(Rights::DELEGATE.bits()),
-            Rights::DELEGATE
-        );
-        assert_eq!(
-            Rights::from_bits_truncate(Rights::INSPECT.bits()),
-            Rights::INSPECT
-        );
-        assert_eq!(Rights::from_bits_truncate(Rights::ALL.bits()), Rights::ALL);
-        // SC-006: 0x20 (SUBSCRIBE) und 0xFF sind jetzt bekannte Bits; unbekannt
-        // ist erst alles oberhalb der belegten 9 Bit.
-        assert_eq!(Rights::from_bits_truncate(0x20), Rights::SUBSCRIBE);
-        // 0xFF sind alles belegte Bits (READ..ACCESS ohne ACCESS).
-        assert_eq!(Rights::from_bits_truncate(0xFF), Rights(0xFF));
-        assert_eq!(Rights::from_bits_truncate(0x200), Rights::NONE);
-        assert_eq!(Rights::ALL.bits(), 0x1FF);
+    fn rights_bitfield_accepts_all_defined_bits_and_rejects_unknown_bits() {
+        let expected = [
+            (Rights::READ, 0x0001), (Rights::WRITE, 0x0002),
+            (Rights::EXEC, 0x0004), (Rights::DELEGATE, 0x0008),
+            (Rights::INSPECT, 0x0010), (Rights::SUBSCRIBE, 0x0020),
+            (Rights::ACK, 0x0040), (Rights::SET_DEADLINE, 0x0080),
+            (Rights::ACCESS, 0x0100), (Rights::MANAGE, 0x0200),
+            (Rights::SPAWN, 0x0400), (Rights::AUDIT, 0x0800),
+            (Rights::SIGN, 0x1000),
+        ];
+        for (right, bits) in expected {
+            assert_eq!(right.bits(), bits);
+            assert_eq!(Rights::try_from_bits(bits).unwrap(), right);
+        }
+        assert_eq!(Rights::LEGACY_ALL.bits(), 0x01FF);
+        assert_eq!(Rights::CURRENT_ALL.bits(), 0x1FFF);
+        assert_eq!(Rights::try_from_bits(0).unwrap(), Rights::NONE);
+        assert_eq!(Rights::try_from_bits(0x01FF).unwrap(), Rights::LEGACY_ALL);
+        assert_eq!(Rights::try_from_bits(0x1FFF).unwrap(), Rights::CURRENT_ALL);
+        assert_eq!(Rights::try_from_bits(0x2000), Err(RightsError::UnknownBits));
+        assert_eq!(Rights::try_from_bits(0xFFFF), Err(RightsError::UnknownBits));
     }
 }
 
