@@ -2272,6 +2272,17 @@ fn validate_mmio_map_target(
     Ok(())
 }
 
+/// Current page-table backend supports local invalidation only. Both mapping
+/// and unmapping are restricted to a single online CPU until an acknowledged
+/// cross-CPU TLB shootdown protocol is wired into the address-space lifecycle.
+fn validate_mmio_cpu_topology(online_cpus: usize) -> Result<(), usize> {
+    if online_cpus == 1 {
+        Ok(())
+    } else {
+        Err(online_cpus)
+    }
+}
+
 /// Failure returned by the fail-closed MMIO unmap backend.
 #[derive(Debug)]
 pub enum MmioUnmapError {
@@ -2312,10 +2323,9 @@ pub fn unmap_mmio_mapping(
     use x86_64::VirtAddr;
     use x86_64::structures::paging::{Mapper, Size4KiB, page::Page};
 
-    let online_cpus = crate::interrupts::online_cpus();
-    if online_cpus != 1 {
-        return Err(MmioUnmapError::TlbShootdownUnavailable { online_cpus });
-    }
+    validate_mmio_cpu_topology(crate::interrupts::online_cpus()).map_err(|online_cpus| {
+        MmioUnmapError::TlbShootdownUnavailable { online_cpus }
+    })?;
 
     let reservation: MmioUnmapReservation = registry
         .reserve_unmap(handle)
@@ -2571,6 +2581,13 @@ fn map_mmio_range(
         FrameAllocator, Mapper, PageTableFlags, PhysFrame, Size4KiB, page::Page,
     };
     use x86_64::{PhysAddr, VirtAddr};
+
+    validate_mmio_cpu_topology(crate::interrupts::online_cpus()).map_err(|online_cpus| {
+        MmioMapError::preflight(alloc::format!(
+            "MMIO page-table mutation requires a single online CPU; found {}",
+            online_cpus
+        ))
+    })?;
 
     // Validate the entire requested range before registry mutation or PTE writes.
     let physical_address_bits = max_physical_address_bits().map_err(|error| {
@@ -2886,6 +2903,14 @@ mod mmio_pte_tests {
         assert_eq!(state.physical_page_base, 0x4000_2000);
         assert_eq!(state.pat_index, 4);
         assert_eq!(state.leaf_level, 1);
+    }
+
+    #[test]
+    fn mmio_page_table_mutations_require_exactly_one_online_cpu() {
+        assert_eq!(validate_mmio_cpu_topology(1), Ok(()));
+        assert_eq!(validate_mmio_cpu_topology(0), Err(0));
+        assert_eq!(validate_mmio_cpu_topology(2), Err(2));
+        assert_eq!(validate_mmio_cpu_topology(8), Err(8));
     }
 
     #[test]
