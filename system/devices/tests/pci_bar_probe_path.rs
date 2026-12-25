@@ -171,13 +171,7 @@ fn probed_bars_are_reserved_without_hardware() {
     // a host-bridge aperture rather than being misclassified as a consumer.
     let mut crs = vec![0x8a, 43, 0];
     crs.extend_from_slice(&[0, 1, 0]);
-    for value in [
-        0u64,
-        0xFE00_0000,
-        0xFFFE_FFFF,
-        0,
-        0x01FF_0000,
-    ] {
+    for value in [0u64, 0xFE00_0000, 0xFFFE_FFFF, 0, 0x01FF_0000] {
         crs.extend_from_slice(&value.to_le_bytes());
     }
     crs.extend_from_slice(&[0x79, 0]);
