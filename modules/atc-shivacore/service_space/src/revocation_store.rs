@@ -625,7 +625,30 @@ fn decode_record(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use globus_devices::block::{BlockGeometry, MemoryBlockDevice};
+    use globus_devices::block::{
+        BlockDevice, BlockError, BlockGeometry, BlockRequest, MemoryBlockDevice,
+    };
+
+    struct NoFlushDevice(MemoryBlockDevice);
+
+    impl BlockDevice for NoFlushDevice {
+        fn geometry(&self) -> BlockGeometry {
+            self.0.geometry()
+        }
+
+        fn read(
+            &mut self,
+            request: BlockRequest,
+            destination: &mut [u8],
+        ) -> Result<(), BlockError> {
+            self.0.read(request, destination)
+        }
+
+        fn write(&mut self, request: BlockRequest, source: &[u8]) -> Result<(), BlockError> {
+            self.0.write(request, source)
+        }
+    }
+
     fn key(issuer: &str, nonce: &str) -> RevocationKey {
         RevocationKey::new(issuer, nonce).unwrap()
     }
@@ -678,6 +701,26 @@ mod tests {
             BlockRevocationStore::format(device, 0, 4),
             Err(RevocationStoreError::AlreadyInitialized)
         ));
+    }
+
+    #[test]
+    fn unsupported_flush_never_acknowledges_revocation_and_poisons_store() {
+        let device = MemoryBlockDevice::new(BlockGeometry {
+            block_size: 512,
+            block_count: 8,
+        })
+        .unwrap();
+        let formatted = BlockRevocationStore::format(device, 0, 4).unwrap();
+        let mut store =
+            BlockRevocationStore::open(NoFlushDevice(formatted.into_device()), 0, 4).unwrap();
+        let key = key("did:a", "flush-failure");
+
+        assert_eq!(
+            store.revoke(&key),
+            Err(RevocationStoreError::FlushUnsupported)
+        );
+        assert_eq!(store.revoke(&key), Err(RevocationStoreError::Poisoned));
+        assert_eq!(store.is_revoked(&key), Ok(false));
     }
 
     #[test]
