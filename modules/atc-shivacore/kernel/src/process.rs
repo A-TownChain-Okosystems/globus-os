@@ -372,6 +372,27 @@ mod tests {
     }
 
     #[test]
+    fn spawn_child_does_not_inherit_parent_capability_rights() {
+        let mut pm = ProcessManager::new();
+        let parent = pm
+            .spawn_with_memory_rights(
+                ProcessType::System,
+                255,
+                Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
+            )
+            .unwrap();
+        let child = pm.spawn_child(parent, ProcessType::Agent, 100).unwrap();
+
+        let parent_memory = parent.0 as u64;
+        let child_memory = child.0 as u64;
+        assert!(pm.check_capability(parent, ResourceType::Memory, parent_memory, Rights::EXEC));
+        assert!(pm.check_capability(parent, ResourceType::Memory, parent_memory, Rights::DELEGATE));
+        assert!(!pm.check_capability(child, ResourceType::Memory, child_memory, Rights::EXEC));
+        assert!(!pm.check_capability(child, ResourceType::Memory, child_memory, Rights::DELEGATE));
+        assert!(!pm.check_capability(child, ResourceType::Memory, child_memory, Rights::SPAWN));
+    }
+
+    #[test]
     fn test_spawn_child_linking() {
         let mut pm = ProcessManager::new();
         let parent = pm.spawn(ProcessType::System, 255);
