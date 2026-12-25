@@ -1286,7 +1286,7 @@ mod tests {
             Some("s4-parent".to_string()),
             "s4-child-sign".to_string(),
         );
-        assert_eq!(sign_result, Err(TicketError::NonDelegableRights));
+        assert!(matches!(sign_result, Err(TicketError::NonDelegableRights)));
     }
 
     #[test]
