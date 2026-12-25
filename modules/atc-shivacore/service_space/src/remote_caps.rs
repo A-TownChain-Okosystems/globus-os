@@ -267,6 +267,7 @@ impl NonceStore {
 pub struct RemoteCapabilityResolver {
     own_did: Did,
     nonces: NonceStore,
+    revoked_nonces: BTreeSet<String>,
     current_time: f64, // Injektierbar fuer Tests
 }
 
@@ -276,6 +277,7 @@ impl RemoteCapabilityResolver {
         Self {
             own_did,
             nonces: NonceStore::new(),
+            revoked_nonces: BTreeSet::new(),
             current_time: 1_000_000.0,
         }
     }
@@ -283,6 +285,12 @@ impl RemoteCapabilityResolver {
     /// Setzt die Zeit, gegen die Fristen geprueft werden.
     pub fn set_time(&mut self, t: f64) {
         self.current_time = t;
+    }
+
+    /// Widerruft ein Ticket fuer alle nachfolgenden Einloesungen dieses Resolvers.
+    /// Die Revocation-Liste ist derzeit pro Resolver im Arbeitsspeicher gehalten.
+    pub fn revoke_ticket(&mut self, nonce: &str) -> bool {
+        self.revoked_nonces.insert(nonce.to_string())
     }
 
     /// Validiert ein eingehendes Ticket vollstaendig und erzeugt eine lokale Capability.
@@ -308,19 +316,23 @@ impl RemoteCapabilityResolver {
             return Err(TicketError::NonDelegableRights);
         }
 
-        // 3. Subject pruefen
+        // 3. Widerruf vor jeder lokalen Capability-Erzeugung pruefen.
+        if self.revoked_nonces.contains(&ticket.nonce) {
+            return Err(TicketError::Revoked);
+        }
+        // 4. Subject pruefen
         if ticket.subject_did != self.own_did {
             return Err(TicketError::WrongSubject);
         }
-        // 4. Replay-Schutz
+        // 5. Replay-Schutz
         if !self.nonces.check_and_record(&ticket.nonce) {
             return Err(TicketError::Replay);
         }
-        // 5. Deadline pruefen
+        // 6. Deadline pruefen
         if self.current_time > ticket.constraints.deadline_unix {
             return Err(TicketError::Expired);
         }
-        // 6. Constraints pruefen
+        // 7. Constraints pruefen
         if ticket.constraints.max_operations == 0 {
             return Err(TicketError::ConstraintsTooStrict);
         }
@@ -350,10 +362,13 @@ impl RemoteCapabilityResolver {
             }
         }
 
-        // 2. Rechtebits aller Kettenglieder fail-closed validieren.
+        // 2. Rechtebits und Widerruf aller Kettenglieder pruefen.
         for ticket in chain {
             Rights::try_from_bits(ticket.resource.rights.bits())
                 .map_err(|_| TicketError::InvalidRights)?;
+            if self.revoked_nonces.contains(&ticket.nonce) {
+                return Err(TicketError::Revoked);
+            }
         }
 
         // 3. Kettenintegritaet pruefen (Attenuation).
@@ -505,6 +520,51 @@ mod tests {
         assert_eq!(
             resolver.resolve::<SoftwareSigner>(&ticket),
             Err(TicketError::InvalidRights)
+        );
+    }
+
+    #[test]
+    fn test_revoked_ticket_blocks_direct_redemption() {
+        let alice = alice();
+        let bob = bob();
+        let mut resolver = RemoteCapabilityResolver::new(bob.did().clone());
+        let ticket = issue_ticket(
+            &alice, bob.did().clone(), make_resource(),
+            make_constraints(10, 2_000_000.0), None, "nonce-revoked".to_string(),
+        );
+        assert!(resolver.revoke_ticket("nonce-revoked"));
+        assert_eq!(
+            resolver.resolve::<SoftwareSigner>(&ticket),
+            Err(TicketError::Revoked)
+        );
+    }
+
+    #[test]
+    fn test_revoked_parent_ticket_blocks_chain_redemption() {
+        let alice = alice();
+        let bob = bob();
+        let charlie = charlie();
+        let mut resolver = RemoteCapabilityResolver::new(charlie.did().clone());
+        let parent = issue_ticket(
+            &alice, bob.did().clone(), make_delegating_resource(),
+            make_constraints(10, 2_000_000.0), None, "nonce-parent-revoked".to_string(),
+        );
+        let child = issue_ticket(
+            &bob,
+            charlie.did().clone(),
+            ResourceDescriptor {
+                resource_type: "MEMORY".to_string(),
+                resource_id: 0x1000,
+                rights: Rights::READ,
+            },
+            make_constraints(5, 1_500_000.0),
+            Some("nonce-parent-revoked".to_string()),
+            "nonce-child-revoked".to_string(),
+        );
+        resolver.revoke_ticket("nonce-parent-revoked");
+        assert_eq!(
+            resolver.resolve_chain::<SoftwareSigner>(&[parent, child]),
+            Err(TicketError::Revoked)
         );
     }
 
@@ -961,6 +1021,20 @@ mod rct_signature_contract {
             issuer_signature: vec![],
             parent_ticket_nonce: None,
         }
+    }
+
+    #[test]
+    fn rights_field_keeps_two_byte_little_endian_encoding() {
+        let mut t = ticket("i", "s", 1.0);
+        t.resource.resource_type = "ipc".to_string();
+        t.resource.rights = Rights::ACCESS | Rights::SIGN;
+        let payload = t.signing_payload();
+        // 4+1 issuer, 4+1 subject, 4+3 resource type, 8-byte resource id.
+        let rights_offset = 5 + 5 + 7 + 8;
+        assert_eq!(
+            &payload[rights_offset..rights_offset + 2],
+            &(0x1100u16).to_le_bytes()
+        );
     }
 
     #[test]
