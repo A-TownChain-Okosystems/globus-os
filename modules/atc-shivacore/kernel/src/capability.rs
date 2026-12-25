@@ -148,6 +148,8 @@ pub enum RightsError {
     UnknownBits,
     /// Ein fuer den Vorgang erforderliches Recht fehlt.
     MissingRequiredRight,
+    /// Ein Recht ist fuer den angefragten Ressourcentyp nicht zulaessig.
+    DisallowedRight,
 }
 
 /// Eindeutige Capability-ID
@@ -187,8 +189,8 @@ pub enum CapabilityError {
     RightsExceeded,
     /// Ein Rechtebitfeld enthaelt unbekannte Bits.
     InvalidRights,
-    /// Ein fuer den Vorgang erforderliches Recht fehlt.
-    MissingRequiredRight,
+    /// Das angefragte Kindrecht ist nach S-4 nicht delegierbar.
+    NonDelegableRight,
 }
 
 /// Capability-Tabelle — Kernel-intern, geschuetzt durch Spinlock
