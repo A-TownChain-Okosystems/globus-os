@@ -101,6 +101,8 @@ pub enum KgError {
     CapabilityRevoked,
     /// Der Objektwert passt nicht zum erwarteten Typ.
     InvalidObjectValue,
+    /// Die angefragten Capability-Rechte sind ungueltig oder nicht zulaessig.
+    InvalidRights,
 }
 
 /// Query-Pattern: None = Wildcard (Match-All)
@@ -133,7 +135,8 @@ impl KnowledgeGraph {
         }
     }
 
-    /// Erzeugt eine neue Entity und gibt dem Ersteller WRITE-Capability.
+    /// Erzeugt eine Entity mit minimalen Rechten (READ | WRITE).
+    /// DELEGATE wird nur ueber create_entity_with_rights explizit vergeben.
     pub fn create_entity(
         &mut self,
         caps: &mut CapabilityTable,
@@ -141,16 +144,30 @@ impl KnowledgeGraph {
         label: &str,
         entity_type: &str,
     ) -> Result<EntityId, KgError> {
+        self.create_entity_with_rights(
+            caps, creator, label, entity_type, Rights::READ | Rights::WRITE,
+        )
+    }
+
+    /// Erzeugt eine Entity mit explizit autorisierten Rechten.
+    /// Nur READ, WRITE und optional DELEGATE sind fuer Entity-Capabilities zulaessig.
+    pub fn create_entity_with_rights(
+        &mut self,
+        caps: &mut CapabilityTable,
+        creator: Pid,
+        label: &str,
+        entity_type: &str,
+        rights: Rights,
+    ) -> Result<EntityId, KgError> {
+        let rights = Rights::try_from_bits(rights.bits()).map_err(|_| KgError::InvalidRights)?;
+        let allowed = Rights::READ | Rights::WRITE | Rights::DELEGATE;
+        if (rights.0 & !allowed.0) != 0 || !rights.has(Rights::READ | Rights::WRITE) {
+            return Err(KgError::InvalidRights);
+        }
         let id = EntityId(self.next_entity_id.fetch_add(1, Ordering::SeqCst));
         let resource_id = id.0;
-
-        // Creator bekommt READ + WRITE + DELEGATE
-        caps.create(
-            creator,
-            ResourceType::Memory,
-            resource_id,
-            Rights::READ | Rights::WRITE | Rights::DELEGATE,
-        );
+        caps.try_create(creator, ResourceType::Memory, resource_id, rights)
+            .map_err(|_| KgError::InvalidRights)?;
 
         let entity = Entity {
             id,
@@ -467,6 +484,15 @@ mod tests {
     }
 
     #[test]
+    fn create_entity_does_not_grant_delegate_implicitly() {
+        let (mut caps, mut kg) = setup();
+        let eid = kg.create_entity(&mut caps, pid(1), "Alice", "Person").unwrap();
+        assert!(caps.check(pid(1), ResourceType::Memory, eid.0, Rights::READ));
+        assert!(caps.check(pid(1), ResourceType::Memory, eid.0, Rights::WRITE));
+        assert!(!caps.check(pid(1), ResourceType::Memory, eid.0, Rights::DELEGATE));
+    }
+
+    #[test]
     fn test_create_entity() {
         let (mut caps, mut kg) = setup();
         let eid = kg
@@ -578,7 +604,10 @@ mod tests {
     fn test_grant_read_enables_query() {
         let (mut caps, mut kg) = setup();
         let alice = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
+            .create_entity_with_rights(
+                &mut caps, pid(1), "Alice", "Person",
+                Rights::READ | Rights::WRITE | Rights::DELEGATE,
+            )
             .unwrap();
         let bob = kg
             .create_entity(&mut caps, pid(1), "Bob", "Person")

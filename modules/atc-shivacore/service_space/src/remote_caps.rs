@@ -301,6 +301,12 @@ impl RemoteCapabilityResolver {
         // 2. Rechtebits nach erfolgreicher Signatur strikt validieren.
         Rights::try_from_bits(ticket.resource.rights.bits())
             .map_err(|_| TicketError::InvalidRights)?;
+        // Ohne explizite Policy darf ein eingelöstes Ticket keine
+        // Delegations-, Verwaltungs-, Audit- oder Signaturvollmacht erzeugen.
+        let forbidden = Rights::DELEGATE | Rights::MANAGE | Rights::AUDIT | Rights::SIGN;
+        if (ticket.resource.rights.0 & forbidden.0) != 0 {
+            return Err(TicketError::NonDelegableRights);
+        }
 
         // 3. Subject pruefen
         if ticket.subject_did != self.own_did {
@@ -413,7 +419,15 @@ mod tests {
         ResourceDescriptor {
             resource_type: "MEMORY".to_string(),
             resource_id: 0x1000,
-            rights: Rights::READ | Rights::WRITE | Rights::DELEGATE | Rights::MANAGE | Rights::AUDIT | Rights::SIGN,
+            rights: Rights::READ | Rights::WRITE,
+        }
+    }
+
+    fn make_delegating_resource() -> ResourceDescriptor {
+        ResourceDescriptor {
+            resource_type: "MEMORY".to_string(),
+            resource_id: 0x1000,
+            rights: Rights::READ | Rights::WRITE | Rights::DELEGATE,
         }
     }
 
@@ -612,7 +626,7 @@ mod tests {
         let t1 = issue_ticket(
             &alice,
             bob.did().clone(),
-            make_resource(),
+            make_delegating_resource(),
             make_constraints(100, 2_000_000.0),
             None,
             "nonce-t1".to_string(),
@@ -649,7 +663,7 @@ mod tests {
         let t1 = issue_ticket(
             &alice,
             bob.did().clone(),
-            make_resource(),
+            make_delegating_resource(),
             make_constraints(100, 2_000_000.0),
             None,
             "nonce-real-1".to_string(),
@@ -715,8 +729,16 @@ mod tests {
         let charlie = charlie();
         let mut resolver = RemoteCapabilityResolver::new(charlie.did().clone());
         let parent = issue_ticket(
-            &alice, bob.did().clone(), make_resource(),
-            make_constraints(10, 2_000_000.0), None, "s4-parent".to_string(),
+            &alice,
+            bob.did().clone(),
+            ResourceDescriptor {
+                resource_type: "MEMORY".to_string(),
+                resource_id: 0x1000,
+                rights: Rights::READ | Rights::WRITE | Rights::DELEGATE | Rights::MANAGE | Rights::AUDIT | Rights::SIGN,
+            },
+            make_constraints(10, 2_000_000.0),
+            None,
+            "s4-parent".to_string(),
         );
         for (index, forbidden) in [
             Rights::DELEGATE, Rights::MANAGE, Rights::AUDIT, Rights::SIGN,
@@ -750,7 +772,7 @@ mod tests {
         let t1 = issue_ticket(
             &alice,
             bob.did().clone(),
-            make_resource(),
+            make_delegating_resource(),
             make_constraints(10, 2_000_000.0),
             None,
             "nonce-ops-1".to_string(),
@@ -779,7 +801,7 @@ mod tests {
         let t1 = issue_ticket(
             &alice,
             bob.did().clone(),
-            make_resource(),
+            make_delegating_resource(),
             make_constraints(100, 1_000_000.0),
             None,
             "nonce-dl-1".to_string(),
@@ -808,7 +830,7 @@ mod tests {
         let t1 = issue_ticket(
             &alice,
             bob.did().clone(),
-            make_resource(),
+            make_delegating_resource(),
             make_constraints(100, 2_000_000.0),
             None,
             "nonce-res-1".to_string(),
@@ -877,7 +899,7 @@ mod tests {
         let t1 = issue_ticket(
             &alice,
             bob.did().clone(),
-            make_resource(),
+            make_delegating_resource(),
             make_constraints(100, 2_000_000.0),
             None,
             "hop-1".to_string(),

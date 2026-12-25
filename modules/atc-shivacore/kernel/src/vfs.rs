@@ -751,7 +751,7 @@ mod tests {
                     Pid(1),
                     ResourceType::FileSystem,
                     1,
-                    Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
+                    Rights::READ | Rights::WRITE,
                 )
                 .0;
             // cap handle = 1 (first cap)
