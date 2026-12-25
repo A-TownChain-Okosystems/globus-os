@@ -117,7 +117,7 @@ impl<D: BlockDevice> BlockRevocationStore<D> {
         let geometry = device.geometry();
         if !geometry.valid() || capacity == 0
             || start_lba.checked_add(capacity).filter(|end| *end <= geometry.block_count).is_none()
-            || geometry.block_size as usize < HEADER_LEN + CHECKSUM_LEN + 4 * MAX_KEY_FIELD
+            || (geometry.block_size as usize) < HEADER_LEN + CHECKSUM_LEN + 4 * MAX_KEY_FIELD
         { return Err(RevocationStoreError::InvalidKey); }
         let mut store = Self {
             device, start_lba, capacity, next_slot: 0, next_sequence: 1,
@@ -243,7 +243,8 @@ fn encode_record(sequence: u64, kind: u8, key: &RevocationKey, parent: Option<&R
         offset += bytes.len();
     }
     let end = out.len() - CHECKSUM_LEN;
-    out[end..].copy_from_slice(&checksum(&out[..end]).to_le_bytes());
+    let sum = checksum(&out[..end]);
+    out[end..].copy_from_slice(&sum.to_le_bytes());
     Ok(())
 }
 fn decode_record(input: &[u8]) -> Result<(u64, u8, RevocationKey, Option<RevocationKey>), RevocationStoreError> {
