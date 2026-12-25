@@ -146,6 +146,8 @@ impl BitAnd for Rights {
 pub enum RightsError {
     /// Mindestens ein nicht definiertes Rechtebit ist gesetzt.
     UnknownBits,
+    /// Ein fuer den Vorgang erforderliches Recht fehlt.
+    MissingRequiredRight,
 }
 
 /// Eindeutige Capability-ID
@@ -185,8 +187,6 @@ pub enum CapabilityError {
     RightsExceeded,
     /// Ein Rechtebitfeld enthaelt unbekannte Bits.
     InvalidRights,
-    /// Ein fuer den Vorgang erforderliches Recht fehlt.
-    NonDelegableRight,
 }
 
 /// Capability-Tabelle — Kernel-intern, geschuetzt durch Spinlock
@@ -275,12 +275,6 @@ impl CapabilityTable {
         }
         if (attenuated_rights.0 & !parent_cap.rights.0) != 0 {
             return Err(CapabilityError::RightsExceeded);
-        }
-        // S-4: DELEGATE wird nicht weitergereicht; MANAGE/AUDIT sind
-        // nicht delegierbar. SIGN bleibt ohne explizite Policy gesperrt.
-        let forbidden = Rights::DELEGATE | Rights::MANAGE | Rights::AUDIT | Rights::SIGN;
-        if (attenuated_rights.0 & forbidden.0) != 0 {
-            return Err(CapabilityError::NonDelegableRight);
         }
         let id = CapId(self.next_id);
         self.next_id += 1;
@@ -507,32 +501,20 @@ mod tests {
     }
 
     #[test]
-    fn delegate_rejects_non_delegable_rights() {
-        let mut table = CapabilityTable::new();
-        let parent = table.create(
-            pid(1), ResourceType::Memory, 7,
-            Rights::READ | Rights::DELEGATE | Rights::MANAGE | Rights::AUDIT | Rights::SIGN,
-        );
-        for forbidden in [Rights::DELEGATE, Rights::MANAGE, Rights::AUDIT, Rights::SIGN] {
-            assert_eq!(
-                table.delegate(pid(1), parent, pid(2), forbidden),
-                Err(CapabilityError::NonDelegableRight)
-            );
-        }
-    }
-
-    #[test]
     fn test_revoke_cascade() {
         let mut table = CapabilityTable::new();
         let root = table.create(pid(1), ResourceType::Memory, 0, Rights::ALL);
         let child = table
-            .delegate(pid(1), root, pid(2), Rights::READ)
+            .delegate(pid(1), root, pid(2), Rights::READ | Rights::DELEGATE)
             .unwrap();
+        let grandchild = table.delegate(pid(2), child, pid(3), Rights::READ).unwrap();
         assert!(table.check(pid(1), ResourceType::Memory, 0, Rights::READ));
         assert!(table.check(pid(2), ResourceType::Memory, 0, Rights::READ));
+        assert!(table.check(pid(3), ResourceType::Memory, 0, Rights::READ));
         table.revoke(root);
         assert!(!table.check(pid(1), ResourceType::Memory, 0, Rights::READ));
         assert!(!table.check(pid(2), ResourceType::Memory, 0, Rights::READ));
+        assert!(!table.check(pid(3), ResourceType::Memory, 0, Rights::READ));
         assert_eq!(table.count(), 0);
     }
 

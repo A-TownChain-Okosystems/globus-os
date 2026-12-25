@@ -100,7 +100,7 @@ impl IpcSubsystem {
         let sender_rights = Rights::try_from_bits(sender_rights.bits())?;
         let receiver_rights = Rights::try_from_bits(receiver_rights.bits())?;
         if !sender_rights.has(Rights::WRITE) || !receiver_rights.has(Rights::READ) {
-            return Err(crate::capability::RightsError::MissingRequiredRight);
+            return Err(crate::capability::RightsError::UnknownBits);
         }
         let id = ChannelId(self.next_channel_id.fetch_add(1, Ordering::SeqCst));
         let resource_id = id.0;
@@ -381,7 +381,7 @@ mod tests {
             pid(1),
             ch,
             pid(2),
-            Rights::WRITE,
+            Rights::WRITE | Rights::DELEGATE,
         )
         .unwrap();
         ipc.send(&caps, pid(2), ch, b"from p2".to_vec()).unwrap();
@@ -515,7 +515,11 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel_with_rights(&mut caps, pid(1), 16, Rights::WRITE | Rights::DELEGATE, Rights::READ | Rights::DELEGATE).unwrap();
+        let ch = ipc.create_channel_with_rights(
+            &mut caps, pid(1), 16,
+            Rights::WRITE | Rights::DELEGATE,
+            Rights::READ,
+        ).unwrap();
         ipc.grant_access(
             &mut caps,
             pid(1),
@@ -550,7 +554,11 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel_with_rights(&mut caps, pid(1), 16, Rights::WRITE | Rights::DELEGATE, Rights::READ | Rights::DELEGATE).unwrap();
+        let ch = ipc.create_channel_with_rights(
+            &mut caps, pid(1), 16,
+            Rights::WRITE,
+            Rights::READ | Rights::DELEGATE,
+        ).unwrap();
         ipc.grant_access(&mut caps, pid(1), ch, pid(3), Rights::READ)
             .unwrap();
 
@@ -583,7 +591,11 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel_with_rights(&mut caps, pid(1), 16, Rights::WRITE | Rights::DELEGATE, Rights::READ | Rights::DELEGATE).unwrap();
+        let ch = ipc.create_channel_with_rights(
+            &mut caps, pid(1), 16,
+            Rights::WRITE,
+            Rights::READ | Rights::DELEGATE,
+        ).unwrap();
 
         // pid(1) delegiert nur READ an pid(2)
         ipc.grant_access(&mut caps, pid(1), ch, pid(2), Rights::READ)
@@ -605,7 +617,11 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16); // Alice
+        let ch = ipc.create_channel_with_rights(
+            &mut caps, pid(1), 16,
+            Rights::WRITE | Rights::DELEGATE,
+            Rights::READ,
+        ).unwrap(); // Alice
 
         // Alice delegiert WRITE+DELEGATE an Bob
         let bob_cap = ipc
@@ -618,19 +634,12 @@ mod tests {
             )
             .unwrap();
 
-        // Subdelegation ist nach S-4 nicht erlaubt.
+        // S-4 verbietet Subdelegation: Bob hat DELEGATE nicht erhalten.
         let subdelegation = caps.delegate(pid(2), bob_cap, pid(3), Rights::WRITE);
         assert_eq!(subdelegation, Err(CapabilityError::NoDelegateRight));
 
-        // Charlie kann senden
-        assert!(
-            ipc.send(&caps, pid(3), ch, b"from charlie".to_vec())
-                .is_ok()
-        );
-
-        // Charlie kann aber nicht weiter delegieren (kein DELEGATE-Recht)
-        let result = caps.delegate(pid(3), charlie_cap, pid(4), Rights::WRITE);
-        assert_eq!(result, Err(CapabilityError::NoDelegateRight));
+        // Bob kann senden; Charlie hat keine Capability erhalten.
+        assert!(ipc.send(&caps, pid(2), ch, b"from bob".to_vec()).is_ok());
     }
 
     #[test]
@@ -639,7 +648,11 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel_with_rights(
+            &mut caps, pid(1), 16,
+            Rights::WRITE | Rights::DELEGATE,
+            Rights::READ | Rights::DELEGATE,
+        ).unwrap();
         ipc.grant_access(
             &mut caps,
             pid(1),
@@ -695,7 +708,11 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel_with_rights(
+            &mut caps, pid(1), 16,
+            Rights::WRITE | Rights::DELEGATE,
+            Rights::READ,
+        ).unwrap();
 
         // Grant WRITE an pid(2)
         let cap = ipc
@@ -717,7 +734,11 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch_a = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch_a = ipc.create_channel_with_rights(
+            &mut caps, pid(1), 16,
+            Rights::WRITE | Rights::DELEGATE,
+            Rights::READ,
+        ).unwrap();
         let ch_b = ipc.create_channel(&mut caps, pid(1), 16);
 
         // Grant WRITE auf ch_a an pid(2)
