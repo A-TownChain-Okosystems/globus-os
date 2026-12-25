@@ -78,7 +78,7 @@
 | `docs/architecture/GLOBUSOS_PLATFORM_ARCHITECTURE.md` | 229 |
 | `docs/architecture/SHIVACORE-SYSCALL-ABI-001.md` | 332 |
 | `docs/assets/shivacore-boot-framebuffer.png` | binär |
-| `docs/audits/CAPABILITY-RESTPUNKTE-PRUEFUNG-2026-12-25.md` | 127 |
+| `docs/audits/CAPABILITY-RESTPUNKTE-PRUEFUNG-2026-12-25.md` | 129 |
 | `docs/audits/E-2-SPAWNPROCESS-PRUEFBERICHT.md` | 110 |
 | `docs/audits/F-9-ABSCHLUSS-UND-D8-PRAEZISIERUNG.md` | 98 |
 | `docs/audits/F-9-PRUEFBERICHT-HASH-MASKIERUNG.md` | 110 |
