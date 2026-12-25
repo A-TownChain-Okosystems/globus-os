@@ -1724,7 +1724,12 @@ fn validate_acpi_boot_tables(
     const MAX_SDT_LEN: usize = 1024 * 1024;
 
     let rsdp_address = rsdp_address.ok_or("bootloader did not provide an RSDP address")?;
-    let rsdp_v1 = read_physical(memory_regions, physical_memory_offset, rsdp_address, RSDP_V1_LEN)?;
+    let rsdp_v1 = read_physical(
+        memory_regions,
+        physical_memory_offset,
+        rsdp_address,
+        RSDP_V1_LEN,
+    )?;
     if &rsdp_v1[0..8] != b"RSD PTR " {
         return Err("invalid RSDP signature");
     }
@@ -1745,7 +1750,12 @@ fn validate_acpi_boot_tables(
         if !(RSDP_V2_MIN_LEN..=MAX_RSDP_LEN).contains(&rsdp_length) {
             return Err("RSDP extended length is outside supported bounds");
         }
-        let extended = read_physical(memory_regions, physical_memory_offset, rsdp_address, rsdp_length)?;
+        let extended = read_physical(
+            memory_regions,
+            physical_memory_offset,
+            rsdp_address,
+            rsdp_length,
+        )?;
         if !acpi_checksum_valid(extended) {
             return Err("invalid RSDP extended checksum");
         }
@@ -1784,7 +1794,12 @@ fn validate_acpi_boot_tables(
         return Err("root-table signature does not match RSDP revision");
     }
     let root_length = sdt_length(root_header, MAX_SDT_LEN)?;
-    let root_table = read_physical(memory_regions, physical_memory_offset, root_address, root_length)?;
+    let root_table = read_physical(
+        memory_regions,
+        physical_memory_offset,
+        root_address,
+        root_length,
+    )?;
     if !acpi_checksum_valid(root_table) {
         return Err("root-table checksum invalid");
     }
@@ -1812,7 +1827,12 @@ fn validate_acpi_boot_tables(
         if address == 0 {
             return Err("root table contains a null child-table address");
         }
-        let header = read_physical(memory_regions, physical_memory_offset, address, SDT_HEADER_LEN)?;
+        let header = read_physical(
+            memory_regions,
+            physical_memory_offset,
+            address,
+            SDT_HEADER_LEN,
+        )?;
         let length = sdt_length(header, MAX_SDT_LEN)?;
         let table = read_physical(memory_regions, physical_memory_offset, address, length)?;
         if !acpi_checksum_valid(table) {
