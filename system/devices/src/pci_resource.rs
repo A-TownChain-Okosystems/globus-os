@@ -622,8 +622,6 @@ mod tests {
         );
     }
 
-
-
     #[test]
     fn extended_acpi_attributes_survive_aperture_construction() {
         let range = ResourceRange {
