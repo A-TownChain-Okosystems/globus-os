@@ -115,7 +115,16 @@ mod tests {
         let mem_r = h.mem.allocate(&mut h.caps, receiver, 2048).unwrap();
 
         // Create IPC channel (uses capability::Pid)
-        let ch = h.ipc.create_channel(&mut h.caps, receiver, 1024);
+        let ch = h
+            .ipc
+            .create_channel_with_rights(
+                &mut h.caps,
+                receiver,
+                1024,
+                Rights::WRITE | Rights::DELEGATE,
+                Rights::READ,
+            )
+            .unwrap();
 
         // Grant send access to sender
         h.ipc
@@ -207,13 +216,24 @@ mod tests {
             Err(MemError::NoCapability)
         );
 
-        // Parent delegates READ capability to child (use shared caps table)
+        // Delegation is an explicit grant, separate from the allocation's
+        // default READ|WRITE capability.
+        h.caps.create(
+            parent,
+            ResourceType::Memory,
+            parent_mem.region_id,
+            Rights::READ | Rights::DELEGATE,
+        );
+
+        // Parent delegates READ capability to child (use shared caps table).
         let cap_id = h
             .caps
             .list_for(parent)
             .iter()
             .find(|c| {
-                c.resource_type == ResourceType::Memory && c.resource_id == parent_mem.region_id
+                c.resource_type == ResourceType::Memory
+                    && c.resource_id == parent_mem.region_id
+                    && c.rights.has(Rights::DELEGATE)
             })
             .map(|c| c.id)
             .unwrap();
@@ -246,7 +266,16 @@ mod tests {
         let p3 = h.proc_mgr.spawn(crate::process::ProcessType::Agent, 100);
 
         // p1 creates a channel
-        let ch = h.ipc.create_channel(&mut h.caps, p1, 4096);
+        let ch = h
+            .ipc
+            .create_channel_with_rights(
+                &mut h.caps,
+                p1,
+                4096,
+                Rights::WRITE | Rights::DELEGATE,
+                Rights::READ,
+            )
+            .unwrap();
 
         // p1 grants send to p2 and p3
         h.ipc
@@ -394,7 +423,16 @@ mod tests {
         let owner = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100);
         let _user = h.proc_mgr.spawn(crate::process::ProcessType::Agent, 100);
 
-        let ch1 = h.ipc.create_channel(&mut h.caps, owner, 1024);
+        let ch1 = h
+            .ipc
+            .create_channel_with_rights(
+                &mut h.caps,
+                owner,
+                1024,
+                Rights::WRITE | Rights::DELEGATE,
+                Rights::READ,
+            )
+            .unwrap();
         let ch2 = h.ipc.create_channel(&mut h.caps, owner, 1024);
         let ch3 = h.ipc.create_channel(&mut h.caps, owner, 2048);
 
