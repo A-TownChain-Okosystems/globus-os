@@ -595,7 +595,6 @@ mod tests {
 
     #[test]
     fn child_ticket_cannot_bypass_parent_chain_revocation_checks() {
-        let alice = alice();
         let bob = bob();
         let charlie = charlie();
         let mut resolver = RemoteCapabilityResolver::new(charlie.did().clone());
@@ -615,8 +614,6 @@ mod tests {
             resolver.resolve::<SoftwareSigner>(&child),
             Err(TicketError::ChainBroken)
         );
-        // Keep Alice in scope to make the issuer/parent fixture intention explicit.
-        let _ = alice;
     }
 
     #[test]
