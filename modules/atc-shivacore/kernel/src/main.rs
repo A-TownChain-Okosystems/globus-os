@@ -1785,7 +1785,7 @@ fn validate_acpi_boot_tables(
         return Err("RSDP contains a null root-table address");
     }
     let root_header = read_physical(
-        boot_info,
+        memory_regions,
         physical_memory_offset,
         root_address,
         SDT_HEADER_LEN,
