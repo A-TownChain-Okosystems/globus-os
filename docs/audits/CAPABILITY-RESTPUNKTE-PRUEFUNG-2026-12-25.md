@@ -38,6 +38,7 @@ Die Korrekturen verändern weder Syscall-IDs noch das 56-Byte-Minimum des `Sysca
 
 **Implementierungsstand auf dem Feature-Branch:**
 - Neues Modul `service_space/src/revocation_store.rs` mit versioniertem Append-only-Journal und `RevocationStore`-Vertrag.
+- Wiederverwendungsprüfung: Das bestehende `system/vfs::Journal` hält seine Records nur in einer `Vec` und ist nicht selbst persistent; `PersistentFs` schreibt Blockdaten, besitzt aber keinen Flush-/Durability-Pfad. Daher existiert derzeit kein wiederverwendbarer dauerhafter Revocation-Store. Das neue Journal ist ein eng begrenzter Capability-Store, keine zweite allgemeine VFS-Implementierung.
 - Der Blockbereich muss explizit mit `BlockRevocationStore::format()` initialisiert werden. `open()` akzeptiert keinen unformatierten/blanken Bereich und `format()` verweigert eine erneute Initialisierung eines bereits markierten Bereichs.
 - `BlockRevocationStore` bindet das Journal an einen exklusiv reservierten Blockbereich. Es prüft Sequenznummern, Record-Version, Feldlängen, Padding und Prüfsumme beim Recovery.
 - Mutationen werden erst nach `BlockDevice::flush()` und Read-back-Verifikation bestätigt. Schreib-, Flush-, Read-back- oder Recovery-Fehler blockieren die Operation fail-closed.
@@ -61,7 +62,7 @@ Die Korrekturen verändern weder Syscall-IDs noch das 56-Byte-Minimum des `Sysca
 3. Der Journal-Checksum erkennt zufällige Beschädigung, ist aber keine kryptografische Authentisierung. Schutz gegen absichtliche Datenträgermanipulation und Rollback benötigt eine gesonderte Integritäts-/Monotonic-Counter-Vertrauensgrenze.
 4. Der Blockbereich muss exklusiv reserviert und der Store-Schreiber serialisiert werden. Multi-Writer-/Multi-Node-Konsistenz ist nicht implementiert.
 5. Das Journal hat eine feste Kapazität und noch keine sichere Rotation/Kompaktierung. Bei vollem Store schlägt eine neue Revocation fail-closed fehl.
-6. Alle produktiven Ressourcennutzer müssen jede geschützte Operation über `RemoteCapabilityResolver::consume_operation()` führen. Eine Integration in externe Capability-Verbraucher ist im Repository bislang nicht nachgewiesen.
+6. Alle produktiven Ressourcennutzer müssen jede geschützte Operation über `RemoteCapabilityResolver::consume_operation()` führen. Eine Integration in externe Capability-Verbraucher ist im Repository bislang nicht nachgewiesen. Die übrigen `LocalCap`-Datenfelder sind weiterhin öffentlich; vor einer Übergabe über eine Trust Boundary muss die Handle-/Feldkapselung separat abgesichert werden.
 7. Replay-Nonce-Verbrauch bleibt aktuell Resolver-RAM-Zustand. Die dauerhafte Replay-Atomarität über Resolver-Neustarts ist ein separates Restthema und darf nicht als gelöst gelten.
 8. Ein fehlgeschlagener Flush bestätigt niemals eine Revocation. Der Store wird in diesem Zustand vergiftet/gesperrt; nach Neustart muss das Journal vollständig erfolgreich rekonstruiert werden.
 
