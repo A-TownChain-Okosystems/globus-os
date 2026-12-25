@@ -22,7 +22,7 @@ pub enum Right {
     Map,
     /// Permission to perform cryptographic signing.
     Sign,
-    /// Administrative permission with full access.
+    /// Legacy value retained for source compatibility; never grants blanket access.
     Admin,
 }
 
@@ -47,7 +47,8 @@ pub enum Authorization {
 /// Authorizes a requested right against an optional grant.
 pub fn authorize(grant: Option<Grant>, requested: Right) -> Authorization {
     match grant {
-        Some(g) if g.right == requested || g.right == Right::Admin => Authorization::Allowed,
+        // Right::Admin is a legacy marker, not an authorization wildcard.
+        Some(g) if g.right == requested && g.right != Right::Admin => Authorization::Allowed,
         _ => Authorization::Denied,
     }
 }
@@ -64,11 +65,13 @@ mod tests {
         assert_eq!(authorize(Some(grant), Right::Sign), Authorization::Denied);
     }
     #[test]
-    fn admin_can_sign() {
+    fn legacy_admin_does_not_bypass_explicit_rights() {
         let grant = Grant {
             capability: Capability(1),
             right: Right::Admin,
         };
-        assert_eq!(authorize(Some(grant), Right::Sign), Authorization::Allowed);
+        assert_eq!(authorize(Some(grant), Right::Sign), Authorization::Denied);
+        assert_eq!(authorize(Some(grant), Right::Write), Authorization::Denied);
+        assert_eq!(authorize(Some(grant), Right::Read), Authorization::Denied);
     }
 }
