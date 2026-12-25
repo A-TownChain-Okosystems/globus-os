@@ -1251,13 +1251,9 @@ mod tests {
             None,
             "s4-parent".to_string(),
         );
-        for (index, forbidden) in [
-            Rights::DELEGATE,
-            Rights::MANAGE,
-            Rights::AUDIT,
-        ]
-        .into_iter()
-        .enumerate()
+        for (index, forbidden) in [Rights::DELEGATE, Rights::MANAGE, Rights::AUDIT]
+            .into_iter()
+            .enumerate()
         {
             let child = issue_ticket(
                 &bob,
