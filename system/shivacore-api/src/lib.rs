@@ -649,8 +649,14 @@ mod tests {
         assert!(!rights.contains(CapabilityRights::WRITE));
         assert_eq!(CapabilityRights::LEGACY_ALL.bits(), 0x01FF);
         assert_eq!(CapabilityRights::CURRENT_ALL.bits(), 0x1FFF);
-        assert_eq!(CapabilityRights::try_from_bits(0x2000), Err(CapabilityRightsError::UnknownBits));
-        assert_eq!(CapabilityRights::try_from_bits(0xFFFF), Err(CapabilityRightsError::UnknownBits));
+        assert_eq!(
+            CapabilityRights::try_from_bits(0x2000),
+            Err(CapabilityRightsError::UnknownBits)
+        );
+        assert_eq!(
+            CapabilityRights::try_from_bits(0xFFFF),
+            Err(CapabilityRightsError::UnknownBits)
+        );
         assert_eq!(core::mem::size_of::<CapabilityRights>(), 2);
         assert_eq!(SYSCALL_BLOCK_MIN_SIZE, 56);
     }

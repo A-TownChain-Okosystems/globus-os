@@ -357,7 +357,11 @@ impl RemoteCapabilityResolver {
 
         // 1. Signaturen aller Kettenglieder vor jeder Rechteauswertung pruefen.
         for ticket in chain {
-            if !C::verify(&ticket.issuer_did, &ticket.signing_payload(), &ticket.issuer_signature) {
+            if !C::verify(
+                &ticket.issuer_did,
+                &ticket.signing_payload(),
+                &ticket.issuer_signature,
+            ) {
                 return Err(TicketError::InvalidSignature);
             }
         }
@@ -794,15 +798,26 @@ mod tests {
             ResourceDescriptor {
                 resource_type: "MEMORY".to_string(),
                 resource_id: 0x1000,
-                rights: Rights::READ | Rights::WRITE | Rights::DELEGATE | Rights::MANAGE | Rights::AUDIT | Rights::SIGN,
+                rights: Rights::READ
+                    | Rights::WRITE
+                    | Rights::DELEGATE
+                    | Rights::MANAGE
+                    | Rights::AUDIT
+                    | Rights::SIGN,
             },
             make_constraints(10, 2_000_000.0),
             None,
             "s4-parent".to_string(),
         );
         for (index, forbidden) in [
-            Rights::DELEGATE, Rights::MANAGE, Rights::AUDIT, Rights::SIGN,
-        ].into_iter().enumerate() {
+            Rights::DELEGATE,
+            Rights::MANAGE,
+            Rights::AUDIT,
+            Rights::SIGN,
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let child = issue_ticket(
                 &bob,
                 charlie.did().clone(),
@@ -841,7 +856,11 @@ mod tests {
         let t2 = issue_ticket(
             &bob,
             charlie.did().clone(),
-            ResourceDescriptor { resource_type: "MEMORY".to_string(), resource_id: 0x1000, rights: Rights::READ },
+            ResourceDescriptor {
+                resource_type: "MEMORY".to_string(),
+                resource_id: 0x1000,
+                rights: Rights::READ,
+            },
             make_constraints(50, 1_500_000.0),
             Some("nonce-ops-1".to_string()),
             "nonce-ops-2".to_string(),

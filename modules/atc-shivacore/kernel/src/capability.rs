@@ -222,8 +222,8 @@ impl CapabilityTable {
         resource_id: u64,
         rights: Rights,
     ) -> Result<CapId, CapabilityError> {
-        let rights = Rights::try_from_bits(rights.bits())
-            .map_err(|_| CapabilityError::InvalidRights)?;
+        let rights =
+            Rights::try_from_bits(rights.bits()).map_err(|_| CapabilityError::InvalidRights)?;
         let id = CapId(self.next_id);
         self.next_id += 1;
         let cap = Capability {
@@ -522,10 +522,17 @@ mod tests {
     fn delegate_rejects_non_delegable_rights() {
         let mut table = CapabilityTable::new();
         let parent = table.create(
-            pid(1), ResourceType::Memory, 7,
+            pid(1),
+            ResourceType::Memory,
+            7,
             Rights::READ | Rights::DELEGATE | Rights::MANAGE | Rights::AUDIT | Rights::SIGN,
         );
-        for forbidden in [Rights::DELEGATE, Rights::MANAGE, Rights::AUDIT, Rights::SIGN] {
+        for forbidden in [
+            Rights::DELEGATE,
+            Rights::MANAGE,
+            Rights::AUDIT,
+            Rights::SIGN,
+        ] {
             assert_eq!(
                 table.delegate(pid(1), parent, pid(2), forbidden),
                 Err(CapabilityError::NonDelegableRight)
@@ -536,10 +543,13 @@ mod tests {
     #[test]
     fn test_revoke_cascade() {
         let mut table = CapabilityTable::new();
-        let root = table.create(pid(1), ResourceType::Memory, 0, Rights::READ | Rights::DELEGATE);
-        let child = table
-            .delegate(pid(1), root, pid(2), Rights::READ)
-            .unwrap();
+        let root = table.create(
+            pid(1),
+            ResourceType::Memory,
+            0,
+            Rights::READ | Rights::DELEGATE,
+        );
+        let child = table.delegate(pid(1), root, pid(2), Rights::READ).unwrap();
         assert!(table.check(pid(1), ResourceType::Memory, 0, Rights::READ));
         assert!(table.check(pid(2), ResourceType::Memory, 0, Rights::READ));
         table.revoke(root);
@@ -567,19 +577,27 @@ mod tests {
         assert!(r.has(Rights::WRITE));
         assert!(!r.has(Rights::EXEC));
         assert!(!Rights::NONE.has(Rights::READ));
-        assert!((Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE)
-            .has(Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE));
+        assert!(
+            (Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE)
+                .has(Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE)
+        );
     }
 
     #[test]
     fn rights_bitfield_accepts_all_defined_bits_and_rejects_unknown_bits() {
         let expected = [
-            (Rights::READ, 0x0001), (Rights::WRITE, 0x0002),
-            (Rights::EXEC, 0x0004), (Rights::DELEGATE, 0x0008),
-            (Rights::INSPECT, 0x0010), (Rights::SUBSCRIBE, 0x0020),
-            (Rights::ACK, 0x0040), (Rights::SET_DEADLINE, 0x0080),
-            (Rights::ACCESS, 0x0100), (Rights::MANAGE, 0x0200),
-            (Rights::SPAWN, 0x0400), (Rights::AUDIT, 0x0800),
+            (Rights::READ, 0x0001),
+            (Rights::WRITE, 0x0002),
+            (Rights::EXEC, 0x0004),
+            (Rights::DELEGATE, 0x0008),
+            (Rights::INSPECT, 0x0010),
+            (Rights::SUBSCRIBE, 0x0020),
+            (Rights::ACK, 0x0040),
+            (Rights::SET_DEADLINE, 0x0080),
+            (Rights::ACCESS, 0x0100),
+            (Rights::MANAGE, 0x0200),
+            (Rights::SPAWN, 0x0400),
+            (Rights::AUDIT, 0x0800),
             (Rights::SIGN, 0x1000),
         ];
         for (right, bits) in expected {
@@ -670,12 +688,24 @@ mod sc006_types {
         let all = Rights::try_from_bits(0x1FFF).unwrap();
         assert_eq!(all, Rights::CURRENT_ALL);
         assert!(all.has(
-            Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE
-                | Rights::INSPECT | Rights::SUBSCRIBE | Rights::ACK
-                | Rights::SET_DEADLINE | Rights::ACCESS | Rights::MANAGE
-                | Rights::SPAWN | Rights::AUDIT | Rights::SIGN
+            Rights::READ
+                | Rights::WRITE
+                | Rights::EXEC
+                | Rights::DELEGATE
+                | Rights::INSPECT
+                | Rights::SUBSCRIBE
+                | Rights::ACK
+                | Rights::SET_DEADLINE
+                | Rights::ACCESS
+                | Rights::MANAGE
+                | Rights::SPAWN
+                | Rights::AUDIT
+                | Rights::SIGN
         ));
-        assert_eq!(Rights::try_from_bits(u16::MAX), Err(RightsError::UnknownBits));
+        assert_eq!(
+            Rights::try_from_bits(u16::MAX),
+            Err(RightsError::UnknownBits)
+        );
     }
 
     #[test]

@@ -145,7 +145,11 @@ impl KnowledgeGraph {
         entity_type: &str,
     ) -> Result<EntityId, KgError> {
         self.create_entity_with_rights(
-            caps, creator, label, entity_type, Rights::READ | Rights::WRITE,
+            caps,
+            creator,
+            label,
+            entity_type,
+            Rights::READ | Rights::WRITE,
         )
     }
 
@@ -486,7 +490,9 @@ mod tests {
     #[test]
     fn create_entity_does_not_grant_delegate_implicitly() {
         let (mut caps, mut kg) = setup();
-        let eid = kg.create_entity(&mut caps, pid(1), "Alice", "Person").unwrap();
+        let eid = kg
+            .create_entity(&mut caps, pid(1), "Alice", "Person")
+            .unwrap();
         assert!(caps.check(pid(1), ResourceType::Memory, eid.0, Rights::READ));
         assert!(caps.check(pid(1), ResourceType::Memory, eid.0, Rights::WRITE));
         assert!(!caps.check(pid(1), ResourceType::Memory, eid.0, Rights::DELEGATE));
@@ -605,7 +611,10 @@ mod tests {
         let (mut caps, mut kg) = setup();
         let alice = kg
             .create_entity_with_rights(
-                &mut caps, pid(1), "Alice", "Person",
+                &mut caps,
+                pid(1),
+                "Alice",
+                "Person",
                 Rights::READ | Rights::WRITE | Rights::DELEGATE,
             )
             .unwrap();

@@ -131,12 +131,8 @@ impl ProcessManager {
 
         // Automatische Memory-Cap fuer den eigenen Adressraum
         let addr_space = pid.0 as u64; // Eindeutige Resource-ID pro Prozess
-        self.authority.try_create(
-            pid,
-            ResourceType::Memory,
-            addr_space,
-            memory_rights,
-        )?;
+        self.authority
+            .try_create(pid, ResourceType::Memory, addr_space, memory_rights)?;
 
         Ok(pid)
     }
@@ -334,11 +330,13 @@ mod tests {
     #[test]
     fn test_kill_revokes_all_capabilities() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn_with_memory_rights(
-            ProcessType::Agent,
-            128,
-            Rights::READ | Rights::WRITE | Rights::DELEGATE,
-        ).unwrap();
+        let p1 = pm
+            .spawn_with_memory_rights(
+                ProcessType::Agent,
+                128,
+                Rights::READ | Rights::WRITE | Rights::DELEGATE,
+            )
+            .unwrap();
         let p2 = pm.spawn(ProcessType::Service, 100);
 
         // p1 delegiert READ an p2

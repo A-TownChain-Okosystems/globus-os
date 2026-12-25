@@ -83,7 +83,10 @@ impl CapabilityAuthority {
                 record(
                     "capability-authority",
                     "capability.create",
-                    &format!("pid={:?} resource={:?}:{} abgelehnt: {:?}", pid, resource_type, resource_id, error),
+                    &format!(
+                        "pid={:?} resource={:?}:{} abgelehnt: {:?}",
+                        pid, resource_type, resource_id, error
+                    ),
                     AuditResult::Denied,
                 );
                 return Err(error);
