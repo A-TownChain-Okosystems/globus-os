@@ -751,11 +751,15 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel_with_rights(
-            &mut caps, pid(1), 16,
-            Rights::WRITE | Rights::DELEGATE,
-            Rights::READ,
-        ).unwrap();
+        let ch = ipc
+            .create_channel_with_rights(
+                &mut caps,
+                pid(1),
+                16,
+                Rights::WRITE | Rights::DELEGATE,
+                Rights::READ,
+            )
+            .unwrap();
 
         // Grant WRITE an pid(2)
         let cap = ipc
