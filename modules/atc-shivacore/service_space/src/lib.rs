@@ -50,6 +50,8 @@ pub mod net;
 pub mod p2p;
 /// Gesicherter Peer-Kanal mit Signatur und Domaenentrennung.
 pub mod p2p_secure;
+/// Dauerhafter Revocation-Journal-Vertrag und Blockgeraet-Backend.
+pub mod revocation_store;
 /// Entfernte Capabilities brauchen `did::SoftwareSigner`, also `crypto`.
 #[cfg(feature = "crypto")]
 pub mod remote_caps;
