@@ -821,8 +821,8 @@ mod tests {
         assert_eq!(r.error, None);
         assert_eq!(
             r.value,
-            (Rights::READ | Rights::INSPECT | Rights::SPAWN | Rights::AUDIT | Rights::SIGN)
-                .bits() as u64
+            (Rights::READ | Rights::INSPECT | Rights::SPAWN | Rights::AUDIT | Rights::SIGN).bits()
+                as u64
         );
     }
 
