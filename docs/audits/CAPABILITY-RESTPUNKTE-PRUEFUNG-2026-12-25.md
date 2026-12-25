@@ -34,23 +34,39 @@ Die Korrekturen verändern weder Syscall-IDs noch das 56-Byte-Minimum des `Sysca
 
 ## 3. CAP-S4-01 – Dauerhafter Widerruf und Elternabhängigkeit
 
-**Ist-Stand:**
-- `RemoteCapabilityResolver` hält `revoked_nonces` als `BTreeSet<String>` im Arbeitsspeicher.
-- Ein Neustart oder ein zweiter Resolver erhält diese Liste nicht automatisch.
-- `resolve_chain()` prüft Widerrufe der vorgelegten Kettenglieder.
-- `LocalCap` speichert keine Eltern-Nonce oder Widerrufs-Abstammung. Ein bereits eingelöstes Kind wird daher nicht nachträglich ungültig, wenn später ein Eltern-Ticket widerrufen wird.
-- Der direkte Einlöse-Bypass für Kind-Tickets wurde mit dem oben dokumentierten Patch geschlossen: Ein Kind-Ticket muss über `resolve_chain()` eingelöst werden.
+**Implementierungsstand auf dem Feature-Branch:**
+- Neues Modul `service_space/src/revocation_store.rs` mit versioniertem Append-only-Journal und `RevocationStore`-Vertrag.
+- `BlockRevocationStore` bindet das Journal an einen exklusiv reservierten Blockbereich. Es prüft Sequenznummern, Record-Version, Feldlängen, Padding und Prüfsumme beim Recovery.
+- Mutationen werden erst nach `BlockDevice::flush()` und Read-back-Verifikation bestätigt. Schreib-, Flush-, Read-back- oder Recovery-Fehler blockieren die Operation fail-closed.
+- `BlockDevice` besitzt jetzt einen Flush-Vertrag. Backends ohne Flush-Unterstützung liefern standardmäßig `NotReady`; damit kann ein nicht bestätigter Schreibvorgang nicht als dauerhaft ausgegeben werden.
+- Ticket-Identitäten werden über Aussteller-DID + Nonce gebunden. Die Legacy-Nonce-only-Revocation bleibt aus Kompatibilitätsgründen erhalten und wirkt global restriktiver.
+- Parent-Child-Beziehungen werden persistent registriert. Die Prüfung läuft über die vollständige Vorfahrenkette; fehlende Parent-Metadaten und Zyklen führen zum Fehler.
+- `LocalCap` trägt die vollständige Abstammung. Die neue Resolver-Operation `consume_operation()` prüft die Revocation-Kette vor jeder Operation. Der frühere direkte lokale Verbrauchspfad ist nicht mehr öffentlich.
+- `RemoteCapabilityResolver::with_store()` injiziert den Store; `new()` bleibt ausdrücklich ein flüchtiger Test-/Ephemeral-Pfad.
 
-**Erforderlicher Architekturvertrag vor einer persistenten Implementierung:**
-1. Dauerhafter Revocation-Store mit atomarem, bestätigtem Schreiben und fail-closed Verhalten bei Speicherfehlern.
-2. Eindeutiger Revocation-Schlüssel, mindestens gebunden an Aussteller-DID und Ticket-Nonce.
-3. Persistente Erfassung der Elternbeziehungen sowie Prüfung bei jeder autorisierten Nutzung einer abgeleiteten Capability – nicht nur beim erstmaligen Einlösen.
-4. Atomare Behandlung von Ketten-Nonce-Verbrauch und Widerruf, einschließlich Crash-/Restart-Verhalten.
-5. Tests mit neuem Resolver, Prozessneustart, Parent-Revocation nach Kind-Einlösung, Storage-Fehler und konkurrierender Replay-Einlösung.
+**Regressionstests:**
+- Parent-Revocation blockiert bereits abgeleitete Child-/Grandchild-Capabilities.
+- Block-Journal wird nach Resolver-Neustart wieder geöffnet und rekonstruiert.
+- Ein beschädigter bzw. unvollständiger Record führt beim Recovery zum fail-closed Fehler.
+- Integrationstest: Child-Capability wird eingelöst, Resolver wird neu gestartet, Parent wird widerrufen, Store wird erneut geöffnet und die bereits abgeleitete Child-Capability wird bei der nächsten Operation abgelehnt.
 
-**Nicht umgesetzt:** Es wurde kein Speicherbackend oder Transaktionsmodell erfunden. Der Service-Space-Code stellt im geprüften Pfad keinen verbindlich gewählten dauerhaften Store bereit. Eine reine In-Memory-Abstraktion würde die geforderte Dauerhaftigkeit nur vortäuschen.
+**Technische Grenzen / offene Produktions-Gates:**
+1. Das aktuelle NVMe-`BlockDevice` liefert noch keine echte Hardware-I/O-Implementierung und implementiert keinen Flush. Der Default bleibt daher `NotReady`. Der Block-Store ist implementiert, aber auf der gegenwärtigen NVMe-Hardwarestrecke noch nicht produktiv anschließbar.
+2. Der Test mit `MemoryBlockDevice` simuliert das Schließen/erneute Öffnen desselben Geräteobjekts. Er ist kein physischer Power-Cut-Test.
+3. Der Journal-Checksum erkennt zufällige Beschädigung, ist aber keine kryptografische Authentisierung. Schutz gegen absichtliche Datenträgermanipulation und Rollback benötigt eine gesonderte Integritäts-/Monotonic-Counter-Vertrauensgrenze.
+4. Der Blockbereich muss exklusiv reserviert und der Store-Schreiber serialisiert werden. Multi-Writer-/Multi-Node-Konsistenz ist nicht implementiert.
+5. Replay-Nonce-Verbrauch bleibt aktuell Resolver-RAM-Zustand. Die dauerhafte Replay-Atomarität über Resolver-Neustarts ist ein separates Restthema und darf nicht als gelöst gelten.
+6. Ein fehlgeschlagener Flush bestätigt niemals eine Revocation. Der Store wird in diesem Zustand vergiftet/gesperrt; nach Neustart muss das Journal vollständig erfolgreich rekonstruiert werden.
 
-**Status:** BLOCKED – direkter Kind-Ticket-Bypass geschlossen; persistente und nachträgliche Revocation-Propagation offen.
+**Änderungsnachweise:**
+- `cb32e836f7cd2d0b811b6b3893bfe4011316f0b9` – Revocation-Journal und Block-Store.
+- `bba54a847a917129bcb2507fae415af261bc0fb1` – Flush-Vertrag am BlockDevice.
+- `cdff2c24b88de9aa5bc47d75e43bb25d354a3bc1` – Modulregistrierung.
+- `e8730aa21b5d6f9b8d2a16ffc0af9598563ea79c` – Resolver-Integration und Parent-Chain-Prüfung.
+- `805ec14d87a7afe9282b6bc6816701c723bc5ee3` – Record-Encoding-Korrekturen.
+- `b8f4771e4b829b9d203d409f1ac2459a7d0e2a2e` – Crash-/Restart-Regressionstest.
+
+**Status:** IMPLEMENTIERT – CI-Abnahme ausstehend; produktive NVMe-Flush-Integration, Anti-Rollback-Schutz und Multi-Writer-Garantie bleiben BLOCKED. Keine Aussage `CI_VERIFIED` oder `VERIFIED`, solange die vollständige CI und die Produktions-Gates nicht nachgewiesen sind.
 
 ## 4. CAP-S4-02 – Explizite SIGN-Policy
 
@@ -85,13 +101,13 @@ Die historische Entscheidungsdatei wurde nicht rückwirkend umgeschrieben. Diese
 
 ## 7. Verifikationsstatus und nächste Gates
 
-- Die drei Korrekturpfade wurden auf dem bestehenden Feature-Branch committed.
-- GitHub Actions wurden nach dem vorherigen Korrekturstand gestartet; der finale Commit `f8051633320c2200cad22a2ef441e8442db15a2c` benötigt eine eigene vollständige CI-Abnahme.
+- Die CAP-S4-01-Journal- und Resolver-Änderungen sind auf dem bestehenden Feature-Branch committed; letzter geprüfter Implementierungs-HEAD: `b8f4771e4b829b9d203d409f1ac2459a7d0e2a2e`.
+- Repository Governance für diesen HEAD ist erfolgreich; SDK Build and Test ist erfolgreich. GlobusOS System CI läuft noch und muss vollständig abgeschlossen werden.
 - CI-Grün wäre nur `CI_VERIFIED`, nicht automatisch `VERIFIED`.
 - CAP-ABI-01 bleibt bis zum externen Consumer-/Release-Nachweis offen.
-- CAP-S4-01 bleibt bis zur Entscheidung und Implementierung des dauerhaften Revocation-Vertrags offen.
+- CAP-S4-01 ist im Code umgesetzt, bleibt aber bis zu System-CI, echter Flush-Unterstützung, Anti-Rollback-Schutz und Multi-Writer-Entscheidung nicht produktionsabgenommen.
 - CAP-S4-02 bleibt bis zur Entscheidung einer versionierten SIGN-Policy deny-by-default.
-- CAP-SEC-01 benötigt erfolgreiche CI-Abnahme.
+- CAP-SEC-01 benötigt erfolgreiche vollständige System-CI-Abnahme.
 - CAP-DOC-01 ist durch dieses Addendum dokumentiert; die historische ADR bleibt als Entscheidungsnachweis unverändert.
 
 **Sicherheitsgrenze:** Keine Änderung an `main`, kein Merge, keine PR-Erstellung und keine Freigabe des Process-Spawn-Schritts durch dieses Audit.
