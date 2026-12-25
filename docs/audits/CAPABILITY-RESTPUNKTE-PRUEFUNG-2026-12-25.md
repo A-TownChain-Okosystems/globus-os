@@ -3,7 +3,9 @@
 **Repository:** `A-TownChain-Okosystems/globus-os`  
 **Branch:** `feat/gos-proc-001-process-spawn`  
 **Audit-Basis vor Korrekturen:** `6eb055b281a5f722e2bdd987a8100a9b530ed1ad`  
-**Ausgangslage:** 36 Commits vor `main`; `main` blieb unverändert.  
+**Ausgangslage an der Auditbasis:** 36 Commits vor `main`.  
+**Aktueller CAP-S4-01-Code-HEAD:** `b665ce8481e54fe8f02657d27c16e509af04c789`.  
+**Aktueller Vergleich:** 64 Commits ahead, 0 behind; `main` bleibt auf `249cf66ed273eae84991ebc7238068f2c0f04f87` unverändert.  
 **Status:** Teilweise korrigiert; CI und die Architektur-Restentscheidungen sind offen. Dieses Dokument ist ein Audit-Addendum, keine Änderung der historischen Owner-Entscheidungen.
 
 ## 1. Umgesetzte Korrekturen
@@ -50,6 +52,7 @@ Die Korrekturen verändern weder Syscall-IDs noch das 56-Byte-Minimum des `Sysca
 - Block-Journal wird nach Resolver-Neustart wieder geöffnet und rekonstruiert.
 - Ein beschädigter bzw. unvollständiger Record führt beim Recovery zum fail-closed Fehler.
 - Ein blanker Store kann nicht versehentlich als gültiger leerer Revocation-Bestand geöffnet oder erneut formatiert werden.
+- Ein Backend ohne Flush-Unterstützung bestätigt keine Revocation; nach dem fehlgeschlagenen Commit wird der Store gesperrt.
 - Integrationstest: Child-Capability wird eingelöst, Resolver wird neu gestartet, Parent wird widerrufen, Store wird erneut geöffnet und die bereits abgeleitete Child-Capability wird bei der nächsten Operation abgelehnt.
 
 **Technische Grenzen / offene Produktions-Gates:**
@@ -57,8 +60,10 @@ Die Korrekturen verändern weder Syscall-IDs noch das 56-Byte-Minimum des `Sysca
 2. Der Test mit `MemoryBlockDevice` simuliert das Schließen/erneute Öffnen desselben Geräteobjekts. Er ist kein physischer Power-Cut-Test.
 3. Der Journal-Checksum erkennt zufällige Beschädigung, ist aber keine kryptografische Authentisierung. Schutz gegen absichtliche Datenträgermanipulation und Rollback benötigt eine gesonderte Integritäts-/Monotonic-Counter-Vertrauensgrenze.
 4. Der Blockbereich muss exklusiv reserviert und der Store-Schreiber serialisiert werden. Multi-Writer-/Multi-Node-Konsistenz ist nicht implementiert.
-5. Replay-Nonce-Verbrauch bleibt aktuell Resolver-RAM-Zustand. Die dauerhafte Replay-Atomarität über Resolver-Neustarts ist ein separates Restthema und darf nicht als gelöst gelten.
-6. Ein fehlgeschlagener Flush bestätigt niemals eine Revocation. Der Store wird in diesem Zustand vergiftet/gesperrt; nach Neustart muss das Journal vollständig erfolgreich rekonstruiert werden.
+5. Das Journal hat eine feste Kapazität und noch keine sichere Rotation/Kompaktierung. Bei vollem Store schlägt eine neue Revocation fail-closed fehl.
+6. Alle produktiven Ressourcennutzer müssen jede geschützte Operation über `RemoteCapabilityResolver::consume_operation()` führen. Eine Integration in externe Capability-Verbraucher ist im Repository bislang nicht nachgewiesen.
+7. Replay-Nonce-Verbrauch bleibt aktuell Resolver-RAM-Zustand. Die dauerhafte Replay-Atomarität über Resolver-Neustarts ist ein separates Restthema und darf nicht als gelöst gelten.
+8. Ein fehlgeschlagener Flush bestätigt niemals eine Revocation. Der Store wird in diesem Zustand vergiftet/gesperrt; nach Neustart muss das Journal vollständig erfolgreich rekonstruiert werden.
 
 **Änderungsnachweise:**
 - `cb32e836f7cd2d0b811b6b3893bfe4011316f0b9` – Revocation-Journal und Block-Store.
@@ -71,6 +76,7 @@ Die Korrekturen verändern weder Syscall-IDs noch das 56-Byte-Minimum des `Sysca
 - `84e630ee655005758292a20d340cc8023010e8cf` – Integrationstest auf explizite Formatierung umgestellt.
 - `bd5e879e2cfe4cde65451376e9c5f63fac7273b9` – Rustfmt-Korrektur.
 - `aa7ff2c11e4b26694cad2a1b13d2881dc5ae0fc6` – Test für Blank-Store-/Reformat-Sperre.
+- `b665ce8481e54fe8f02657d27c16e509af04c789` – Regressionstest für fehlenden Flush und fail-closed Store-Sperre.
 
 **Status:** IMPLEMENTIERT – CI-Abnahme ausstehend; produktive NVMe-Flush-Integration, Anti-Rollback-Schutz und Multi-Writer-Garantie bleiben BLOCKED. Keine Aussage `CI_VERIFIED` oder `VERIFIED`, solange die vollständige CI und die Produktions-Gates nicht nachgewiesen sind.
 
@@ -107,8 +113,8 @@ Die historische Entscheidungsdatei wurde nicht rückwirkend umgeschrieben. Diese
 
 ## 7. Verifikationsstatus und nächste Gates
 
-- Die CAP-S4-01-Journal- und Resolver-Änderungen sind auf dem bestehenden Feature-Branch committed; letzter Implementierungs-HEAD: `aa7ff2c11e4b26694cad2a1b13d2881dc5ae0fc6`.
-- Für den vorangegangenen Code-HEAD `bd5e879e2cfe4cde65451376e9c5f63fac7273b9` ist SDK Build and Test erfolgreich; Repository Governance ist erfolgreich. GlobusOS System CI läuft noch. Der aktuelle HEAD `aa7ff2c11e4b26694cad2a1b13d2881dc5ae0fc6` benötigt eine eigene vollständige Abnahme.
+- Die CAP-S4-01-Journal- und Resolver-Änderungen sind auf dem bestehenden Feature-Branch committed; letzter Implementierungs-HEAD: `b665ce8481e54fe8f02657d27c16e509af04c789`.
+- Für den vorangegangenen Code-HEAD `bd5e879e2cfe4cde65451376e9c5f63fac7273b9` ist SDK Build and Test erfolgreich; Repository Governance ist erfolgreich. GlobusOS System CI läuft noch. Der aktuelle Code-HEAD `b665ce8481e54fe8f02657d27c16e509af04c789` hat eigene System-CI-, SDK- und Governance-Läufe; diese sind noch abzuwarten.
 - CI-Grün wäre nur `CI_VERIFIED`, nicht automatisch `VERIFIED`.
 - CAP-ABI-01 bleibt bis zum externen Consumer-/Release-Nachweis offen.
 - CAP-S4-01 ist im Code umgesetzt, bleibt aber bis zu System-CI, echter Flush-Unterstützung, Anti-Rollback-Schutz und Multi-Writer-Entscheidung nicht produktionsabgenommen.
