@@ -49,8 +49,14 @@ def is_ancestor(ancestor, descendant):
 
 
 def commits_touching_code_since(bound, head):
+    """Return the count, or None when Git could not prove the count.
+
+    A failed rev-list must never be interpreted as zero changed commits.
+    """
     out = sh(["git", "rev-list", "--count", f"{bound}..{head}", "--"] + CODE_PATHSPECS)
-    return int(out.strip()) if out and out.strip().isdigit() else 0
+    if out is None or not out.strip().isdigit():
+        return None
+    return int(out.strip())
 
 
 
@@ -185,9 +191,9 @@ def main():
         # waere die Datei nie mit sich selbst konsistent.
         reachable = sh(["git", "cat-file", "-e", bound + "^{commit}"])
         if reachable is None:
-            notes.append(
-                f"Shallow-Clone: bound_commit {bound[:10]} nicht aufloesbar, "
-                "Bindung nicht pruefbar"
+            problems.append(
+                f"bound_commit {bound[:10]} nicht aufloesbar; "
+                "Evidenzbindung kann nicht verifiziert werden"
             )
         elif not is_ancestor(bound, head):
             problems.append(
@@ -195,7 +201,12 @@ def main():
             )
         else:
             since = commits_touching_code_since(bound, head)
-            if since > 0:
+            if since is None:
+                problems.append(
+                    "git rev-list fehlgeschlagen; Code-Aenderungen seit "
+                    f"bound_commit {bound[:10]} sind nicht pruefbar"
+                )
+            elif since > 0:
                 problems.append(
                     f"{since} Code-Commit(s) seit bound_commit {bound[:10]} "
                     "(Evidenz ist veraltet)"
