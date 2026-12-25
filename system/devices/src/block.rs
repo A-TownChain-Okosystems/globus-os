@@ -86,7 +86,9 @@ pub trait BlockDevice {
     /// Schreibt den Puffer in die angeforderten Bloecke.
     fn write(&mut self, request: BlockRequest, source: &[u8]) -> Result<(), BlockError>;
     /// Force prior writes to stable media; unsupported devices fail closed.
-    fn flush(&mut self) -> Result<(), BlockError> { Err(BlockError::NotReady) }
+    fn flush(&mut self) -> Result<(), BlockError> {
+        Err(BlockError::NotReady)
+    }
 }
 
 /// Deterministic in-memory block device used for tests and as a HAL adapter target.
@@ -135,7 +137,9 @@ impl BlockDevice for MemoryBlockDevice {
     fn geometry(&self) -> BlockGeometry {
         self.geometry
     }
-    fn flush(&mut self) -> Result<(), BlockError> { Ok(()) }
+    fn flush(&mut self) -> Result<(), BlockError> {
+        Ok(())
+    }
     fn read(&mut self, request: BlockRequest, destination: &mut [u8]) -> Result<(), BlockError> {
         let range = self.byte_range(request, destination.len())?;
         destination.copy_from_slice(&self.storage[range]);
