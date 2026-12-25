@@ -47,6 +47,8 @@ pub enum TicketError {
     ResourceMismatch,
     /// Die Kette enthaelt kein Ticket.
     EmptyChain,
+    /// Ein Ticket enthaelt unbekannte Capability-Rechtebits.
+    InvalidRights,
     /// Die Zahl erlaubter Operationen ist erreicht; die Capability wird dabei widerrufen.
     MaxOperationsExceeded,
     /// Die Capability ist widerrufen.
@@ -292,19 +294,23 @@ impl RemoteCapabilityResolver {
         ) {
             return Err(TicketError::InvalidSignature);
         }
-        // 2. Subject pruefen
+        // 2. Rechtebits nach erfolgreicher Signatur strikt validieren.
+        Rights::try_from_bits(ticket.resource.rights.bits())
+            .map_err(|_| TicketError::InvalidRights)?;
+
+        // 3. Subject pruefen
         if ticket.subject_did != self.own_did {
             return Err(TicketError::WrongSubject);
         }
-        // 3. Replay-Schutz
+        // 4. Replay-Schutz
         if !self.nonces.check_and_record(&ticket.nonce) {
             return Err(TicketError::Replay);
         }
-        // 4. Deadline pruefen
+        // 5. Deadline pruefen
         if self.current_time > ticket.constraints.deadline_unix {
             return Err(TicketError::Expired);
         }
-        // 5. Constraints pruefen
+        // 6. Constraints pruefen
         if ticket.constraints.max_operations == 0 {
             return Err(TicketError::ConstraintsTooStrict);
         }
@@ -357,13 +363,19 @@ impl RemoteCapabilityResolver {
         }
 
         // 2. Alle Kettenglieder signaturgueltig?
-        for t in &chain[..chain.len() - 1] {
+        for t in chain {
             if !C::verify(&t.issuer_did, &t.signing_payload(), &t.issuer_signature) {
                 return Err(TicketError::InvalidSignature);
             }
         }
 
-        // 3. Letztes Ticket einloesen
+        // 3. Rechte jedes Kettenglieds strikt validieren, bevor ein Recht wirkt.
+        for ticket in chain {
+            Rights::try_from_bits(ticket.resource.rights.bits())
+                .map_err(|_| TicketError::InvalidRights)?;
+        }
+
+        // 4. Letztes Ticket einloesen
         self.resolve::<C>(&chain[chain.len() - 1])
     }
 }
@@ -443,6 +455,29 @@ mod tests {
 
         let result = resolver.resolve::<SoftwareSigner>(&forged);
         assert_eq!(result, Err(TicketError::InvalidSignature));
+    }
+
+    #[test]
+    fn test_unknown_rights_rejected_after_signature_verification() {
+        let alice = alice();
+        let bob = bob();
+        let mut resolver = RemoteCapabilityResolver::new(bob.did().clone());
+        let ticket = issue_ticket(
+            &alice,
+            bob.did().clone(),
+            ResourceDescriptor {
+                resource_type: "MEMORY".to_string(),
+                resource_id: 0x1000,
+                rights: Rights(0x2000),
+            },
+            make_constraints(10, 2_000_000.0),
+            None,
+            "nonce-unknown-rights".to_string(),
+        );
+        assert_eq!(
+            resolver.resolve::<SoftwareSigner>(&ticket),
+            Err(TicketError::InvalidRights)
+        );
     }
 
     #[test]
