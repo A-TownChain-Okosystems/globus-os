@@ -418,6 +418,40 @@ mod tests {
     }
 
     #[test]
+    fn abort_release_restores_the_original_active_lease() {
+        let mut coordinator = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
+        let mmio = SynchronizedMmioMappingRegistry::new();
+        let mut lease = coordinator
+            .register(
+                &mmio,
+                OWNER,
+                bar(0, APERTURE_START, 0x1000),
+                MmioCachePolicy::Uncacheable,
+            )
+            .unwrap();
+
+        let reservation = coordinator.begin_release(&mmio, &mut lease).unwrap();
+        assert!(!lease.is_active());
+        coordinator
+            .abort_release(&mmio, &mut lease, reservation)
+            .unwrap();
+
+        assert!(lease.is_active());
+        assert_eq!(
+            mmio.reserve_unmap(lease.mapping_handle()),
+            Err(MmioRegistryError::ActiveUsers)
+        );
+        assert_eq!(coordinator.reservation_count(), 1);
+
+        let reservation = coordinator.begin_release(&mmio, &mut lease).unwrap();
+        coordinator
+            .complete_release(&mmio, &mut lease, reservation)
+            .unwrap();
+        assert_eq!(coordinator.reservation_count(), 0);
+        assert!(mmio.is_empty());
+    }
+
+    #[test]
     fn failed_release_restores_lease_when_another_user_is_active() {
         let mut coordinator = PciBarMappingRegistry::new(APERTURE_START, APERTURE_END).unwrap();
         let mmio = SynchronizedMmioMappingRegistry::new();
