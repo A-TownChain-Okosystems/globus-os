@@ -339,6 +339,21 @@ impl RemoteCapabilityResolver {
         &mut self,
         ticket: &RemoteCapabilityTicket,
     ) -> Result<LocalCap, TicketError> {
+        // Ein delegiertes Kindticket darf nicht ohne seine Elternkette
+        // eingeloest werden: Sonst waere die Revocation eines Parents
+        // durch direkten Aufruf von resolve() umgehbar.
+        if ticket.parent_ticket_nonce.is_some() {
+            return Err(TicketError::ChainBroken);
+        }
+        self.resolve_inner::<C>(ticket)
+    }
+
+    /// Interner Einloesepfad. Nur resolve_chain darf ein Kindticket nach
+    /// vollstaendiger Kettenpruefung an diesen Pfad uebergeben.
+    fn resolve_inner<C: CryptoProvider>(
+        &mut self,
+        ticket: &RemoteCapabilityTicket,
+    ) -> Result<LocalCap, TicketError> {
         // 1. Signatur pruefen
         if !C::verify(
             &ticket.issuer_did,
@@ -514,7 +529,7 @@ impl RemoteCapabilityResolver {
         }
 
         // 6. Letztes Ticket einloesen (zeichnet dessen Nonce ebenfalls auf).
-        self.resolve::<C>(final_ticket)
+        self.resolve_inner::<C>(final_ticket)
     }
 }
 
@@ -576,6 +591,32 @@ mod tests {
         assert_eq!(cap.cap_id, "rct-nonce-1");
         assert_eq!(cap.operations_used, 0);
         assert!(!cap.revoked);
+    }
+
+    #[test]
+    fn child_ticket_cannot_bypass_parent_chain_revocation_checks() {
+        let alice = alice();
+        let bob = bob();
+        let charlie = charlie();
+        let mut resolver = RemoteCapabilityResolver::new(charlie.did().clone());
+        let child = issue_ticket(
+            &bob,
+            charlie.did().clone(),
+            ResourceDescriptor {
+                resource_type: "MEMORY".to_string(),
+                resource_id: 0x1000,
+                rights: Rights::READ,
+            },
+            make_constraints(5, 2_000_000.0),
+            Some("parent-nonce".to_string()),
+            "child-nonce".to_string(),
+        );
+        assert_eq!(
+            resolver.resolve::<SoftwareSigner>(&child),
+            Err(TicketError::ChainBroken)
+        );
+        // Keep Alice in scope to make the issuer/parent fixture intention explicit.
+        let _ = alice;
     }
 
     #[test]
