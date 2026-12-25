@@ -115,8 +115,9 @@ impl ProcessManager {
         ptype: ProcessType,
         priority: u8,
         memory_rights: Rights,
-    ) -> Result<Pid, crate::capability::RightsError> {
-        let memory_rights = Rights::try_from_bits(memory_rights.bits())?;
+    ) -> Result<Pid, crate::capability::CapabilityError> {
+        let memory_rights = Rights::try_from_bits(memory_rights.bits())
+            .map_err(|_| crate::capability::CapabilityError::InvalidRights)?;
         let pid = Pid(self.next_pid.fetch_add(1, Ordering::SeqCst));
         let pcb = ProcessControlBlock {
             pid,
@@ -130,12 +131,12 @@ impl ProcessManager {
 
         // Automatische Memory-Cap fuer den eigenen Adressraum
         let addr_space = pid.0 as u64; // Eindeutige Resource-ID pro Prozess
-        self.authority.create(
+        self.authority.try_create(
             pid,
             ResourceType::Memory,
             addr_space,
             memory_rights,
-        );
+        )?;
 
         Ok(pid)
     }

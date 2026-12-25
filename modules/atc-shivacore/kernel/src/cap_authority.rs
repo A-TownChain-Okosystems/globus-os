@@ -65,18 +65,30 @@ impl CapabilityAuthority {
         self.table.lock()
     }
 
-    /// Erzeugt eine Capability. Der einzige Weg, Rechte zu vergeben.
-    pub fn create(
+    /// Erzeugt eine Capability nach strikter Rechtevalidierung.
+    pub fn try_create(
         &self,
         pid: Pid,
         resource_type: ResourceType,
         resource_id: u64,
         rights: Rights,
-    ) -> CapId {
+    ) -> Result<CapId, CapabilityError> {
         let cap = self
             .table
             .lock()
-            .create(pid, resource_type, resource_id, rights);
+            .try_create(pid, resource_type, resource_id, rights);
+        let cap = match cap {
+            Ok(cap) => cap,
+            Err(error) => {
+                record(
+                    "capability-authority",
+                    "capability.create",
+                    &format!("pid={:?} resource={:?}:{} abgelehnt: {:?}", pid, resource_type, resource_id, error),
+                    AuditResult::Denied,
+                );
+                return Err(error);
+            }
+        };
         record(
             "capability-authority",
             "capability.create",
@@ -90,7 +102,19 @@ impl CapabilityAuthority {
             ),
             AuditResult::Allowed,
         );
-        cap
+        Ok(cap)
+    }
+
+    /// Kompatibilitaetswrapper fuer vertrauenswuerdige Kernel-Aufrufer.
+    pub fn create(
+        &self,
+        pid: Pid,
+        resource_type: ResourceType,
+        resource_id: u64,
+        rights: Rights,
+    ) -> CapId {
+        self.try_create(pid, resource_type, resource_id, rights)
+            .expect("CapabilityAuthority::create erhielt ungueltige Rechtebits")
     }
 
     /// Erzeugt eine Capability mit dem SC-006-Pflichtrechtesatz des Typs.

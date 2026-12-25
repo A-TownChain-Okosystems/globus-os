@@ -183,6 +183,8 @@ pub enum CapabilityError {
     NoDelegateRight,
     /// Die angefragten Rechte gehen ueber den zugelassenen Satz hinaus.
     RightsExceeded,
+    /// Ein Rechtebitfeld enthaelt unbekannte Bits.
+    InvalidRights,
 }
 
 /// Capability-Tabelle — Kernel-intern, geschuetzt durch Spinlock
@@ -209,14 +211,16 @@ impl CapabilityTable {
         }
     }
 
-    /// Erzeugt eine neue Capability fuer einen Prozess.
-    pub fn create(
+    /// Erzeugt eine Capability nach strikter Rechtevalidierung.
+    pub fn try_create(
         &mut self,
         pid: Pid,
         resource_type: ResourceType,
         resource_id: u64,
         rights: Rights,
-    ) -> CapId {
+    ) -> Result<CapId, CapabilityError> {
+        let rights = Rights::try_from_bits(rights.bits())
+            .map_err(|_| CapabilityError::InvalidRights)?;
         let id = CapId(self.next_id);
         self.next_id += 1;
         let cap = Capability {
@@ -229,7 +233,20 @@ impl CapabilityTable {
         };
         self.caps.insert(id, cap);
         self.by_pid.entry(pid).or_default().push(id);
-        id
+        Ok(id)
+    }
+
+    /// Kompatibilitaetswrapper fuer vertrauenswuerdige Kernel-Aufrufer.
+    /// Nicht fuer ungepruefte Rechtewerte verwenden; dort try_create nutzen.
+    pub fn create(
+        &mut self,
+        pid: Pid,
+        resource_type: ResourceType,
+        resource_id: u64,
+        rights: Rights,
+    ) -> CapId {
+        self.try_create(pid, resource_type, resource_id, rights)
+            .expect("Capability-Erzeugung mit ungueltigen Rechtebits")
     }
 
     /// Delegiert eine Capability an einen anderen Prozess.
@@ -241,6 +258,8 @@ impl CapabilityTable {
         target_pid: Pid,
         attenuated_rights: Rights,
     ) -> Result<CapId, CapabilityError> {
+        let attenuated_rights = Rights::try_from_bits(attenuated_rights.bits())
+            .map_err(|_| CapabilityError::InvalidRights)?;
         let parent_cap = self
             .caps
             .get(&source_cap)
@@ -317,7 +336,7 @@ impl CapabilityTable {
     ) -> Result<CapId, CapabilityError> {
         // Typen ohne spezifizierten Satz verhalten sich wie `create`.
         if !resource_type.has_declared_rights() {
-            return Ok(self.create(owner, resource_type, resource_id, rights));
+            return self.try_create(owner, resource_type, resource_id, rights);
         }
         // SC-006 setzt den Rechtesatz fest: der Kernel vergibt genau diesen Satz.
         // Angefragte Rechte ausserhalb des Satzes werden abgelehnt, nicht
@@ -326,7 +345,7 @@ impl CapabilityTable {
         if (rights.0 & !required.0) != 0 {
             return Err(CapabilityError::RightsExceeded);
         }
-        Ok(self.create(owner, resource_type, resource_id, required))
+        self.try_create(owner, resource_type, resource_id, required)
     }
 
     /// Die Capability zu einer Kennung.

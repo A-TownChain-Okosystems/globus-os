@@ -999,12 +999,12 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     {
         use shivacore::capability::{ResourceType, Rights};
         let init_pid = ats1000::Pid(1000);
-        let cap = kernel_state.authority.create(
+        let cap = kernel_state.authority.try_create(
             init_pid,
             ResourceType::IpcChannel,
             0x10,
             Rights::READ | Rights::WRITE,
-        );
+        ).expect("statische Boot-Capability-Rechte muessen gueltig sein");
         serial_println!(
             "ShivaCore: Init-Capability fuer die Bilanz: {:?} fuer PID=1000, im Gate sichtbar={}",
             cap,
