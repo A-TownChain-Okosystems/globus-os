@@ -616,18 +616,21 @@ mod tests {
         let alice = alice();
         let bob = bob();
         let mut resolver = RemoteCapabilityResolver::new(bob.did().clone());
-        let ticket = issue_ticket(
-            &alice,
-            bob.did().clone(),
-            ResourceDescriptor {
+        // Simuliert ein bereits signiertes, aber nicht normkonformes Fremdticket.
+        let mut ticket = RemoteCapabilityTicket {
+            issuer_did: alice.did().clone(),
+            subject_did: bob.did().clone(),
+            resource: ResourceDescriptor {
                 resource_type: "MEMORY".to_string(),
                 resource_id: 0x1000,
                 rights: Rights(0x2000),
             },
-            make_constraints(10, 2_000_000.0),
-            None,
-            "nonce-unknown-rights".to_string(),
-        );
+            constraints: make_constraints(10, 2_000_000.0),
+            nonce: "nonce-unknown-rights".to_string(),
+            issuer_signature: Vec::new(),
+            parent_ticket_nonce: None,
+        };
+        ticket.issuer_signature = alice.sign(&ticket.signing_payload());
         assert_eq!(
             resolver.resolve::<SoftwareSigner>(&ticket),
             Err(TicketError::InvalidRights)
