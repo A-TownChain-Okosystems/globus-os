@@ -129,9 +129,7 @@ impl PciResourceManager {
         Self::from_aperture_records(apertures)
     }
 
-    fn from_aperture_records(
-        mut apertures: Vec<PciAperture>,
-    ) -> Result<Self, PciResourceError> {
+    fn from_aperture_records(mut apertures: Vec<PciAperture>) -> Result<Self, PciResourceError> {
         if apertures.is_empty() {
             return Err(PciResourceError::NoApertures);
         }
@@ -550,15 +548,15 @@ mod tests {
         );
     }
 
-
     #[test]
     fn disjoint_apertures_accept_bars_only_inside_one_complete_window() {
-        let mut m = PciResourceManager::from_apertures(&[
-            (0x8000, 0x8fff),
-            (0x9000, 0x9fff),
-        ]).unwrap();
+        let mut m =
+            PciResourceManager::from_apertures(&[(0x8000, 0x8fff), (0x9000, 0x9fff)]).unwrap();
 
-        assert!(m.reserve(owner(1, 0), bar(0, BarKind::Memory32, 0x9000, 0x1000)).is_ok());
+        assert!(
+            m.reserve(owner(1, 0), bar(0, BarKind::Memory32, 0x9000, 0x1000))
+                .is_ok()
+        );
         assert_eq!(
             m.reserve(owner(2, 0), bar(0, BarKind::Memory32, 0x8000, 0x2000)),
             Err(PciResourceError::OutsideWindow)
@@ -605,20 +603,23 @@ mod tests {
             range(ResourceKind::Io, Some(true), 0xe000),
         ];
         let m = PciResourceManager::from_acpi_resources(&ranges).unwrap();
-        assert_eq!(m.apertures(), &[
-            PciAperture {
-                start: 0x8000,
-                end_inclusive: 0x8fff,
-                type_specific_flags: Some(0),
-                type_specific_attributes: None,
-            },
-            PciAperture {
-                start: 0xc000,
-                end_inclusive: 0xcfff,
-                type_specific_flags: Some(0),
-                type_specific_attributes: None,
-            },
-        ]);
+        assert_eq!(
+            m.apertures(),
+            &[
+                PciAperture {
+                    start: 0x8000,
+                    end_inclusive: 0x8fff,
+                    type_specific_flags: Some(0),
+                    type_specific_attributes: None,
+                },
+                PciAperture {
+                    start: 0xc000,
+                    end_inclusive: 0xcfff,
+                    type_specific_flags: Some(0),
+                    type_specific_attributes: None,
+                },
+            ]
+        );
     }
 
 
@@ -638,10 +639,7 @@ mod tests {
         };
         let manager = PciResourceManager::from_acpi_resources(&[range]).unwrap();
         assert_eq!(manager.apertures()[0].type_specific_flags, Some(0));
-        assert_eq!(
-            manager.apertures()[0].type_specific_attributes,
-            Some(0x3)
-        );
+        assert_eq!(manager.apertures()[0].type_specific_attributes, Some(0x3));
     }
 
     #[test]
