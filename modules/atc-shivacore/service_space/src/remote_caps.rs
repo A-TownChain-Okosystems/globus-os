@@ -1282,6 +1282,7 @@ mod tests {
 #[cfg(test)]
 mod rct_signature_contract {
     use super::*;
+    use crate::did::SoftwareSigner;
 
     fn ticket(issuer: &str, subject: &str, deadline: f64) -> RemoteCapabilityTicket {
         RemoteCapabilityTicket {
