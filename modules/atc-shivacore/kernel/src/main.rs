@@ -2098,8 +2098,10 @@ pub enum MmioPteError {
     Executable,
     /// The PAT selector is not supported by the current backend.
     UnsupportedPatIndex { index: u8 },
-    /// A 2-MiB or 1-GiB leaf cannot be removed by this 4-KiB backend.
+    /// A 2-MiB or 1-GiB leaf is unsupported by the 4-KiB MMIO backend.
     UnsupportedHugePage { level: u8 },
+    /// A page-table entry already exists without ownership from this mapper.
+    ExistingMapping,
 }
 
 /// leaf_level: 1 = 1-GiB, 2 = 2-MiB, 3 = 4-KiB.
@@ -2222,6 +2224,11 @@ fn validate_existing_mmio_page(
     state: MmioPteState,
     expected_page_base: u64,
 ) -> Result<(), MmioPteError> {
+    if state.leaf_level != 3 {
+        return Err(MmioPteError::UnsupportedHugePage {
+            level: state.leaf_level,
+        });
+    }
     if state.physical_page_base != expected_page_base {
         return Err(MmioPteError::PhysicalFrameMismatch {
             expected: expected_page_base,
@@ -2242,16 +2249,25 @@ fn validate_existing_mmio_page(
     Ok(())
 }
 
-/// Rejects huge-page leaves for partial-granularity MMIO teardown.
+/// Uses the same 4-KiB-only validation for mapping and unmapping.
 fn validate_mmio_unmap_page(
     state: MmioPteState,
     expected_page_base: u64,
 ) -> Result<(), MmioPteError> {
-    validate_existing_mmio_page(state, expected_page_base)?;
-    if state.leaf_level != 3 {
-        return Err(MmioPteError::UnsupportedHugePage {
-            level: state.leaf_level,
-        });
+    validate_existing_mmio_page(state, expected_page_base)
+}
+
+/// The current backend never adopts a PTE it did not install itself.
+/// Shared mappings require explicit per-page provenance, which is not yet
+/// represented by the canonical registry; therefore every pre-existing leaf
+/// is rejected before the registry or page tables are mutated.
+fn validate_mmio_map_target(
+    existing: Option<MmioPteState>,
+    expected_page_base: u64,
+) -> Result<(), MmioPteError> {
+    if let Some(state) = existing {
+        validate_existing_mmio_page(state, expected_page_base)?;
+        return Err(MmioPteError::ExistingMapping);
     }
     Ok(())
 }
@@ -2445,8 +2461,8 @@ fn validate_mmio_cache_configuration() -> x86_64::structures::paging::PageTableF
     PageTableFlags::from_bits_truncate(MMIO_UC_PTE_BITS)
 }
 
-/// Maps an identity-based MMIO range. Existing mappings are validated across
-/// all paging levels; missing pages are installed only after full preflight.
+/// Maps an identity-based MMIO range. Existing PTEs are rejected because the
+/// current registry does not yet carry per-page ownership/provenance metadata.
 struct MappedMmioWindow {
     address: x86_64::VirtAddr,
     handle: globus_devices::mmio_registry::MmioMappingHandle,
@@ -2584,7 +2600,6 @@ fn map_mmio_range(
 
     // Phase 1: preflight every page. No registry record or page-table mutation
     // exists yet, so any failure leaves the address space unchanged.
-    let mut existing_pages = Vec::new();
     for index in 0..page_count {
         let page_base = geometry
             .page_base()
@@ -2599,16 +2614,13 @@ fn map_mmio_range(
                         error
                     ))
                 })?;
-        if let Some(state) = existing {
-            validate_existing_mmio_page(state, page_base).map_err(|error| {
-                MmioMapError::preflight(alloc::format!(
-                    "rejected existing MMIO PTE at 0x{:X}: {:?}",
-                    page_base,
-                    error
-                ))
-            })?;
-            existing_pages.push(page_base);
-        }
+        validate_mmio_map_target(existing, page_base).map_err(|error| {
+            MmioMapError::preflight(alloc::format!(
+                "MMIO target page 0x{:X} is not exclusively owned by this mapper: {:?}",
+                page_base,
+                error
+            ))
+        })?;
     }
 
     // Phase 2: reserve the logical range before installing any new PTE.
@@ -2623,7 +2635,7 @@ fn map_mmio_range(
             ))
         })?;
 
-    // Phase 3: install missing pages. Every successful leaf is tracked so a
+    // Phase 3: install every page. Every successful leaf is tracked so a
     // later failure can roll back exactly the PTEs created by this transaction.
     let mut installed_pages = Vec::new();
     let mut failure: Option<alloc::string::String> = None;
@@ -2632,10 +2644,6 @@ fn map_mmio_range(
             .page_base()
             .checked_add(index * MMIO_GRANULE)
             .expect("validated MMIO page address overflow");
-        if existing_pages.contains(&page_base) {
-            continue;
-        }
-
         let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
         let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(page_base));
         match unsafe { mapper.map_to(page, frame, flags, frame_allocator) } {
@@ -2725,7 +2733,7 @@ fn map_mmio_range(
         let mut quarantined = false;
         match MMIO_MAPPING_REGISTRY.reserve_unmap(handle) {
             Ok(reservation) => {
-                if rollback_error.is_none() && existing_pages.is_empty() {
+                if rollback_error.is_none() {
                     if let Err(error) = MMIO_MAPPING_REGISTRY.complete_unmap(reservation.clone()) {
                         let quarantine = MMIO_MAPPING_REGISTRY.quarantine_unmap(reservation);
                         quarantined = quarantine.is_ok();
@@ -2881,7 +2889,24 @@ mod mmio_pte_tests {
     }
 
     #[test]
-    fn unmap_preflight_rejects_both_huge_page_sizes() {
+    fn map_preflight_rejects_preexisting_4k_mapping_without_adopting_it() {
+        let state = MmioPteState {
+            physical_page_base: 0x20_0000,
+            writable: true,
+            no_execute: true,
+            pat_index: globus_devices::mmio::MMIO_UC_PAT_INDEX,
+            leaf_level: 3,
+        };
+        assert_eq!(
+            validate_mmio_map_target(Some(state), 0x20_0000),
+            Err(MmioPteError::ExistingMapping)
+        );
+        assert_eq!(validate_mmio_map_target(None, 0x20_0000), Ok(()));
+    }
+
+    #[test]
+    fn map_and_unmap_preflight_reject_both_huge_page_sizes() {
+
         for level in [1, 2] {
             let state = MmioPteState {
                 physical_page_base: 0x20_0000,
@@ -2890,6 +2915,10 @@ mod mmio_pte_tests {
                 pat_index: globus_devices::mmio::MMIO_UC_PAT_INDEX,
                 leaf_level: level,
             };
+            assert_eq!(
+                validate_mmio_map_target(Some(state), 0x20_0000),
+                Err(MmioPteError::UnsupportedHugePage { level })
+            );
             assert_eq!(
                 validate_mmio_unmap_page(state, 0x20_0000),
                 Err(MmioPteError::UnsupportedHugePage { level })
