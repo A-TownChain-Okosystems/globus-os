@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 use globus_devices::block::{BlockDevice, BlockRequest};
 
 const MAGIC: &[u8; 8] = b"ATCRV001";
+const SUPER_MAGIC: &[u8; 8] = b"ATCRVSB1";
 const VERSION: u16 = 1;
 const HEADER_LEN: usize = 28;
 const CHECKSUM_LEN: usize = 4;
@@ -67,6 +68,10 @@ pub enum RevocationStoreError {
     MissingParent,
     LineageCycle,
     Poisoned,
+    NotInitialized,
+    AlreadyInitialized,
+    InvalidSuperblock,
+    InvalidGeometry,
 }
 
 /// Implementations must serialize writers and make successful mutations durable.
@@ -164,25 +169,62 @@ pub struct BlockRevocationStore<D> {
 }
 
 impl<D: BlockDevice> BlockRevocationStore<D> {
+    /// Initializes a previously blank reserved range. Formatting is explicit: open()
+    /// never treats a missing superblock as an empty, valid revocation database.
+    pub fn format(
+        mut device: D,
+        start_lba: u64,
+        capacity: u64,
+    ) -> Result<Self, RevocationStoreError> {
+        validate_region(device.geometry(), start_lba, capacity)?;
+        let size = device.geometry().block_size as usize;
+        let mut existing = vec![0u8; size];
+        device
+            .read(
+                BlockRequest { lba: start_lba, blocks: 1, write: false },
+                &mut existing,
+            )
+            .map_err(|_| RevocationStoreError::Io)?;
+        if existing.iter().any(|byte| *byte != 0) {
+            return Err(RevocationStoreError::AlreadyInitialized);
+        }
+        let mut superblock = vec![0u8; size];
+        encode_superblock(start_lba, capacity, &mut superblock)?;
+        let request = BlockRequest { lba: start_lba, blocks: 1, write: true };
+        device.write(request, &superblock).map_err(|_| RevocationStoreError::Io)?;
+        device.flush().map_err(|_| RevocationStoreError::FlushUnsupported)?;
+        let mut verify = vec![0u8; size];
+        device
+            .read(BlockRequest { write: false, ..request }, &mut verify)
+            .map_err(|_| RevocationStoreError::Io)?;
+        if verify != superblock {
+            return Err(RevocationStoreError::Io);
+        }
+        Self::open(device, start_lba, capacity)
+    }
+
+    /// Opens an initialized store and replays its complete append-only journal.
     pub fn open(
         mut device: D,
         start_lba: u64,
         capacity: u64,
     ) -> Result<Self, RevocationStoreError> {
-        let geometry = device.geometry();
-        if !geometry.valid()
-            || capacity == 0
-            || start_lba
-                .checked_add(capacity)
-                .filter(|end| *end <= geometry.block_count)
-                .is_none()
-            || (geometry.block_size as usize) < HEADER_LEN + CHECKSUM_LEN + 4 * MAX_KEY_FIELD
-        {
-            return Err(RevocationStoreError::InvalidKey);
+        validate_region(device.geometry(), start_lba, capacity)?;
+        let size = device.geometry().block_size as usize;
+        let mut superblock = vec![0u8; size];
+        device
+            .read(
+                BlockRequest { lba: start_lba, blocks: 1, write: false },
+                &mut superblock,
+            )
+            .map_err(|_| RevocationStoreError::Io)?;
+        if superblock.iter().all(|byte| *byte == 0) {
+            return Err(RevocationStoreError::NotInitialized);
         }
+        decode_superblock(&superblock, start_lba, capacity)?;
         let mut store = Self {
             device,
-            start_lba,
+            start_lba: start_lba + 1,
             capacity,
             next_slot: 0,
             next_sequence: 1,
@@ -362,6 +404,83 @@ impl<D: BlockDevice> RevocationStore for BlockRevocationStore<D> {
     }
 }
 
+fn validate_region(
+    geometry: globus_devices::block::BlockGeometry,
+    start_lba: u64,
+    capacity: u64,
+) -> Result<(), RevocationStoreError> {
+    if !geometry.valid()
+        || capacity == 0
+        || start_lba
+            .checked_add(1)
+            .and_then(|first_log| first_log.checked_add(capacity))
+            .filter(|end| *end <= geometry.block_count)
+            .is_none()
+        || (geometry.block_size as usize) < HEADER_LEN + CHECKSUM_LEN + 4 * MAX_KEY_FIELD
+    {
+        return Err(RevocationStoreError::InvalidGeometry);
+    }
+    Ok(())
+}
+
+fn encode_superblock(
+    start_lba: u64,
+    capacity: u64,
+    out: &mut [u8],
+) -> Result<(), RevocationStoreError> {
+    if out.len() < 32 + CHECKSUM_LEN {
+        return Err(RevocationStoreError::InvalidGeometry);
+    }
+    out.fill(0);
+    out[..8].copy_from_slice(SUPER_MAGIC);
+    out[8..10].copy_from_slice(&VERSION.to_le_bytes());
+    out[12..20].copy_from_slice(&start_lba.to_le_bytes());
+    out[20..28].copy_from_slice(&capacity.to_le_bytes());
+    let end = out.len() - CHECKSUM_LEN;
+    let sum = checksum(&out[..end]);
+    out[end..].copy_from_slice(&sum.to_le_bytes());
+    Ok(())
+}
+
+fn decode_superblock(
+    input: &[u8],
+    expected_start: u64,
+    expected_capacity: u64,
+) -> Result<(), RevocationStoreError> {
+    if input.len() < 32 + CHECKSUM_LEN
+        || &input[..8] != SUPER_MAGIC
+        || u16::from_le_bytes([input[8], input[9]]) != VERSION
+        || input[10..12].iter().any(|byte| *byte != 0)
+    {
+        return Err(RevocationStoreError::InvalidSuperblock);
+    }
+    let end = input.len() - CHECKSUM_LEN;
+    let expected_sum = u32::from_le_bytes(
+        input[end..]
+            .try_into()
+            .map_err(|_| RevocationStoreError::InvalidSuperblock)?,
+    );
+    if checksum(&input[..end]) != expected_sum
+        || input[28..end].iter().any(|byte| *byte != 0)
+    {
+        return Err(RevocationStoreError::InvalidSuperblock);
+    }
+    let start = u64::from_le_bytes(
+        input[12..20]
+            .try_into()
+            .map_err(|_| RevocationStoreError::InvalidSuperblock)?,
+    );
+    let capacity = u64::from_le_bytes(
+        input[20..28]
+            .try_into()
+            .map_err(|_| RevocationStoreError::InvalidSuperblock)?,
+    );
+    if start != expected_start || capacity != expected_capacity {
+        return Err(RevocationStoreError::InvalidSuperblock);
+    }
+    Ok(())
+}
+
 fn checksum(bytes: &[u8]) -> u32 {
     let mut value = 0x811c9dc5u32;
     for byte in bytes {
@@ -511,7 +630,7 @@ mod tests {
             block_count: 16,
         })
         .unwrap();
-        let mut store = BlockRevocationStore::open(device, 2, 8).unwrap();
+        let mut store = BlockRevocationStore::format(device, 2, 8).unwrap();
         let root = key("did:a", "root");
         let child = key("did:b", "child");
         store.register_ticket(&root, None).unwrap();
@@ -529,13 +648,13 @@ mod tests {
             block_count: 8,
         })
         .unwrap();
-        let mut store = BlockRevocationStore::open(device, 0, 4).unwrap();
+        let mut store = BlockRevocationStore::format(device, 0, 4).unwrap();
         store.register_ticket(&key("did:a", "root"), None).unwrap();
         let mut device = store.into_device();
         device
             .write(
                 BlockRequest {
-                    lba: 0,
+                    lba: 1,
                     blocks: 1,
                     write: true,
                 },
