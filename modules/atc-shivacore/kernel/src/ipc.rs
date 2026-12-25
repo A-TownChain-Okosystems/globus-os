@@ -381,7 +381,7 @@ mod tests {
             pid(1),
             ch,
             pid(2),
-            Rights::WRITE | Rights::DELEGATE,
+            Rights::WRITE,
         )
         .unwrap();
         ipc.send(&caps, pid(2), ch, b"from p2".to_vec()).unwrap();
@@ -658,7 +658,7 @@ mod tests {
             pid(1),
             ch,
             pid(2),
-            Rights::WRITE | Rights::DELEGATE,
+            Rights::WRITE,
         )
         .unwrap();
         ipc.grant_access(&mut caps, pid(1), ch, pid(3), Rights::READ)

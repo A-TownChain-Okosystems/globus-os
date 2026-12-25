@@ -413,7 +413,7 @@ mod tests {
         ResourceDescriptor {
             resource_type: "MEMORY".to_string(),
             resource_id: 0x1000,
-            rights: Rights::READ | Rights::WRITE | Rights::DELEGATE,
+            rights: Rights::READ | Rights::WRITE | Rights::DELEGATE | Rights::MANAGE | Rights::AUDIT | Rights::SIGN,
         }
     }
 
