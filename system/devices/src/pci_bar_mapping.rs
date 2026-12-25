@@ -220,9 +220,13 @@ impl PciBarMappingRegistry {
         match mmio.reserve_unmap(lease.mapping_handle) {
             Ok(reservation) => Ok(reservation),
             Err(error) => {
-                if mmio.acquire(lease.mapping_handle).is_ok() {
-                    lease.active = true;
+                if mmio.acquire(lease.mapping_handle).is_err() {
+                    // The PCI reservation remains held and the caller no
+                    // longer has a usable lease. Report the failed recovery
+                    // explicitly instead of returning only the first error.
+                    return Err(PciBarMappingError::RollbackFailed);
                 }
+                lease.active = true;
                 Err(PciBarMappingError::Mmio(error))
             }
         }
@@ -266,8 +270,11 @@ impl PciBarMappingRegistry {
         }
         mmio.abort_unmap(reservation)
             .map_err(PciBarMappingError::Mmio)?;
-        mmio.acquire(lease.mapping_handle)
-            .map_err(PciBarMappingError::Mmio)?;
+        if mmio.acquire(lease.mapping_handle).is_err() {
+            // Do not release the PCI aperture: the MMIO record is live but
+            // this lease could not be restored. Keep the inconsistency visible.
+            return Err(PciBarMappingError::RollbackFailed);
+        }
         lease.active = true;
         Ok(())
     }
