@@ -15,6 +15,7 @@ use alloc::vec;
 extern crate alloc;
 
 use alloc::collections::BTreeSet;
+use crate::revocation_store::{InMemoryRevocationStore, RevocationKey, RevocationStore};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -65,6 +66,8 @@ pub enum TicketError {
     MaxOperationsExceeded,
     /// Die Capability ist widerrufen.
     CapabilityRevoked,
+    /// Der dauerhafte Revocation-Speicher ist nicht verfuegbar oder inkonsistent.
+    RevocationStoreFailure,
 }
 
 /// Ressourcen-Deskriktor im Ticket
@@ -241,6 +244,8 @@ pub struct LocalCap {
     pub operations_used: u32,
     /// True, sobald die Capability widerrufen ist.
     pub revoked: bool,
+    /// Vollstaendige signierte Ticket-Abstammung, Root zuerst.
+    pub lineage: Vec<RevocationKey>,
 }
 
 impl LocalCap {
@@ -258,11 +263,17 @@ impl LocalCap {
             issuer_did,
             operations_used: 0,
             revoked: false,
+            lineage: Vec::new(),
         }
     }
 
-    /// Verbraucht eine Operation. Widerruft bei Ueberschreitung.
-    pub fn consume_operation(&mut self) -> Result<(), TicketError> {
+    fn with_lineage(mut self, lineage: Vec<RevocationKey>) -> Self {
+        self.lineage = lineage;
+        self
+    }
+
+    /// Interner Zaehler; externe Aufrufer muessen den Resolver verwenden.
+    fn consume_operation_local(&mut self) -> Result<(), TicketError> {
         if self.revoked {
             return Err(TicketError::CapabilityRevoked);
         }
@@ -311,33 +322,71 @@ impl NonceStore {
 }
 
 /// Remote-Capability-Resolver — laeuft als isolierter Userspace-Dienst
-pub struct RemoteCapabilityResolver {
+pub struct RemoteCapabilityResolver<S = InMemoryRevocationStore> {
     own_did: Did,
     nonces: NonceStore,
-    revoked_nonces: BTreeSet<String>,
-    current_time: f64, // Injektierbar fuer Tests
+    revocation_store: S,
+    current_time: f64,
 }
 
-impl RemoteCapabilityResolver {
-    /// Resolver fuer eine eigene DID mit leerem Nonce-Speicher und fester Ausgangszeit 1.000.000.
+impl RemoteCapabilityResolver<InMemoryRevocationStore> {
+    /// Volatile resolver for tests and explicitly ephemeral use only.
+    /// Production callers must inject BlockRevocationStore via with_store().
     pub fn new(own_did: Did) -> Self {
-        Self {
+        Self::with_store(own_did, InMemoryRevocationStore::new())
+            .expect("in-memory revocation store initialization")
+    }
+}
+
+impl<S: RevocationStore> RemoteCapabilityResolver<S> {
+    /// Creates a resolver with an injected store. BlockRevocationStore::open performs recovery.
+    pub fn with_store(own_did: Did, revocation_store: S) -> Result<Self, TicketError> {
+        Ok(Self {
             own_did,
             nonces: NonceStore::new(),
-            revoked_nonces: BTreeSet::new(),
+            revocation_store,
             current_time: 1_000_000.0,
-        }
+        })
     }
+
+    pub fn into_store(self) -> S { self.revocation_store }
 
     /// Setzt die Zeit, gegen die Fristen geprueft werden.
     pub fn set_time(&mut self, t: f64) {
         self.current_time = t;
     }
 
-    /// Widerruft ein Ticket fuer alle nachfolgenden Einloesungen dieses Resolvers.
-    /// Die Revocation-Liste ist derzeit pro Resolver im Arbeitsspeicher gehalten.
+    /// Legacy nonce-only revocation; deliberately global across issuers.
+    /// Use try_revoke_ticket to observe durable-store failures.
     pub fn revoke_ticket(&mut self, nonce: &str) -> bool {
-        self.revoked_nonces.insert(nonce.to_string())
+        self.try_revoke_ticket(nonce).unwrap_or(false)
+    }
+
+    pub fn try_revoke_ticket(&mut self, nonce: &str) -> Result<bool, TicketError> {
+        let key = RevocationKey::global_nonce(nonce).map_err(|_| TicketError::RevocationStoreFailure)?;
+        self.revocation_store.revoke(&key).map_err(|_| TicketError::RevocationStoreFailure)
+    }
+
+    /// Revokes exactly one issuer-scoped ticket identity.
+    pub fn revoke_ticket_for(&mut self, issuer: &Did, nonce: &str) -> Result<bool, TicketError> {
+        let key = RevocationKey::new(issuer.as_str(), nonce).map_err(|_| TicketError::RevocationStoreFailure)?;
+        self.revocation_store.revoke(&key).map_err(|_| TicketError::RevocationStoreFailure)
+    }
+
+    /// Revalidates a previously derived capability against the durable parent chain.
+    pub fn validate_capability(&self, cap: &LocalCap) -> Result<(), TicketError> {
+        if cap.revoked || cap.lineage.is_empty() { return Err(TicketError::CapabilityRevoked); }
+        let leaf = cap.lineage.last().ok_or(TicketError::CapabilityRevoked)?;
+        if self.revocation_store.is_revoked_in_chain(leaf).map_err(|_| TicketError::RevocationStoreFailure)? {
+            return Err(TicketError::CapabilityRevoked);
+        }
+        Ok(())
+    }
+
+    /// The only supported operation-consumption path; checks every ancestor first.
+    pub fn consume_operation(&self, cap: &mut LocalCap) -> Result<(), TicketError> {
+        self.validate_capability(cap)?;
+        cap.consume_operation_local()
     }
 
     /// Validiert ein eingehendes Ticket vollstaendig und erzeugt eine lokale Capability.
@@ -351,14 +400,14 @@ impl RemoteCapabilityResolver {
         if ticket.parent_ticket_nonce.is_some() {
             return Err(TicketError::ChainBroken);
         }
-        self.resolve_inner::<C>(ticket)
+        self.resolve_inner::<C>(ticket, None)
     }
 
-    /// Interner Einloesepfad. Nur resolve_chain darf ein Kindticket nach
-    /// vollstaendiger Kettenpruefung an diesen Pfad uebergeben.
+    /// Interner Einloesepfad. Kettenaufrufer uebergeben die persistierte Abstammung.
     fn resolve_inner<C: CryptoProvider>(
         &mut self,
         ticket: &RemoteCapabilityTicket,
+        lineage: Option<Vec<RevocationKey>>,
     ) -> Result<LocalCap, TicketError> {
         // 1. Signatur pruefen
         if !C::verify(
@@ -378,15 +427,27 @@ impl RemoteCapabilityResolver {
             return Err(TicketError::NonDelegableRights);
         }
 
-        // 3. Widerruf vor jeder lokalen Capability-Erzeugung pruefen.
-        if self.revoked_nonces.contains(&ticket.nonce) {
-            return Err(TicketError::Revoked);
-        }
-        // 4. Subject pruefen
+        // 3. Subject und Ticketidentitaet pruefen.
         if ticket.subject_did != self.own_did {
             return Err(TicketError::WrongSubject);
         }
-        // 5. Replay-Schutz
+        let key = RevocationKey::new(ticket.issuer_did.as_str(), &ticket.nonce)
+            .map_err(|_| TicketError::RevocationStoreFailure)?;
+        let lineage = match lineage {
+            Some(keys) => keys,
+            None => {
+                self.revocation_store.register_ticket(&key, None)
+                    .map_err(|_| TicketError::RevocationStoreFailure)?;
+                vec![key.clone()]
+            }
+        };
+        let leaf = lineage.last().ok_or(TicketError::ChainBroken)?;
+        if self.revocation_store.is_revoked_in_chain(leaf)
+            .map_err(|_| TicketError::RevocationStoreFailure)?
+        {
+            return Err(TicketError::Revoked);
+        }
+        // 4. Replay-Schutz
         if !self.nonces.check_and_record(&ticket.nonce) {
             return Err(TicketError::Replay);
         }
@@ -407,7 +468,7 @@ impl RemoteCapabilityResolver {
             ticket.resource.clone(),
             ticket.constraints.clone(),
             ticket.issuer_did.clone(),
-        ))
+        ).with_lineage(lineage))
     }
 
     /// Mehrstufige Delegation (Bob -> Charlie -> Alice).
@@ -431,13 +492,10 @@ impl RemoteCapabilityResolver {
             }
         }
 
-        // 2. Rechtebits und Widerruf aller Kettenglieder pruefen.
+        // 2. Rechtebits und Zeit-/Constraint-Grundlagen aller Kettenglieder pruefen.
         for ticket in chain {
             Rights::try_from_bits(ticket.resource.rights.bits())
                 .map_err(|_| TicketError::InvalidRights)?;
-            if self.revoked_nonces.contains(&ticket.nonce) {
-                return Err(TicketError::Revoked);
-            }
             if !ticket.constraints.deadline_unix.is_finite()
                 || ticket.constraints.deadline_unix < 0.0
             {
@@ -529,13 +587,29 @@ impl RemoteCapabilityResolver {
             return Err(TicketError::ConstraintsTooStrict);
         }
 
-        // Parent-Tickets sind nach einer erfolgreichen Delegation verbraucht.
+        // Abstammung dauerhaft registrieren, bevor eine lokale Capability entsteht.
+        let mut lineage: Vec<RevocationKey> = Vec::with_capacity(chain.len());
+        for (index, ticket) in chain.iter().enumerate() {
+            let key = RevocationKey::new(ticket.issuer_did.as_str(), &ticket.nonce)
+                .map_err(|_| TicketError::RevocationStoreFailure)?;
+            let parent = if index == 0 { None } else { lineage.get(index - 1) };
+            self.revocation_store.register_ticket(&key, parent)
+                .map_err(|_| TicketError::RevocationStoreFailure)?;
+            if self.revocation_store.is_revoked_in_chain(&key)
+                .map_err(|_| TicketError::RevocationStoreFailure)?
+            {
+                return Err(TicketError::Revoked);
+            }
+            lineage.push(key);
+        }
+
+        // Parent-Tickets sind nach erfolgreicher, persistierter Delegation verbraucht.
         for ticket in &chain[..chain.len() - 1] {
             self.nonces.check_and_record(&ticket.nonce);
         }
 
-        // 6. Letztes Ticket einloesen (zeichnet dessen Nonce ebenfalls auf).
-        self.resolve_inner::<C>(final_ticket)
+        // Das letzte Ticket traegt die vollstaendige Abstammung in die LocalCap.
+        self.resolve_inner::<C>(final_ticket, Some(lineage))
     }
 }
 
@@ -907,25 +981,25 @@ mod tests {
 
     #[test]
     fn test_local_cap_consumption() {
-        let mut cap = LocalCap::new(
-            "rct-test".to_string(),
-            make_resource(),
-            make_constraints(3, 2_000_000.0),
-            alice().did().clone(),
-        );
+        let alice = alice();
+        let bob = bob();
+        let mut resolver = RemoteCapabilityResolver::new(bob.did().clone());
+        let ticket = issue_ticket(&alice, bob.did().clone(), make_resource(),
+            make_constraints(3, 2_000_000.0), None, "nonce-consume".to_string());
+        let mut cap = resolver.resolve::<SoftwareSigner>(&ticket).unwrap();
 
-        assert!(cap.consume_operation().is_ok());
+        assert!(resolver.consume_operation(&mut cap).is_ok());
         assert_eq!(cap.operations_used, 1);
-        assert!(cap.consume_operation().is_ok());
+        assert!(resolver.consume_operation(&mut cap).is_ok());
         assert_eq!(cap.operations_used, 2);
-        assert!(cap.consume_operation().is_ok());
+        assert!(resolver.consume_operation(&mut cap).is_ok());
         assert_eq!(cap.operations_used, 3);
         // 4. Operation: ueberschritten
-        let result = cap.consume_operation();
+        let result = resolver.consume_operation(&mut cap);
         assert_eq!(result, Err(TicketError::MaxOperationsExceeded));
         assert!(cap.revoked);
         // Nach Widerruf: weitere Operationen blockiert
-        let result = cap.consume_operation();
+        let result = resolver.consume_operation(&mut cap);
         assert_eq!(result, Err(TicketError::CapabilityRevoked));
     }
 
