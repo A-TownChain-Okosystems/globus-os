@@ -924,7 +924,7 @@ mod tests {
             block_count: 32,
         })
         .unwrap();
-        let store = BlockRevocationStore::open(device, 4, 20).unwrap();
+        let store = BlockRevocationStore::format(device, 4, 20).unwrap();
         let mut resolver =
             RemoteCapabilityResolver::with_store(charlie.did().clone(), store).unwrap();
 
