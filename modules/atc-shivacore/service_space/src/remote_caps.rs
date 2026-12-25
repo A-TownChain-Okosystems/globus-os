@@ -1241,19 +1241,12 @@ mod tests {
         let bob = bob();
         let charlie = charlie();
         let mut resolver = RemoteCapabilityResolver::new(charlie.did().clone());
+        // The parent needs DELEGATE for the chain, but must not request SIGN:
+        // SIGN issuance is rejected before a ticket can be constructed.
         let parent = issue_ticket(
             &alice,
             bob.did().clone(),
-            ResourceDescriptor {
-                resource_type: "MEMORY".to_string(),
-                resource_id: 0x1000,
-                rights: Rights::READ
-                    | Rights::WRITE
-                    | Rights::DELEGATE
-                    | Rights::MANAGE
-                    | Rights::AUDIT
-                    | Rights::SIGN,
-            },
+            make_delegating_resource(),
             make_constraints(10, 2_000_000.0),
             None,
             "s4-parent".to_string(),
@@ -1262,7 +1255,6 @@ mod tests {
             Rights::DELEGATE,
             Rights::MANAGE,
             Rights::AUDIT,
-            Rights::SIGN,
         ]
         .into_iter()
         .enumerate()
@@ -1284,6 +1276,21 @@ mod tests {
                 Err(TicketError::NonDelegableRights)
             );
         }
+
+        // SIGN is denied at issuance, not later during chain resolution.
+        let sign_result = try_issue_ticket(
+            &bob,
+            charlie.did().clone(),
+            ResourceDescriptor {
+                resource_type: "MEMORY".to_string(),
+                resource_id: 0x1000,
+                rights: Rights::READ | Rights::SIGN,
+            },
+            make_constraints(5, 1_500_000.0),
+            Some("s4-parent".to_string()),
+            "s4-child-sign".to_string(),
+        );
+        assert_eq!(sign_result, Err(TicketError::NonDelegableRights));
     }
 
     #[test]
