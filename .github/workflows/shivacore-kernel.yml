@@ -66,7 +66,7 @@ jobs:
         env:
           RUSTFLAGS: '-C target-cpu=x86-64 --cfg curve25519_dalek_backend="serial" --cfg chacha20_force_soft'
         run: |
-          cargo +nightly build -p shivacore --release \
+          cargo +nightly build -p shivacore --profile kernel \
             --target x86_64-unknown-none \
             --features x86-boot
 
@@ -92,7 +92,7 @@ jobs:
           # Der Boot-Builder ist kein Workspace-Mitglied mehr (Nightly-Zwang
           # des bootloader-Crates). Er wird in seinem Verzeichnis gebaut.
           ( cd modules/atc-shivacore/boot && cargo +nightly run --release -- \
-            "$GITHUB_WORKSPACE/target/x86_64-unknown-none/release/shivacore" \
+            "$GITHUB_WORKSPACE/target/x86_64-unknown-none/kernel/shivacore" \
             "$GITHUB_WORKSPACE/target/boot-images" \
             "init=$GITHUB_WORKSPACE/modules/atc-shivacore/init_program/target/x86_64-unknown-none/release/shivacore-init" )
 
@@ -173,6 +173,13 @@ jobs:
           fi
           if ! grep -q "ShivaCore: CPU HAL compatibility check OK." target/shivacore-qemu-${{ matrix.cpu }}.log; then
             echo "CPU HAL compatibility gate did not pass."
+            exit 1
+          fi
+          early_line=$(grep -nF "ShivaCore: EARLY-FRAMEBUFFER initialisiert; ACPI-Pruefung folgt." "$log" | head -n 1 | cut -d: -f1 || true)
+          acpi_line=$(grep -nF "ShivaCore: ACPI RSDP/root/table checksums validated; tables=" "$log" | head -n 1 | cut -d: -f1 || true)
+          if [[ -z "$early_line" || -z "$acpi_line" || "$early_line" -ge "$acpi_line" ]]; then
+            echo "Early framebuffer marker must precede ACPI validation."
+            cat "$log"
             exit 1
           fi
 
@@ -299,6 +306,7 @@ jobs:
           fi
           for expected in \
             "ShivaCore: CPU HAL compatibility check OK." \
+            "ShivaCore: EARLY-FRAMEBUFFER initialisiert; ACPI-Pruefung folgt." \
             "ShivaCore: ACPI RSDP/root/table checksums validated; tables=" \
             "ShivaCore: KernelState::boot() -> Done." \
             "ShivaCore: USER-001 mapped PID=1000" \
@@ -320,6 +328,13 @@ jobs:
               exit 1
             fi
           done
+          early_line=$(grep -nF "ShivaCore: EARLY-FRAMEBUFFER initialisiert; ACPI-Pruefung folgt." "$log" | head -n 1 | cut -d: -f1 || true)
+          acpi_line=$(grep -nF "ShivaCore: ACPI RSDP/root/table checksums validated; tables=" "$log" | head -n 1 | cut -d: -f1 || true)
+          if [[ -z "$early_line" || -z "$acpi_line" || "$early_line" -ge "$acpi_line" ]]; then
+            echo "UEFI early framebuffer marker must precede ACPI validation."
+            cat "$log"
+            exit 1
+          fi
           if [ "$status" -ne 0 ] && [ "$status" -ne 124 ]; then
             echo "UEFI QEMU exited unexpectedly with status $status."
             exit "$status"
