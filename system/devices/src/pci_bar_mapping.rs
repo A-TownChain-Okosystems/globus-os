@@ -108,7 +108,10 @@ impl PciBarMappingRegistry {
         let registry_id = NEXT_REGISTRY_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| PciBarMappingError::RegistryIdExhausted)?;
-        Ok(Self { resources, registry_id })
+        Ok(Self {
+            resources,
+            registry_id,
+        })
     }
 
     fn validate_lease_owner(&self, lease: &PciBarMappingLease) -> Result<(), PciBarMappingError> {
@@ -435,14 +438,16 @@ mod tests {
         let mut registry = PciBarMappingRegistry::from_acpi_resources(&ranges).unwrap();
         let mmio = SynchronizedMmioMappingRegistry::new();
 
-        assert!(registry
-            .register(
-                &mmio,
-                OWNER,
-                bar(0, 0x9000_0000, 0x1000),
-                MmioCachePolicy::Uncacheable,
-            )
-            .is_ok());
+        assert!(
+            registry
+                .register(
+                    &mmio,
+                    OWNER,
+                    bar(0, 0x9000_0000, 0x1000),
+                    MmioCachePolicy::Uncacheable,
+                )
+                .is_ok()
+        );
         assert!(matches!(
             registry.register(
                 &mmio,
@@ -450,7 +455,9 @@ mod tests {
                 bar(0, 0x8000_0000, 0x2000),
                 MmioCachePolicy::Uncacheable,
             ),
-            Err(PciBarMappingError::Resource(PciResourceError::OutsideWindow))
+            Err(PciBarMappingError::Resource(
+                PciResourceError::OutsideWindow
+            ))
         ));
         assert_eq!(registry.reservation_count(), 1);
     }
