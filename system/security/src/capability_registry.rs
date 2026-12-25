@@ -63,7 +63,8 @@ impl CapabilityRegistry {
         };
         !object.revoked
             && object.object_id == object_id
-            && (object.right == requested || object.right == Right::Admin)
+            && object.right == requested
+            && object.right != Right::Admin
     }
 
     /// Retrieves a reference to a capability object by its capability.
@@ -84,6 +85,16 @@ mod tests {
         assert!(r.revoke(c));
         assert!(!r.authorize(c, 42, Right::Write));
     }
+    #[test]
+    fn legacy_admin_grant_never_authorizes_other_rights() {
+        let mut r = CapabilityRegistry::new();
+        let c = Capability(9);
+        assert!(r.grant(c, 42, Right::Admin));
+        assert!(!r.authorize(c, 42, Right::Read));
+        assert!(!r.authorize(c, 42, Right::Write));
+        assert!(!r.authorize(c, 42, Right::Sign));
+    }
+
     #[test]
     fn object_binding_is_enforced() {
         let mut r = CapabilityRegistry::new();
