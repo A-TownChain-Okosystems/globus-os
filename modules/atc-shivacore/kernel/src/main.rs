@@ -2906,7 +2906,6 @@ mod mmio_pte_tests {
 
     #[test]
     fn map_and_unmap_preflight_reject_both_huge_page_sizes() {
-
         for level in [1, 2] {
             let state = MmioPteState {
                 physical_page_base: 0x20_0000,
