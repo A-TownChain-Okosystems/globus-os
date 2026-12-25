@@ -100,7 +100,7 @@ impl IpcSubsystem {
         let sender_rights = Rights::try_from_bits(sender_rights.bits())?;
         let receiver_rights = Rights::try_from_bits(receiver_rights.bits())?;
         if !sender_rights.has(Rights::WRITE) || !receiver_rights.has(Rights::READ) {
-            return Err(crate::capability::RightsError::UnknownBits);
+            return Err(crate::capability::RightsError::MissingRequiredRight);
         }
         let id = ChannelId(self.next_channel_id.fetch_add(1, Ordering::SeqCst));
         let resource_id = id.0;
@@ -381,7 +381,7 @@ mod tests {
             pid(1),
             ch,
             pid(2),
-            Rights::WRITE | Rights::DELEGATE,
+            Rights::WRITE,
         )
         .unwrap();
         ipc.send(&caps, pid(2), ch, b"from p2".to_vec()).unwrap();
@@ -515,13 +515,13 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel_with_rights(&mut caps, pid(1), 16, Rights::WRITE | Rights::DELEGATE, Rights::READ | Rights::DELEGATE).unwrap();
         ipc.grant_access(
             &mut caps,
             pid(1),
             ch,
             pid(2),
-            Rights::WRITE | Rights::DELEGATE,
+            Rights::WRITE,
         )
         .unwrap();
 
@@ -550,7 +550,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel_with_rights(&mut caps, pid(1), 16, Rights::WRITE | Rights::DELEGATE, Rights::READ | Rights::DELEGATE).unwrap();
         ipc.grant_access(&mut caps, pid(1), ch, pid(3), Rights::READ)
             .unwrap();
 
@@ -583,7 +583,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel_with_rights(&mut caps, pid(1), 16, Rights::WRITE | Rights::DELEGATE, Rights::READ | Rights::DELEGATE).unwrap();
 
         // pid(1) delegiert nur READ an pid(2)
         ipc.grant_access(&mut caps, pid(1), ch, pid(2), Rights::READ)
@@ -614,14 +614,13 @@ mod tests {
                 pid(1),
                 ch,
                 pid(2),
-                Rights::WRITE | Rights::DELEGATE,
+                Rights::WRITE,
             )
             .unwrap();
 
-        // Bob delegiert nur WRITE an Charlie (Attenuation)
-        let charlie_cap = caps
-            .delegate(pid(2), bob_cap, pid(3), Rights::WRITE)
-            .unwrap();
+        // Subdelegation ist nach S-4 nicht erlaubt.
+        let subdelegation = caps.delegate(pid(2), bob_cap, pid(3), Rights::WRITE);
+        assert_eq!(subdelegation, Err(CapabilityError::NoDelegateRight));
 
         // Charlie kann senden
         assert!(

@@ -343,7 +343,7 @@ mod tests {
 
         // p1 delegiert READ an p2
         let p1_mem_cap = pm.cap_ids_for(p1)[0];
-        pm.delegate_capability(p1, p1_mem_cap, p2, Rights::READ | Rights::DELEGATE)
+        pm.delegate_capability(p1, p1_mem_cap, p2, Rights::READ)
             .unwrap();
         assert!(pm.check_capability(p2, ResourceType::Memory, p1.0 as u64, Rights::READ));
 

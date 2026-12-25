@@ -49,6 +49,10 @@ pub enum TicketError {
     EmptyChain,
     /// Ein Ticket enthaelt unbekannte Capability-Rechtebits.
     InvalidRights,
+    /// Der Eltern-Capability fehlt das Recht zur Delegation.
+    NoDelegateRight,
+    /// Das angefragte Kindrecht ist nach S-4 nicht delegierbar.
+    NonDelegableRights,
     /// Die Zahl erlaubter Operationen ist erreicht; die Capability wird dabei widerrufen.
     MaxOperationsExceeded,
     /// Die Capability ist widerrufen.
@@ -348,9 +352,19 @@ impl RemoteCapabilityResolver {
             {
                 return Err(TicketError::ResourceMismatch);
             }
-            // Rechte erweitert (Attenuation-Verletzung)
+            // Rechte erweitert (I-1).
             if (child.resource.rights.0 & !parent.resource.rights.0) != 0 {
                 return Err(TicketError::ChainRightsExpanded);
+            }
+            // Delegation setzt DELEGATE im Eltern-Ticket voraus.
+            if !parent.resource.rights.has(Rights::DELEGATE) {
+                return Err(TicketError::NoDelegateRight);
+            }
+            // S-4/I-2/I-6/I-7: keine automatische Subdelegation,
+            // MANAGE/AUDIT nicht delegierbar, SIGN ohne Policy gesperrt.
+            let forbidden = Rights::DELEGATE | Rights::MANAGE | Rights::AUDIT | Rights::SIGN;
+            if (child.resource.rights.0 & forbidden.0) != 0 {
+                return Err(TicketError::NonDelegableRights);
             }
             // max_operations erweitert
             if child.constraints.max_operations > parent.constraints.max_operations {
@@ -695,6 +709,38 @@ mod tests {
     }
 
     #[test]
+    fn test_chain_rejects_non_delegable_child_rights() {
+        let alice = alice();
+        let bob = bob();
+        let charlie = charlie();
+        let mut resolver = RemoteCapabilityResolver::new(charlie.did().clone());
+        let parent = issue_ticket(
+            &alice, bob.did().clone(), make_resource(),
+            make_constraints(10, 2_000_000.0), None, "s4-parent".to_string(),
+        );
+        for (index, forbidden) in [
+            Rights::DELEGATE, Rights::MANAGE, Rights::AUDIT, Rights::SIGN,
+        ].into_iter().enumerate() {
+            let child = issue_ticket(
+                &bob,
+                charlie.did().clone(),
+                ResourceDescriptor {
+                    resource_type: "MEMORY".to_string(),
+                    resource_id: 0x1000,
+                    rights: Rights::READ | forbidden,
+                },
+                make_constraints(5, 1_500_000.0),
+                Some("s4-parent".to_string()),
+                format!("s4-child-{index}"),
+            );
+            assert_eq!(
+                resolver.resolve_chain::<SoftwareSigner>(&[parent.clone(), child]),
+                Err(TicketError::NonDelegableRights)
+            );
+        }
+    }
+
+    #[test]
     fn test_chain_ops_expansion_rejected() {
         let alice = alice();
         let bob = bob();
@@ -819,7 +865,7 @@ mod tests {
     }
 
     #[test]
-    fn test_three_hop_delegation() {
+    fn test_three_hop_delegation_is_rejected_without_subdelegation_right() {
         // Alice -> Bob -> Charlie -> Dave (3-Hop Kette)
         let alice = alice();
         let bob = bob();
@@ -864,9 +910,10 @@ mod tests {
         );
 
         let chain = vec![t1, t2, t3];
-        let cap = resolver.resolve_chain::<SoftwareSigner>(&chain).unwrap();
-        assert_eq!(cap.constraints.max_operations, 10);
-        assert_eq!(cap.resource.rights, Rights::READ);
+        assert_eq!(
+            resolver.resolve_chain::<SoftwareSigner>(&chain),
+            Err(TicketError::NoDelegateRight)
+        );
     }
 }
 
