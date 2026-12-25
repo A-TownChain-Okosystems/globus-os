@@ -1,8 +1,8 @@
 //! Isolated device-service registry and hardware contracts.
 //!
-//! no_std ab 07.11.2026: Diese Schicht ist ein Vertrag, kein Dienst. Der
+//! `no_std` ab 07.11.2026: Diese Schicht ist ein Vertrag, kein Dienst. Der
 //! Service Space (no_std) haengt daran, und ein std-Crate haette ihn vom
-//! Bare-Metal-Ziel ausgeschlossen (can't find crate for std). Tests duerfen
+//! Bare-Metal-Ziel ausgeschlossen (`can't find crate for std`). Tests duerfen
 //! weiter std benutzen.
 #![cfg_attr(not(test), no_std)]
 
@@ -12,6 +12,8 @@ use alloc::string::String;
 
 /// ACPI-Tabellen und ihre Pruefsummen.
 pub mod acpi;
+/// Validated resource descriptors returned by evaluated ACPI _CRS methods.
+pub mod acpi_resources;
 /// Umleitungstabelle des IO-APIC.
 pub mod apic;
 /// Blockgeraete, Geometrie und Auftraege.
@@ -34,6 +36,10 @@ pub mod interrupt;
 pub mod iommu;
 /// Einheitlicher Vertrag fuer Geraeteregister.
 pub mod mmio;
+/// Checked MMIO OperationRegion access with registry-backed lifetime leases.
+pub mod mmio_operation_region;
+/// Registry and lifecycle contract for physical MMIO mappings.
+pub mod mmio_registry;
 /// Message-Signalled Interrupts.
 pub mod msi;
 /// NVMe-Kommandos und Queues.
@@ -46,6 +52,8 @@ pub mod nvme_driver;
 pub mod nvme_mmio;
 /// PCI-Konfigurationsraum und Geraeteerkennung.
 pub mod pci;
+/// Validated PCI BAR reservation and MMIO mapping lifecycle.
+pub mod pci_bar_mapping;
 /// Groessenermittlung einer BAR ueber den Konfigurationsvertrag.
 pub mod pci_bar_probe;
 /// PCI Capability-Listen und read-only Parsing.

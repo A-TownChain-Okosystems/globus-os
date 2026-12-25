@@ -17,6 +17,7 @@
 
 use alloc::vec::Vec;
 
+use crate::acpi_resources::{ResourceKind, ResourceRange};
 use crate::pci::{BarKind, PciAddress, PciBar, validate_bar};
 
 /// Kennung einer Reservierung.
@@ -69,13 +70,31 @@ pub enum PciResourceError {
     UnknownReservation,
     /// Der Kennungsraum ist erschoepft; es wird nichts mehr reserviert.
     IdSpaceExhausted,
+    /// Kein geeignetes ACPI-Producer-Memory-Fenster vorhanden.
+    NoApertures,
+    /// Ein Aperture ist leer oder arithmetisch ungueltig.
+    InvalidAperture,
+    /// Zwei bereitgestellte Apertures ueberlappen.
+    OverlappingAperture,
 }
 
-/// Verwaltet die BAR-Regionen eines Geraeteadressraums.
+/// Ein einzelnes, inklusives PCI-Adressfenster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PciAperture {
+    /// Erste vom Host-Bridge-Fenster bereitgestellte Adresse.
+    pub start: u64,
+    /// Letzte vom Host-Bridge-Fenster bereitgestellte Adresse (inklusiv).
+    pub end_inclusive: u64,
+    /// Originale ACPI Type-Specific Flags, falls aus _CRS abgeleitet.
+    pub type_specific_flags: Option<u8>,
+    /// Originale ACPI Extended Type-Specific Attributes, falls vorhanden.
+    pub type_specific_attributes: Option<u64>,
+}
+
+/// Verwaltet BAR-Regionen innerhalb validierter PCI-Host-Bridge-Fenster.
 #[derive(Debug, Clone)]
 pub struct PciResourceManager {
-    start: u64,
-    end: u64,
+    apertures: Vec<PciAperture>,
     reservations: Vec<Reservation>,
     next_id: u64,
 }
@@ -89,17 +108,106 @@ impl PciResourceManager {
         if start >= end {
             return Err(PciResourceError::OutsideWindow);
         }
+        Self::from_apertures(&[(start, end - 1)])
+    }
+
+    /// Konstruiert aus mehreren disjunkten inklusiven Fenstern.
+    /// Überlappende Fenster werden abgewiesen, nicht stillschweigend vereinigt.
+    pub fn from_apertures(windows: &[(u64, u64)]) -> Result<Self, PciResourceError> {
+        if windows.is_empty() {
+            return Err(PciResourceError::NoApertures);
+        }
+        let apertures = windows
+            .iter()
+            .map(|(start, end_inclusive)| PciAperture {
+                start: *start,
+                end_inclusive: *end_inclusive,
+                type_specific_flags: None,
+                type_specific_attributes: None,
+            })
+            .collect();
+        Self::from_aperture_records(apertures)
+    }
+
+    fn from_aperture_records(mut apertures: Vec<PciAperture>) -> Result<Self, PciResourceError> {
+        if apertures.is_empty() {
+            return Err(PciResourceError::NoApertures);
+        }
+        if apertures.iter().any(|a| a.start > a.end_inclusive) {
+            return Err(PciResourceError::InvalidAperture);
+        }
+        apertures.sort_by_key(|a| a.start);
+        if apertures
+            .windows(2)
+            .any(|pair| pair[1].start <= pair[0].end_inclusive)
+        {
+            return Err(PciResourceError::OverlappingAperture);
+        }
         Ok(Self {
-            start,
-            end,
+            apertures,
             reservations: Vec::new(),
             next_id: 0,
         })
     }
 
-    /// Der verwaltete Adressbereich als `(start, end)`.
+    /// Konstruiert aus dem _CRS-Ressourcentemplate einer PCI-Host-Bridge.
+    /// Explizite Extended-Descriptor-Consumer werden ausgeschlossen. Bei
+    /// Word/DWord/QWord-Deskriptoren ist das Producer-Bit laut ACPI 6.6
+    /// ignoriert; diese Address-Space-Deskriptoren gelten im Root-Bridge-_CRS
+    /// als Aperture. Legacy Memory24/Memory32-Deskriptoren bleiben ausgeschlossen.
+    pub fn from_acpi_resources(ranges: &[ResourceRange]) -> Result<Self, PciResourceError> {
+        let mut apertures = Vec::new();
+        for range in ranges.iter().filter(|range| {
+            if range.kind != ResourceKind::Memory {
+                return false;
+            }
+            match range.producer {
+                Some(producer) => producer,
+                None => {
+                    // Legacy Word/DWord/QWord descriptors have no producer bit.
+                    // Their Memory-to-I/O translation flag must be clear and
+                    // reserved type-specific bits must remain zero.
+                    range.general_flags.is_some()
+                        && range
+                            .type_specific_flags
+                            .is_some_and(|flags| flags & 0xE0 == 0)
+                }
+            }
+        }) {
+            let start = range
+                .translated_start()
+                .map_err(|_| PciResourceError::InvalidAperture)?;
+            let end = range
+                .translated_end()
+                .map_err(|_| PciResourceError::InvalidAperture)?;
+            apertures.push(PciAperture {
+                start,
+                end_inclusive: end,
+                type_specific_flags: range.type_specific_flags,
+                type_specific_attributes: range.type_specific_attributes,
+            });
+        }
+        Self::from_aperture_records(apertures)
+    }
+
+    /// Die einzelnen validierten Fenster, aufsteigend nach Startadresse.
+    pub fn apertures(&self) -> &[PciAperture] {
+        &self.apertures
+    }
+
+    /// Kompatibilitätsansicht als umschließendes halboffenes Fenster.
+    /// Diese Bounding-Box ist diagnostisch; Reservierungen prüfen weiterhin
+    /// jedes einzelne Aperture und dürfen keine Lücke überspannen.
     pub fn window(&self) -> (u64, u64) {
-        (self.start, self.end)
+        let first = self
+            .apertures
+            .first()
+            .expect("manager always has an aperture");
+        let last = self
+            .apertures
+            .last()
+            .expect("manager always has an aperture");
+        (first.start, last.end_inclusive.saturating_add(1))
     }
 
     /// Alle Reservierungen, aufsteigend nach Startadresse.
@@ -134,7 +242,12 @@ impl PciResourceManager {
             .base
             .checked_add(bar.size)
             .ok_or(PciResourceError::InvalidBar)?;
-        if bar.base < self.start || end > self.end {
+        let last = end - 1;
+        if !self
+            .apertures
+            .iter()
+            .any(|aperture| bar.base >= aperture.start && last <= aperture.end_inclusive)
+        {
             return Err(PciResourceError::OutsideWindow);
         }
         let slots = if bar.kind == BarKind::Memory64 { 2 } else { 1 };
@@ -432,6 +545,136 @@ mod tests {
         assert_eq!(
             manager().reserve(owner(1, 0), bar(0, BarKind::Memory32, WINDOW_START, 0x1000)),
             Ok(ReservationId(0))
+        );
+    }
+
+    #[test]
+    fn disjoint_apertures_accept_bars_only_inside_one_complete_window() {
+        let mut m =
+            PciResourceManager::from_apertures(&[(0x8000, 0x8fff), (0x9000, 0x9fff)]).unwrap();
+
+        assert!(
+            m.reserve(owner(1, 0), bar(0, BarKind::Memory32, 0x9000, 0x1000))
+                .is_ok()
+        );
+        assert_eq!(
+            m.reserve(owner(2, 0), bar(0, BarKind::Memory32, 0x8000, 0x2000)),
+            Err(PciResourceError::OutsideWindow)
+        );
+        assert_eq!(
+            m.reserve(owner(3, 0), bar(0, BarKind::Memory32, 0xa000, 0x1000)),
+            Err(PciResourceError::OutsideWindow)
+        );
+    }
+
+    #[test]
+    fn overlapping_or_empty_aperture_sets_are_rejected() {
+        assert_eq!(
+            PciResourceManager::from_apertures(&[]).err(),
+            Some(PciResourceError::NoApertures)
+        );
+        assert_eq!(
+            PciResourceManager::from_apertures(&[(0x8000, 0x8fff), (0x8f00, 0x9fff)]).err(),
+            Some(PciResourceError::OverlappingAperture)
+        );
+        assert_eq!(
+            PciResourceManager::from_apertures(&[(0x9000, 0x8fff)]).err(),
+            Some(PciResourceError::InvalidAperture)
+        );
+    }
+
+    #[test]
+    fn acpi_constructor_uses_explicit_producers_and_legacy_address_windows() {
+        let range = |kind, producer, start| ResourceRange {
+            kind,
+            minimum: start,
+            maximum: start + 0xfff,
+            translation_offset: 0,
+            length: 0x1000,
+            general_flags: Some(0),
+            type_specific_flags: Some(0),
+            producer,
+            type_specific_attributes: None,
+        };
+        let ranges = [
+            range(ResourceKind::Memory, Some(true), 0x8000),
+            range(ResourceKind::Memory, Some(false), 0xa000),
+            range(ResourceKind::Memory, None, 0xc000),
+            range(ResourceKind::Io, Some(true), 0xe000),
+        ];
+        let m = PciResourceManager::from_acpi_resources(&ranges).unwrap();
+        assert_eq!(
+            m.apertures(),
+            &[
+                PciAperture {
+                    start: 0x8000,
+                    end_inclusive: 0x8fff,
+                    type_specific_flags: Some(0),
+                    type_specific_attributes: None,
+                },
+                PciAperture {
+                    start: 0xc000,
+                    end_inclusive: 0xcfff,
+                    type_specific_flags: Some(0),
+                    type_specific_attributes: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn extended_acpi_attributes_survive_aperture_construction() {
+        let range = ResourceRange {
+            kind: ResourceKind::Memory,
+            minimum: 0x8000,
+            maximum: 0x8fff,
+            translation_offset: 0,
+            length: 0x1000,
+            general_flags: Some(0),
+            type_specific_flags: Some(0),
+            producer: Some(true),
+            type_specific_attributes: Some(0x3),
+        };
+        let manager = PciResourceManager::from_acpi_resources(&[range]).unwrap();
+        assert_eq!(manager.apertures()[0].type_specific_flags, Some(0));
+        assert_eq!(manager.apertures()[0].type_specific_attributes, Some(0x3));
+    }
+
+    #[test]
+    fn legacy_memory_to_io_translation_is_not_a_pci_mmio_aperture() {
+        let translated = ResourceRange {
+            kind: ResourceKind::Memory,
+            minimum: 0x8000,
+            maximum: 0x8fff,
+            translation_offset: 0,
+            length: 0x1000,
+            general_flags: Some(0),
+            type_specific_flags: Some(0x20),
+            producer: None,
+            type_specific_attributes: None,
+        };
+        assert_eq!(
+            PciResourceManager::from_acpi_resources(&[translated]).err(),
+            Some(PciResourceError::NoApertures)
+        );
+    }
+
+    #[test]
+    fn acpi_constructor_rejects_missing_explicit_producer_apertures() {
+        let consumer = ResourceRange {
+            kind: ResourceKind::Memory,
+            minimum: 0x8000,
+            maximum: 0x8fff,
+            translation_offset: 0,
+            length: 0x1000,
+            general_flags: Some(1),
+            type_specific_flags: Some(0),
+            producer: Some(false),
+            type_specific_attributes: None,
+        };
+        assert_eq!(
+            PciResourceManager::from_acpi_resources(&[consumer]).err(),
+            Some(PciResourceError::NoApertures)
         );
     }
 

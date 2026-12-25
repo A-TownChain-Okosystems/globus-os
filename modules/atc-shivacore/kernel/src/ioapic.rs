@@ -100,7 +100,10 @@ impl RedirectionEntry {
 /// Registerzugriff auf ein gemapptes IOAPIC-MMIO-Fenster. Volatil, weil die
 /// Hardware die Werte hinter dem Rücken des Compilers ändert.
 pub struct MappedRegisters {
-    base: *mut u32,
+    // Store the virtual address as an integer so the register accessor can be
+    // owned by the kernel's synchronized controller registry. The mapping
+    // lease must outlive this value.
+    base: usize,
 }
 
 impl MappedRegisters {
@@ -108,17 +111,21 @@ impl MappedRegisters {
     /// `base` muss auf ein gemapptes IOAPIC-Fenster zeigen (mindestens bis
     /// Byte-Offset 0x10, also Index 4).
     pub unsafe fn new(base: *mut u32) -> Self {
-        Self { base }
+        Self {
+            base: base as usize,
+        }
     }
 }
 
 impl IoApicRegisters for MappedRegisters {
     fn read(&self, register: u32) -> u32 {
-        unsafe { core::ptr::read_volatile(self.base.add((register / 4) as usize)) }
+        unsafe { core::ptr::read_volatile((self.base as *mut u32).add((register / 4) as usize)) }
     }
 
     fn write(&mut self, register: u32, value: u32) {
-        unsafe { core::ptr::write_volatile(self.base.add((register / 4) as usize), value) }
+        unsafe {
+            core::ptr::write_volatile((self.base as *mut u32).add((register / 4) as usize), value)
+        }
     }
 }
 
@@ -168,6 +175,14 @@ impl<M: IoApicRegisters> IoApic<M> {
         self.max_entries
     }
 
+    /// Returns whether this controller owns the supplied global system interrupt.
+    pub fn handles_gsi(&self, gsi: u32) -> bool {
+        match gsi.checked_sub(self.gsi_base) {
+            Some(index) => index < self.max_entries,
+            None => false,
+        }
+    }
+
     /// Untere GSI, die dieser IOAPIC bedient.
     pub fn gsi_base(&self) -> u32 {
         self.gsi_base
@@ -211,9 +226,19 @@ impl<M: IoApicRegisters> IoApic<M> {
     ) -> Result<RedirectionEntry, IoApicError> {
         let index = self.entry_index(gsi)?;
         let low_register = IOREDTBL_BASE + index * 2;
+        let high_register = low_register + 1;
         let (low, high) = entry.encode();
+
+        // A redirection entry is 64-bit wide but the IOAPIC exposes two
+        // independently written 32-bit registers. Mask the route before
+        // changing its destination or delivery fields, then publish the high
+        // half, and only finally publish the requested low half (which may
+        // unmask it). Writing the requested low half first could deliver an
+        // interrupt using a mixture of old and new routing fields.
+        let current_low = self.read_register(low_register);
+        self.write_register(low_register, current_low | MASK_BIT);
+        self.write_register(high_register, high);
         self.write_register(low_register, low);
-        self.write_register(low_register + 1, high);
         self.redirection_entry(gsi)
     }
 
@@ -274,6 +299,15 @@ mod ioapic_tests {
                 self.regs.insert(self.selected, value);
             }
         }
+    }
+
+    #[test]
+    fn gsi_range_is_checked_without_underflow_or_overflow() {
+        let apic = IoApic::new(FakeIoApic::new(), 32);
+        assert!(!apic.handles_gsi(31));
+        assert!(apic.handles_gsi(32));
+        assert!(apic.handles_gsi(35));
+        assert!(!apic.handles_gsi(36));
     }
 
     #[test]
@@ -345,10 +379,18 @@ mod ioapic_tests {
         assert_eq!(read_back.vector, 0x50);
         assert!(read_back.masked);
 
-        // Eintrag 2 liegt bei 0x14/0x15.
-        let written: alloc::vec::Vec<u32> = apic.registers.writes.iter().map(|w| w.0).collect();
-        assert!(written.contains(&(IOREDTBL_BASE + 4)), "Low-Register 0x14");
-        assert!(written.contains(&(IOREDTBL_BASE + 5)), "High-Register 0x15");
+        // Eintrag 2 liegt bei 0x14/0x15. Der Schreibpfad muss zuerst
+        // maskieren, dann das Ziel (High) setzen und zuletzt Low publizieren.
+        let writes = &apic.registers.writes;
+        let tail = &writes[writes.len() - 3..];
+        assert_eq!(tail[0].0, IOREDTBL_BASE + 4);
+        assert_ne!(tail[0].1 & MASK_BIT, 0, "Route wird zuerst maskiert");
+        assert_eq!(tail[1], (IOREDTBL_BASE + 5, 0), "High-Haelfte danach");
+        assert_eq!(
+            tail[2],
+            (IOREDTBL_BASE + 4, wanted.encode().0),
+            "Low-Haelfte zuletzt"
+        );
     }
 
     #[test]

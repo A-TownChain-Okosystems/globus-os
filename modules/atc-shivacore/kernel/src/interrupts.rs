@@ -6,6 +6,7 @@
 
 use crate::gdt;
 use crate::serial_println;
+use alloc::vec::Vec;
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use lazy_static::lazy_static;
@@ -49,6 +50,127 @@ lazy_static! {
     /// auch zum ersten Mal initialisiert), danach greift nur der IRQ-Pfad zu.
     static ref DEVICE_ROUTES: Mutex<shivacore::irq_routing::IrqRouting> =
         Mutex::new(shivacore::irq_routing::IrqRouting::new());
+
+    /// IOAPIC controllers and their permanent MMIO leases. The lease is kept
+    /// for the entire lifetime of every route that can reach the controller.
+    static ref IOAPIC_CONTROLLERS: Mutex<Vec<InstalledIoApic>> =
+        Mutex::new(Vec::new());
+}
+
+/// One IOAPIC controller whose MMIO mapping is pinned by the registry.
+struct InstalledIoApic {
+    controller: shivacore::ioapic::IoApic<shivacore::ioapic::MappedRegisters>,
+    _mapping_handle: globus_devices::mmio_registry::MmioMappingHandle,
+}
+
+/// Installs an IOAPIC after its MMIO mapping has been registered and leased.
+/// Overlapping GSI ranges are rejected so a vector can resolve to exactly one
+/// physical controller.
+pub fn install_ioapic_controller(
+    controller: shivacore::ioapic::IoApic<shivacore::ioapic::MappedRegisters>,
+    mapping_handle: globus_devices::mmio_registry::MmioMappingHandle,
+) -> Result<(), &'static str> {
+    if mapping_handle.id() == 0 {
+        return Err("IOAPIC mapping handle is invalid");
+    }
+    let start = controller.gsi_base();
+    let end = start
+        .checked_add(controller.max_entries())
+        .ok_or("IOAPIC GSI range overflows")?;
+    let mut controllers = IOAPIC_CONTROLLERS.lock();
+    for installed in controllers.iter() {
+        let other_start = installed.controller.gsi_base();
+        let other_end = other_start
+            .checked_add(installed.controller.max_entries())
+            .ok_or("registered IOAPIC GSI range overflows")?;
+        if start < other_end && other_start < end {
+            return Err("IOAPIC GSI range overlaps an installed controller");
+        }
+    }
+    controllers.push(InstalledIoApic {
+        controller,
+        _mapping_handle: mapping_handle,
+    });
+    Ok(())
+}
+
+/// Programs a route through the controller registry, never through a
+/// temporary local MMIO object.
+pub fn set_ioapic_redirection_entry(
+    gsi: u32,
+    entry: shivacore::ioapic::RedirectionEntry,
+) -> Result<shivacore::ioapic::RedirectionEntry, shivacore::ioapic::IoApicError> {
+    let mut controllers = IOAPIC_CONTROLLERS.lock();
+    let installed = controllers
+        .iter_mut()
+        .find(|installed| installed.controller.handles_gsi(gsi))
+        .ok_or(shivacore::ioapic::IoApicError::GsiOutOfRange)?;
+    installed.controller.set_redirection_entry(gsi, entry)
+}
+
+/// Masks an external interrupt at its IOAPIC GSI redirection entry.
+fn mask_ioapic_gsi(gsi: u32) -> Result<(), shivacore::apic::ApicError> {
+    let mut controllers = IOAPIC_CONTROLLERS.lock();
+    let installed = controllers
+        .iter_mut()
+        .find(|installed| installed.controller.handles_gsi(gsi))
+        .ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
+    installed
+        .controller
+        .mask(gsi)
+        .map(|_| ())
+        .map_err(|_| shivacore::apic::ApicError::UnsupportedMasking)
+}
+
+/// Unmasks an external interrupt at its IOAPIC GSI redirection entry.
+fn unmask_ioapic_gsi(gsi: u32) -> Result<(), shivacore::apic::ApicError> {
+    let mut controllers = IOAPIC_CONTROLLERS.lock();
+    let installed = controllers
+        .iter_mut()
+        .find(|installed| installed.controller.handles_gsi(gsi))
+        .ok_or(shivacore::apic::ApicError::UnsupportedMasking)?;
+    installed
+        .controller
+        .unmask(gsi)
+        .map(|_| ())
+        .map_err(|_| shivacore::apic::ApicError::UnsupportedMasking)
+}
+
+/// Number of successful IOAPIC GSI mask operations.
+pub static GSI_MASK_SUCCESSES: AtomicU64 = AtomicU64::new(0);
+/// Number of successful IOAPIC GSI unmask operations.
+pub static GSI_UNMASK_SUCCESSES: AtomicU64 = AtomicU64::new(0);
+/// Number of failed IOAPIC GSI mask operations.
+pub static GSI_MASK_FAILURES: AtomicU64 = AtomicU64::new(0);
+/// Number of failed IOAPIC GSI unmask operations.
+pub static GSI_UNMASK_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// Masks the IOAPIC redirection entry associated with a routed LAPIC vector.
+/// The vector is only a software dispatch identifier; the hardware mask is
+/// always applied to the route's GSI. Updates the corresponding operation counter.
+pub fn mask_routed_vector(vector: u8) -> Result<(), shivacore::apic::ApicError> {
+    let result = line_for_vector(vector)
+        .ok_or(shivacore::apic::ApicError::UnsupportedMasking)
+        .and_then(|route| mask_ioapic_gsi(route.gsi));
+    if result.is_ok() {
+        GSI_MASK_SUCCESSES.fetch_add(1, Ordering::Relaxed);
+    } else {
+        GSI_MASK_FAILURES.fetch_add(1, Ordering::Relaxed);
+    }
+    result
+}
+
+/// Unmasks the IOAPIC redirection entry associated with a routed LAPIC vector.
+pub fn unmask_routed_vector(vector: u8) -> Result<(), shivacore::apic::ApicError> {
+    let result = line_for_vector(vector)
+        .ok_or(shivacore::apic::ApicError::UnsupportedMasking)
+        .and_then(|route| unmask_ioapic_gsi(route.gsi));
+    if result.is_ok() {
+        GSI_UNMASK_SUCCESSES.fetch_add(1, Ordering::Relaxed);
+    } else {
+        GSI_UNMASK_FAILURES.fetch_add(1, Ordering::Relaxed);
+    }
+    result
 }
 
 /// Traegt eine Line mit vorgegebenem Vektor ein (Timer, dessen Vektor im IDT steht).
@@ -92,22 +214,14 @@ impl shivacore::irq_bridge::IrqMasking for KernelMasking {
         if !(32..=255).contains(&vector) {
             return Err(shivacore::apic::ApicError::ReservedVector);
         }
-        if shivacore::apic::mask_interrupt_vector(vector as u8) {
-            Ok(())
-        } else {
-            Err(shivacore::apic::ApicError::ReservedVector)
-        }
+        mask_routed_vector(vector as u8)
     }
 
     fn unmask_vector(&mut self, vector: u32) -> Result<(), shivacore::apic::ApicError> {
         if !(32..=255).contains(&vector) {
             return Err(shivacore::apic::ApicError::ReservedVector);
         }
-        if shivacore::apic::unmask_interrupt_vector(vector as u8) {
-            Ok(())
-        } else {
-            Err(shivacore::apic::ApicError::ReservedVector)
-        }
+        unmask_routed_vector(vector as u8)
     }
 }
 
@@ -1569,7 +1683,7 @@ extern "C" fn timer_trap_rust(frame: &mut UserTrapFrame) {
     // Freigabe passiert im ACK (acknowledge_timer_irq). Ein Trigger waehrend
     // der Bearbeitung bleibt im IOAPIC liegen statt zu verschachteln.
     if shivacore::apic::acknowledges_via_apic() {
-        shivacore::apic::mask_interrupt_vector(TIMER_VECTOR);
+        let _ = mask_routed_vector(TIMER_VECTOR);
     }
     // Ein Hardware-Tick -> genau ein MonotonicTime-Schritt.
     // try_lock: faellt das Gate gerade in einem Syscall, wird der Tick
@@ -1825,7 +1939,7 @@ fn acknowledge_timer_irq() {
     if shivacore::apic::acknowledges_via_apic() {
         shivacore::apic::acknowledge_interrupt();
         // Freigabe ist Teil des ACK, nicht ein spaeterer Schritt.
-        shivacore::apic::unmask_interrupt_vector(TIMER_VECTOR);
+        let _ = unmask_routed_vector(TIMER_VECTOR);
     } else {
         unsafe {
             PICS.lock()
@@ -2252,7 +2366,7 @@ extern "x86-interrupt" fn keyboard_interrupt_handler_at_device_vector(
             None => false,
         };
         if !through_bridge {
-            shivacore::apic::mask_interrupt_vector(KEYBOARD_VECTOR);
+            let _ = mask_routed_vector(KEYBOARD_VECTOR);
             release = true;
             DIRECT_FALLBACKS.fetch_add(1, Ordering::Relaxed);
         }
@@ -2289,15 +2403,52 @@ extern "x86-interrupt" fn keyboard_interrupt_handler_at_device_vector(
                 acked = bridge.ack(&cap, vector).is_ok();
             }
             if !acked {
-                shivacore::apic::unmask_interrupt_vector(KEYBOARD_VECTOR);
+                let _ = unmask_routed_vector(KEYBOARD_VECTOR);
                 DIRECT_FALLBACKS.fetch_add(1, Ordering::Relaxed);
             }
         } else if release {
-            shivacore::apic::unmask_interrupt_vector(KEYBOARD_VECTOR);
+            let _ = unmask_routed_vector(KEYBOARD_VECTOR);
         }
     } else {
         unsafe {
             PICS.lock().notify_end_of_interrupt(KEYBOARD_VECTOR);
         }
+    }
+}
+
+/// GSI bridge regression tests. IOAPIC register semantics are tested in the
+/// architecture driver; these tests prove the kernel vector-to-GSI handoff.
+#[cfg(test)]
+mod ioapic_gsi_bridge_tests {
+    use super::*;
+
+    #[test]
+    fn routed_vector_resolves_to_gsi_and_missing_controller_fails_closed() {
+        let route = fix_route(0xFE, 0xF000, 0xE0).expect("unique test route");
+        assert_eq!(route.gsi, 0xF000);
+        assert_eq!(
+            line_for_vector(0xE0).map(|resolved| resolved.gsi),
+            Some(0xF000)
+        );
+        assert_eq!(
+            mask_routed_vector(0xE0),
+            Err(shivacore::apic::ApicError::UnsupportedMasking)
+        );
+        assert_eq!(
+            unmask_routed_vector(0xE0),
+            Err(shivacore::apic::ApicError::UnsupportedMasking)
+        );
+    }
+
+    #[test]
+    fn unknown_vector_cannot_reach_an_ioapic_gsi() {
+        assert_eq!(
+            mask_routed_vector(0xE1),
+            Err(shivacore::apic::ApicError::UnsupportedMasking)
+        );
+        assert_eq!(
+            unmask_routed_vector(0xE1),
+            Err(shivacore::apic::ApicError::UnsupportedMasking)
+        );
     }
 }

@@ -6,12 +6,16 @@ on:
     paths:
       - "modules/atc-shivacore/kernel/**"
       - "modules/atc-shivacore/boot/**"
+      - "system/devices/**"
+      - "scripts/qemu_boot.sh"
       - "Cargo.toml"
       - ".github/workflows/shivacore-kernel.yml"
   pull_request:
     paths:
       - "modules/atc-shivacore/kernel/**"
       - "modules/atc-shivacore/boot/**"
+      - "system/devices/**"
+      - "scripts/qemu_boot.sh"
       - "Cargo.toml"
       - ".github/workflows/shivacore-kernel.yml"
   workflow_dispatch:
@@ -233,6 +237,26 @@ jobs:
             echo "Canonical KernelState::boot() was not reached from kernel_main."
             exit 1
           fi
+          # GOS-MMIO-001 / GOS-IRQ-001: assert the real registry-backed LAPIC
+          # access and the vector -> GSI -> IOAPIC mask/EOI/unmask path.
+          for expected in \
+            "ShivaCore: LAPIC OperationRegion lease/read OK" \
+            "ShivaCore: Bestaetigung laeuft ueber den Local APIC" \
+            "ShivaCore: IOAPIC GSI regression:"; do
+            if ! grep -Fq "$expected" "target/shivacore-qemu-${{ matrix.cpu }}.log"; then
+              echo "BIOS MMIO/IOAPIC acceptance marker missing: $expected"
+              cat "target/shivacore-qemu-${{ matrix.cpu }}.log"
+              exit 1
+            fi
+          done
+          gsi_line="$(grep 'IOAPIC GSI regression:' "target/shivacore-qemu-${{ matrix.cpu }}.log" | tail -n 1)"
+          gsi_masks="$(sed -n 's/.* masks=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+          gsi_unmasks="$(sed -n 's/.* unmasks=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+          gsi_failures="$(sed -n 's/.* failures=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+          [[ "${gsi_masks:-0}" -ge 40 && "${gsi_unmasks:-0}" -ge 40 && "${gsi_failures:-1}" -eq 0 ]] || {
+            echo "BIOS IOAPIC GSI regression failed: $gsi_line"
+            exit 1
+          }
           if [ "$status" -ne 0 ] && [ "$status" -ne 124 ]; then
             echo "QEMU exited unexpectedly with status $status."
             exit "$status"
@@ -320,6 +344,24 @@ jobs:
               exit 1
             fi
           done
+          for expected in \
+            "ShivaCore: LAPIC OperationRegion lease/read OK" \
+            "ShivaCore: Bestaetigung laeuft ueber den Local APIC" \
+            "ShivaCore: IOAPIC GSI regression:"; do
+            if ! grep -Fq "$expected" "$log"; then
+              echo "UEFI MMIO/IOAPIC acceptance marker missing: $expected"
+              cat "$log"
+              exit 1
+            fi
+          done
+          gsi_line="$(grep 'IOAPIC GSI regression:' "$log" | tail -n 1)"
+          gsi_masks="$(sed -n 's/.* masks=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+          gsi_unmasks="$(sed -n 's/.* unmasks=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+          gsi_failures="$(sed -n 's/.* failures=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+          [[ "${gsi_masks:-0}" -ge 40 && "${gsi_unmasks:-0}" -ge 40 && "${gsi_failures:-1}" -eq 0 ]] || {
+            echo "UEFI IOAPIC GSI regression failed: $gsi_line"
+            exit 1
+          }
           if [ "$status" -ne 0 ] && [ "$status" -ne 124 ]; then
             echo "UEFI QEMU exited unexpectedly with status $status."
             exit "$status"
@@ -342,9 +384,17 @@ jobs:
           set -u
           mkdir -p target/boot-evidence
           ACPI_GUEST_VALIDATION=RESIDUAL_NOT_ASSERTED
+          MMIO_REGISTRY_VALIDATION=RESIDUAL_NOT_ASSERTED
+          IOAPIC_GSI_VALIDATION=RESIDUAL_NOT_ASSERTED
           if [[ "$BIOS_SMOKE_OUTCOME" == "success" && "$UEFI_SMOKE_OUTCOME" == "success" ]]; then
             # Both boot smoke gates require the ACPI table-validation marker.
             ACPI_GUEST_VALIDATION=PASS
+          fi
+          if grep -Fq "LAPIC OperationRegion lease/read OK" "target/shivacore-qemu-${{ matrix.cpu }}.log"             && grep -Fq "LAPIC OperationRegion lease/read OK" "target/shivacore-uefi-${{ matrix.cpu }}.log"; then
+            MMIO_REGISTRY_VALIDATION=PASS
+          fi
+          if grep -Eq 'IOAPIC GSI regression: ticks=[0-9]+ masks=([4-9][0-9]|[1-9][0-9]{2,}) unmasks=([4-9][0-9]|[1-9][0-9]{2,}) failures=0' "target/shivacore-qemu-${{ matrix.cpu }}.log"             && grep -Eq 'IOAPIC GSI regression: ticks=[0-9]+ masks=([4-9][0-9]|[1-9][0-9]{2,}) unmasks=([4-9][0-9]|[1-9][0-9]{2,}) failures=0' "target/shivacore-uefi-${{ matrix.cpu }}.log"; then
+            IOAPIC_GSI_VALIDATION=PASS
           fi
           manifest="target/boot-evidence/manifest-${{ matrix.cpu }}.txt"
           {
@@ -370,6 +420,8 @@ jobs:
             echo "uefi_qemu_exit_code=$UEFI_QEMU_EXIT_CODE"
             echo "secure_boot_status=RESIDUAL_NOT_ASSERTED"
             echo "acpi_guest_validation=$ACPI_GUEST_VALIDATION"
+            echo "mmio_registry_validation=$MMIO_REGISTRY_VALIDATION"
+            echo "ioapic_gsi_validation=$IOAPIC_GSI_VALIDATION"
             echo "bare_metal_status=NOT_TESTED_BY_QEMU"
             echo "artifact_sha256_begin"
             for artifact in \

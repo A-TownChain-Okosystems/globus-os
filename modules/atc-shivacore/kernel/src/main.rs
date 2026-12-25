@@ -14,6 +14,7 @@
 
 extern crate alloc;
 
+mod acpi_memory;
 mod allocator;
 mod framebuffer;
 mod gdt;
@@ -21,6 +22,7 @@ mod hal;
 mod identity_gate;
 mod interrupts;
 mod memory;
+mod mmio_operation_region;
 mod serial;
 /// Diensteverwaltung: dieselbe Instanz wie in der Bibliothek, hier fuer den
 /// Kernel-Start noetig, weil der Exit-Pfad im Binaerbaum liegt.
@@ -45,6 +47,10 @@ pub static BOOTLOADER_CONFIG: BootloaderConfig = {
     config.mappings.physical_memory = Some(Mapping::Dynamic);
     config
 };
+
+/// One canonical registry owns all kernel MMIO mapping lifetimes.
+static MMIO_MAPPING_REGISTRY: globus_devices::mmio_registry::SynchronizedMmioMappingRegistry =
+    globus_devices::mmio_registry::SynchronizedMmioMappingRegistry::new();
 
 entry_point!(kernel_main, config = &BOOTLOADER_CONFIG);
 
@@ -82,6 +88,9 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         panic!("ShivaCore: CPU lacks required x86-64 boot features (SSE2/NX/APIC)");
     }
     serial_println!("ShivaCore: CPU HAL compatibility check OK.");
+    // PAT/MTRR are validated before the first device MMIO mapping. The backend
+    // uses PAT entry 3 (UC) and rejects WC until its range semantics are proven.
+    let mmio_cache_flags = validate_mmio_cache_configuration();
 
     let phys_mem_offset_raw = boot_info
         .physical_memory_offset
@@ -128,10 +137,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 summary.unknown_entries
             );
 
-            // Wie viele CPUs sind aktiv? Die Frame-Freigabe prueft das, weil
-            // ohne IPI-Shootdown niemand beweisen kann, dass ein anderer
-            // Prozessor den Adressraum nicht mehr benutzt.
-            crate::interrupts::set_online_cpus(summary.processors_enabled as usize);
+            // MADT "processors_enabled" beschreibt Firmware-Topology, nicht
+            // bereits gestartete APs. Der aktive Kernel hat noch keinen INIT/SIPI-
+            // Startup-Pfad; daher ist bis zur AP-Online-Bestaetigung nur der BSP
+            // tatsaechlich online. Reclaim/Unmap muessen reale Online-CPUs zaehlen.
+            crate::interrupts::set_online_cpus(1);
+            serial_println!(
+                "ShivaCore: SMP topology: firmware-enabled={} actual-online=1 (BSP; AP startup pending).",
+                summary.processors_enabled
+            );
             if summary.local_apic_address == 0 {
                 shivacore::apic::LAPIC_DEFAULT_BASE
             } else {
@@ -264,13 +278,54 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     // SC-006 REQ-03: Die LAPIC-Registerschicht an das MMIO-Fenster anbinden.
     // Ohne diesen Schritt blieb `apic.rs` folgenlos.
-    let lapic_address = map_mmio_page(&mut mapper, &mut frame_allocator, lapic_base);
+    let lapic_window = map_mmio_range(
+        &mut mapper,
+        &mut frame_allocator,
+        phys_mem_offset,
+        boot_cr3_frame.start_address().as_u64(),
+        lapic_base,
+        0x1000,
+        mmio_cache_flags,
+    )
+    .unwrap_or_else(|error| panic!("LAPIC MMIO map transaction failed: {:?}", error));
+    MMIO_MAPPING_REGISTRY
+        .acquire(lapic_window.handle)
+        .unwrap_or_else(|error| panic!("LAPIC MMIO lease failed: {:?}", error));
+    // The LAPIC remains permanently leased while interrupt/EOI paths can use it.
+    let lapic_address = lapic_window.address;
     let mut lapic = unsafe {
         shivacore::apic::LocalApic::new(shivacore::apic::MappedRegisters::new(
             lapic_address.as_u64() as *mut u32,
         ))
     };
     let spurious = lapic.enable();
+    // Exercise the same registry-bound, width-checked path that the AML
+    // OperationRegion Handler will use. LAPIC ID is read-only; the temporary
+    // lease must pin the mapping until this access object has been dropped.
+    // SAFETY: map_mmio_range installed and validated this identity-mapped
+    // UC window; its registry handle is live and the permanent LAPIC lease
+    // remains held for the complete interrupt-controller lifetime.
+    let lapic_operation_region = unsafe {
+        mmio_operation_region::from_registered_mapping(
+            &MMIO_MAPPING_REGISTRY,
+            lapic_window.handle,
+            lapic_window.address.as_u64(),
+            lapic_window.address,
+            lapic_window.size,
+        )
+    }
+    .unwrap_or_else(|error| panic!("LAPIC OperationRegion creation failed: {:?}", error));
+    let lapic_id_register = lapic_operation_region
+        .read(
+            0x20,
+            globus_devices::mmio_operation_region::MmioOperationWidth::Dword,
+        )
+        .unwrap_or_else(|error| panic!("LAPIC OperationRegion read failed: {:?}", error));
+    drop(lapic_operation_region);
+    serial_println!(
+        "ShivaCore: LAPIC OperationRegion lease/read OK (ID register=0x{:08X}).",
+        lapic_id_register
+    );
     serial_println!(
         "ShivaCore: LAPIC aktiv (id={}, spurious=0x{:X}).",
         lapic.id(),
@@ -326,20 +381,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     } else {
         serial_println!("ShivaCore: Adressraum-Selbsttest uebersprungen (kein Frame frei)");
     }
-    let probe_vector = 0x40u32;
-    lapic
-        .mask(probe_vector)
-        .expect("LAPIC-Maske fehlgeschlagen");
-    let masked = lapic.is_masked(probe_vector).unwrap_or(false);
-    lapic
-        .unmask(probe_vector)
-        .expect("LAPIC-Freigabe fehlgeschlagen");
-    let released = !lapic.is_masked(probe_vector).unwrap_or(true);
     serial_println!(
-        "ShivaCore: LAPIC-Maskentest Vektor 0x{:X}: maskiert={} freigegeben={}",
-        probe_vector,
-        masked,
-        released
+        "ShivaCore: LAPIC vector masking unsupported; external IRQ masking must use IOAPIC GSI entries."
     );
 
     // SC-006 REQ-09: Selbsttest der DMA-Autorisierung. Der Test laeuft durch
@@ -680,8 +723,22 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 "ShivaCore: IOAPIC-Mapping base=0x{:X} startet.",
                 info.address
             );
-            let ioapic_base =
-                map_mmio_page(&mut mapper, &mut frame_allocator, u64::from(info.address));
+            let ioapic_window = map_mmio_range(
+                &mut mapper,
+                &mut frame_allocator,
+                phys_mem_offset,
+                boot_cr3_frame.start_address().as_u64(),
+                u64::from(info.address),
+                0x1000,
+                mmio_cache_flags,
+            )
+            .unwrap_or_else(|error| panic!("IOAPIC MMIO map transaction failed: {:?}", error));
+            MMIO_MAPPING_REGISTRY
+                .acquire(ioapic_window.handle)
+                .unwrap_or_else(|error| panic!("IOAPIC MMIO lease failed: {:?}", error));
+            // The IOAPIC remains leased for as long as programmed routes can
+            // deliver interrupts through its redirection table.
+            let ioapic_base = ioapic_window.address;
             serial_println!(
                 "ShivaCore: IOAPIC-Fenster bei 0x{:X}.",
                 ioapic_base.as_u64()
@@ -692,13 +749,19 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 },
                 info.gsi_base,
             );
+            let ioapic_id = ioapic.id();
+            let ioapic_version = ioapic.version();
+            let ioapic_gsi_base = ioapic.gsi_base();
+            let ioapic_entries = ioapic.max_entries();
             serial_println!(
                 "ShivaCore: IOAPIC id={} version=0x{:X} gsi_base={} entries={}",
-                ioapic.id(),
-                ioapic.version(),
-                ioapic.gsi_base(),
-                ioapic.max_entries()
+                ioapic_id,
+                ioapic_version,
+                ioapic_gsi_base,
+                ioapic_entries
             );
+            crate::interrupts::install_ioapic_controller(ioapic, ioapic_window.handle)
+                .unwrap_or_else(|error| panic!("IOAPIC controller install failed: {}", error));
 
             // IRQ 0 (PIT) auf seine GSI abbilden: die MADT-Overrides entscheiden,
             // nicht die Annahme GSI == IRQ.
@@ -737,7 +800,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 }
             );
             let entry = shivacore::ioapic::RedirectionEntry::fixed(timer_vector, lapic.id());
-            match ioapic.set_redirection_entry(timer_gsi, entry) {
+            match crate::interrupts::set_ioapic_redirection_entry(timer_gsi, entry) {
                 Ok(read_back) => {
                     serial_println!(
                         "ShivaCore: IOAPIC GSI {} -> Vektor 0x{:X} programmiert (maskiert={}, Ruecklesung={})",
@@ -798,7 +861,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                     let mut keyboard_entry =
                         shivacore::ioapic::RedirectionEntry::fixed(route.vector, lapic.id());
                     keyboard_entry.masked = false;
-                    match ioapic.set_redirection_entry(route.gsi, keyboard_entry) {
+                    match crate::interrupts::set_ioapic_redirection_entry(route.gsi, keyboard_entry)
+                    {
                         Ok(read_back) => {
                             serial_println!(
                                 "ShivaCore: Tastatur auf IOAPIC: GSI {} -> Vektor {:#X}, maskiert={}",
@@ -840,13 +904,20 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 crate::interrupts::PICS.lock().write_masks(0xFF, 0xFF);
             }
             serial_println!("ShivaCore: PIC maskiert (0xFF/0xFF), nur noch ein Zustellweg.");
-            shivacore::apic::switch_acknowledge_to_apic(lapic_base);
+            // SAFETY: the LAPIC mapping is identity-mapped and its permanent
+            // registry lease was acquired before the interrupt route is enabled.
+            unsafe {
+                shivacore::apic::switch_acknowledge_to_apic(
+                    lapic_address.as_u64(),
+                    lapic_window.handle,
+                );
+            }
             serial_println!("ShivaCore: Bestaetigung laeuft ueber den Local APIC (EOI 0x0B0).");
 
             let mut armed = entry;
             armed.vector = timer_route.vector;
             armed.masked = false;
-            match ioapic.set_redirection_entry(timer_gsi, armed) {
+            match crate::interrupts::set_ioapic_redirection_entry(timer_gsi, armed) {
                 Ok(read_back) => {
                     serial_println!(
                         "ShivaCore: Zustellung auf IOAPIC umgestellt: GSI {} -> Vektor 0x{:X}, maskiert={}",
@@ -863,18 +934,30 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                     );
                 }
             }
-            let (masks_before, unmasks_before) = shivacore::apic::mask_unmask_counts();
+            let masks_before =
+                crate::interrupts::GSI_MASK_SUCCESSES.load(core::sync::atomic::Ordering::Acquire);
+            let unmasks_before =
+                crate::interrupts::GSI_UNMASK_SUCCESSES.load(core::sync::atomic::Ordering::Acquire);
+            let failures_before = crate::interrupts::GSI_MASK_FAILURES
+                .load(core::sync::atomic::Ordering::Acquire)
+                + crate::interrupts::GSI_UNMASK_FAILURES
+                    .load(core::sync::atomic::Ordering::Acquire);
             let apic_probe = measure_ticks(PROBE_TICKS);
             let apic_delta = apic_probe.map(|(tsc, _)| tsc);
-            // Ab hier ist der IOAPIC der Zustellweg: die Sperren und
-            // Freigaben dieses Fensters zeigen, ob der Handler wirklich
-            // maskiert und erst im ACK freigibt.
-            let (masks_after, unmasks_after) = shivacore::apic::mask_unmask_counts();
+            let masks_after =
+                crate::interrupts::GSI_MASK_SUCCESSES.load(core::sync::atomic::Ordering::Acquire);
+            let unmasks_after =
+                crate::interrupts::GSI_UNMASK_SUCCESSES.load(core::sync::atomic::Ordering::Acquire);
+            let failures_after = crate::interrupts::GSI_MASK_FAILURES
+                .load(core::sync::atomic::Ordering::Acquire)
+                + crate::interrupts::GSI_UNMASK_FAILURES
+                    .load(core::sync::atomic::Ordering::Acquire);
             serial_println!(
-                "ShivaCore: IRQ-Pfad: {} Ticks ueber IOAPIC, {} Sperren, {} Freigaben",
+                "ShivaCore: IOAPIC GSI regression: ticks={} masks={} unmasks={} failures={}",
+                PROBE_TICKS,
                 masks_after.saturating_sub(masks_before),
-                masks_after.saturating_sub(masks_before),
-                unmasks_after.saturating_sub(unmasks_before)
+                unmasks_after.saturating_sub(unmasks_before),
+                failures_after.saturating_sub(failures_before)
             );
             let apic_rate = tsc_per_second.and_then(|tsc| measure_tick_rate(PROBE_TICKS, tsc));
             match (pic_delta, apic_delta) {
@@ -1707,6 +1790,11 @@ fn validate_acpi_boot_tables(
     boot_info: &BootInfo,
     physical_memory_offset: u64,
 ) -> Result<(usize, Option<shivacore::madt::MadtSummary>, Option<u64>), &'static str> {
+    let physical_memory = crate::acpi_memory::AcpiPhysicalMemory::new(
+        physical_memory_offset,
+        &boot_info.memory_regions,
+    )
+    .map_err(|_| "invalid ACPI physical-memory direct-map configuration")?;
     const RSDP_V1_LEN: usize = 20;
     const RSDP_V2_MIN_LEN: usize = 36;
     const MAX_RSDP_LEN: usize = 4096;
@@ -1717,7 +1805,9 @@ fn validate_acpi_boot_tables(
         .rsdp_addr
         .into_option()
         .ok_or("bootloader did not provide an RSDP address")?;
-    let rsdp_v1 = read_physical(boot_info, physical_memory_offset, rsdp_address, RSDP_V1_LEN)?;
+    let rsdp_v1 = physical_memory
+        .read(rsdp_address, RSDP_V1_LEN)
+        .map_err(|_| "RSDP physical read rejected")?;
     if &rsdp_v1[0..8] != b"RSD PTR " {
         return Err("invalid RSDP signature");
     }
@@ -1727,18 +1817,17 @@ fn validate_acpi_boot_tables(
 
     let revision = rsdp_v1[15];
     let (root_address, root_signature) = if revision >= 2 {
-        let prefix = read_physical(
-            boot_info,
-            physical_memory_offset,
-            rsdp_address,
-            RSDP_V2_MIN_LEN,
-        )?;
+        let prefix = physical_memory
+            .read(rsdp_address, RSDP_V2_MIN_LEN)
+            .map_err(|_| "RSDP v2 prefix read rejected")?;
         let rsdp_length =
             u32::from_le_bytes([prefix[20], prefix[21], prefix[22], prefix[23]]) as usize;
         if !(RSDP_V2_MIN_LEN..=MAX_RSDP_LEN).contains(&rsdp_length) {
             return Err("RSDP extended length is outside supported bounds");
         }
-        let extended = read_physical(boot_info, physical_memory_offset, rsdp_address, rsdp_length)?;
+        let extended = physical_memory
+            .read(rsdp_address, rsdp_length)
+            .map_err(|_| "RSDP v2 read rejected")?;
         if !acpi_checksum_valid(extended) {
             return Err("invalid RSDP extended checksum");
         }
@@ -1767,17 +1856,16 @@ fn validate_acpi_boot_tables(
     if root_address == 0 {
         return Err("RSDP contains a null root-table address");
     }
-    let root_header = read_physical(
-        boot_info,
-        physical_memory_offset,
-        root_address,
-        SDT_HEADER_LEN,
-    )?;
+    let root_header = physical_memory
+        .read(root_address, SDT_HEADER_LEN)
+        .map_err(|_| "ACPI root header read rejected")?;
     if &root_header[0..4] != root_signature {
         return Err("root-table signature does not match RSDP revision");
     }
     let root_length = sdt_length(root_header, MAX_SDT_LEN)?;
-    let root_table = read_physical(boot_info, physical_memory_offset, root_address, root_length)?;
+    let root_table = physical_memory
+        .read(root_address, root_length)
+        .map_err(|_| "ACPI root table read rejected")?;
     if !acpi_checksum_valid(root_table) {
         return Err("root-table checksum invalid");
     }
@@ -1805,9 +1893,13 @@ fn validate_acpi_boot_tables(
         if address == 0 {
             return Err("root table contains a null child-table address");
         }
-        let header = read_physical(boot_info, physical_memory_offset, address, SDT_HEADER_LEN)?;
+        let header = physical_memory
+            .read(address, SDT_HEADER_LEN)
+            .map_err(|_| "ACPI child header read rejected")?;
         let length = sdt_length(header, MAX_SDT_LEN)?;
-        let table = read_physical(boot_info, physical_memory_offset, address, length)?;
+        let table = physical_memory
+            .read(address, length)
+            .map_err(|_| "ACPI child table read rejected")?;
         if !acpi_checksum_valid(table) {
             return Err("referenced ACPI table checksum invalid");
         }
@@ -1842,33 +1934,6 @@ fn sdt_length(header: &[u8], maximum: usize) -> Result<usize, &'static str> {
 
 fn acpi_checksum_valid(bytes: &[u8]) -> bool {
     bytes.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)) == 0
-}
-
-fn read_physical(
-    boot_info: &BootInfo,
-    physical_memory_offset: u64,
-    physical_address: u64,
-    length: usize,
-) -> Result<&'static [u8], &'static str> {
-    let end = physical_address
-        .checked_add(length as u64)
-        .ok_or("physical ACPI address overflow")?;
-    if !boot_info
-        .memory_regions
-        .iter()
-        .any(|region| region.start <= physical_address && end <= region.end)
-    {
-        return Err("ACPI bytes are outside a single reported physical-memory region");
-    }
-    let virtual_address = physical_memory_offset
-        .checked_add(physical_address)
-        .ok_or("ACPI virtual address overflow")?;
-    let virtual_address = x86_64::VirtAddr::try_new(virtual_address)
-        .map_err(|_| "ACPI virtual address is non-canonical")?;
-    // SAFETY: the bootloader maps physical memory at physical_memory_offset.
-    // The complete read range is checked against one firmware memory-map region
-    // and all lengths are bounded by the RSDP/SDT limits above.
-    Ok(unsafe { core::slice::from_raw_parts(virtual_address.as_ptr(), length) })
 }
 
 #[alloc_error_handler]
@@ -2009,25 +2074,906 @@ fn measure_ticks(target: u64) -> Option<(u64, u64)> {
     Some((end.saturating_sub(start), mono_end.wrapping_sub(mono_start)))
 }
 
-fn map_mmio_page(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MmioPteState {
+    physical_page_base: u64,
+    writable: bool,
+    no_execute: bool,
+    pat_index: u8,
+    leaf_level: u8,
+}
+
+/// Error encountered while inspecting or validating an x86-64 MMIO PTE path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MmioPteError {
+    /// A page-table address or hierarchy level is invalid.
+    InvalidTableAddress,
+    /// A traversed entry is not present.
+    NonPresentEntry { level: u8, raw: u64 },
+    /// The mapped physical page differs from the expected MMIO page.
+    PhysicalFrameMismatch { expected: u64, actual: u64 },
+    /// Effective page permissions do not allow writes.
+    NotWritable,
+    /// The effective page permissions allow instruction execution.
+    Executable,
+    /// The PAT selector is not supported by the current backend.
+    UnsupportedPatIndex { index: u8 },
+    /// A 2-MiB or 1-GiB leaf is unsupported by the 4-KiB MMIO backend.
+    UnsupportedHugePage { level: u8 },
+    /// A page-table entry already exists without ownership from this mapper.
+    ExistingMapping,
+}
+
+/// leaf_level: 1 = 1-GiB, 2 = 2-MiB, 3 = 4-KiB.
+/// Effective WRITABLE is the AND of all levels; effective NX is their OR.
+fn decode_mmio_pte_path(
+    entries: [u64; 4],
+    leaf_level: u8,
+    virtual_address: u64,
+) -> Result<MmioPteState, MmioPteError> {
+    const PRESENT: u64 = 1;
+    const WRITABLE: u64 = 1 << 1;
+    const PWT: u64 = 1 << 3;
+    const PCD: u64 = 1 << 4;
+    const PAT_4K: u64 = 1 << 7;
+    const PAT_HUGE: u64 = 1 << 12;
+    const NX: u64 = 1 << 63;
+    const ADDRESS_4K: u64 = 0x000F_FFFF_FFFF_F000;
+    const ADDRESS_2M: u64 = 0x000F_FFFF_FFE0_0000;
+    const ADDRESS_1G: u64 = 0x000F_FFFF_C000_0000;
+
+    if !(1..=3).contains(&leaf_level) {
+        return Err(MmioPteError::InvalidTableAddress);
+    }
+    let mut writable = true;
+    let mut no_execute = false;
+    for level in 0..=usize::from(leaf_level) {
+        let entry = entries[level];
+        if entry & PRESENT == 0 {
+            return Err(MmioPteError::NonPresentEntry {
+                level: level as u8,
+                raw: entry,
+            });
+        }
+        writable &= entry & WRITABLE != 0;
+        no_execute |= entry & NX != 0;
+    }
+    let leaf = entries[usize::from(leaf_level)];
+    let (physical_address, pat_bit) = match leaf_level {
+        1 => (
+            (leaf & ADDRESS_1G) | (virtual_address & ((1u64 << 30) - 1)),
+            PAT_HUGE,
+        ),
+        2 => (
+            (leaf & ADDRESS_2M) | (virtual_address & ((1u64 << 21) - 1)),
+            PAT_HUGE,
+        ),
+        3 => (leaf & ADDRESS_4K, PAT_4K),
+        _ => unreachable!(),
+    };
+    let pat_index = (((leaf & pat_bit != 0) as u8) << 2)
+        | (((leaf & PCD != 0) as u8) << 1)
+        | ((leaf & PWT != 0) as u8);
+    Ok(MmioPteState {
+        physical_page_base: physical_address & !0xfff,
+        writable,
+        no_execute,
+        pat_index,
+        leaf_level,
+    })
+}
+
+/// Reads the active CR3 hierarchy. TranslateResult::flags in x86_64 0.15.5
+/// contains leaf flags only; parent restrictions must be combined separately.
+unsafe fn inspect_mmio_pte(
+    physical_memory_offset: x86_64::VirtAddr,
+    page_table_root: u64,
+    virtual_address: u64,
+) -> Result<Option<MmioPteState>, MmioPteError> {
+    use core::ptr::read_volatile;
+    use x86_64::VirtAddr;
+
+    const PRESENT: u64 = 1;
+    const HUGE_PAGE: u64 = 1 << 7;
+    const ADDRESS_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+    let indices = [
+        ((virtual_address >> 39) & 0x1ff) as usize,
+        ((virtual_address >> 30) & 0x1ff) as usize,
+        ((virtual_address >> 21) & 0x1ff) as usize,
+        ((virtual_address >> 12) & 0x1ff) as usize,
+    ];
+    let mut table_physical = page_table_root;
+    let mut entries = [0u64; 4];
+
+    for level in 0..4 {
+        let table_virtual_raw = physical_memory_offset
+            .as_u64()
+            .checked_add(table_physical)
+            .ok_or(MmioPteError::InvalidTableAddress)?;
+        let table_virtual =
+            VirtAddr::try_new(table_virtual_raw).map_err(|_| MmioPteError::InvalidTableAddress)?;
+        let entry_pointer = unsafe { (table_virtual.as_u64() as *const u64).add(indices[level]) };
+        let entry = unsafe { read_volatile(entry_pointer) };
+        if entry == 0 {
+            return Ok(None);
+        }
+        if entry & PRESENT == 0 {
+            return Err(MmioPteError::NonPresentEntry {
+                level: level as u8,
+                raw: entry,
+            });
+        }
+        entries[level] = entry;
+        if level == 0 && entry & HUGE_PAGE != 0 {
+            return Err(MmioPteError::InvalidTableAddress);
+        }
+        let huge_leaf = (level == 1 || level == 2) && entry & HUGE_PAGE != 0;
+        if huge_leaf || level == 3 {
+            return decode_mmio_pte_path(entries, level as u8, virtual_address).map(Some);
+        }
+        table_physical = entry & ADDRESS_MASK;
+        if table_physical == 0 {
+            return Err(MmioPteError::InvalidTableAddress);
+        }
+    }
+    Err(MmioPteError::InvalidTableAddress)
+}
+
+/// The active MMIO backend requires PAT index 3, validated as UC at boot.
+fn validate_existing_mmio_page(
+    state: MmioPteState,
+    expected_page_base: u64,
+) -> Result<(), MmioPteError> {
+    if state.leaf_level != 3 {
+        return Err(MmioPteError::UnsupportedHugePage {
+            level: state.leaf_level,
+        });
+    }
+    if state.physical_page_base != expected_page_base {
+        return Err(MmioPteError::PhysicalFrameMismatch {
+            expected: expected_page_base,
+            actual: state.physical_page_base,
+        });
+    }
+    if !state.writable {
+        return Err(MmioPteError::NotWritable);
+    }
+    if !state.no_execute {
+        return Err(MmioPteError::Executable);
+    }
+    if state.pat_index != globus_devices::mmio::MMIO_UC_PAT_INDEX {
+        return Err(MmioPteError::UnsupportedPatIndex {
+            index: state.pat_index,
+        });
+    }
+    Ok(())
+}
+
+/// Uses the same 4-KiB-only validation for mapping and unmapping.
+fn validate_mmio_unmap_page(
+    state: MmioPteState,
+    expected_page_base: u64,
+) -> Result<(), MmioPteError> {
+    validate_existing_mmio_page(state, expected_page_base)
+}
+
+/// The current backend never adopts a PTE it did not install itself.
+/// Shared mappings require explicit per-page provenance, which is not yet
+/// represented by the canonical registry; therefore every pre-existing leaf
+/// is rejected before the registry or page tables are mutated.
+fn validate_mmio_map_target(
+    existing: Option<MmioPteState>,
+    expected_page_base: u64,
+) -> Result<(), MmioPteError> {
+    if let Some(state) = existing {
+        validate_existing_mmio_page(state, expected_page_base)?;
+        return Err(MmioPteError::ExistingMapping);
+    }
+    Ok(())
+}
+
+/// Current page-table backend supports local invalidation only. Both mapping
+/// and unmapping are restricted to a single online CPU until an acknowledged
+/// cross-CPU TLB shootdown protocol is wired into the address-space lifecycle.
+fn validate_mmio_cpu_topology(online_cpus: usize) -> Result<(), usize> {
+    if online_cpus == 1 {
+        Ok(())
+    } else {
+        Err(online_cpus)
+    }
+}
+
+/// Failure returned by the fail-closed MMIO unmap backend.
+#[derive(Debug)]
+pub enum MmioUnmapError {
+    /// Registry lifecycle transition failed.
+    Registry(globus_devices::mmio_registry::MmioRegistryError),
+    /// The page-table entry failed validation.
+    Pte {
+        page_base: u64,
+        source: MmioPteError,
+    },
+    /// A page in the reserved unmap plan has no mapping.
+    MissingMapping { page_base: u64 },
+    /// The page-table mapper refused to remove a preflighted page.
+    MapperUnmapFailed { page_base: u64 },
+    /// The removed frame did not match the identity-mapped MMIO page.
+    RemovedFrameMismatch { page_base: u64, actual: u64 },
+    /// Safe local TLB invalidation is insufficient while multiple CPUs are active.
+    TlbShootdownUnavailable { online_cpus: usize },
+}
+
+/// Removes only fully preflighted 4-KiB MMIO leaves.
+///
+/// This backend currently requires a single active CPU because no cross-CPU
+/// TLB shootdown protocol is implemented. The registry lock is held only inside
+/// its short metadata methods. If a
+/// failure occurs after the first PTE removal, the reservation is deliberately
+/// left active (quarantined): restoring registry availability would expose a
+/// partially unmapped window to new users. Device frames returned by unmap are
+/// intentionally discarded and are never passed to the RAM frame allocator.
+pub fn unmap_mmio_mapping(
+    registry: &globus_devices::mmio_registry::SynchronizedMmioMappingRegistry,
+    handle: globus_devices::mmio_registry::MmioMappingHandle,
+    mapper: &mut x86_64::structures::paging::mapper::OffsetPageTable,
+    physical_memory_offset: x86_64::VirtAddr,
+    page_table_root: u64,
+) -> Result<globus_devices::mmio_registry::MmioUnmapPlan, MmioUnmapError> {
+    use globus_devices::mmio_registry::MmioUnmapReservation;
+    use x86_64::VirtAddr;
+    use x86_64::structures::paging::{Mapper, Size4KiB, page::Page};
+
+    validate_mmio_cpu_topology(crate::interrupts::online_cpus())
+        .map_err(|online_cpus| MmioUnmapError::TlbShootdownUnavailable { online_cpus })?;
+
+    let reservation: MmioUnmapReservation = registry
+        .reserve_unmap(handle)
+        .map_err(MmioUnmapError::Registry)?;
+
+    // Phase 1: inspect every page before the first page-table mutation.
+    for &page_base in reservation.pages() {
+        let inspected =
+            unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
+                .map_err(|source| MmioUnmapError::Pte { page_base, source });
+        let state = match inspected {
+            Ok(Some(state)) => state,
+            Ok(None) => {
+                let _ = registry.abort_unmap(reservation.clone());
+                return Err(MmioUnmapError::MissingMapping { page_base });
+            }
+            Err(error) => {
+                let _ = registry.abort_unmap(reservation.clone());
+                return Err(error);
+            }
+        };
+        if let Err(source) = validate_mmio_unmap_page(state, page_base) {
+            let _ = registry.abort_unmap(reservation.clone());
+            return Err(MmioUnmapError::Pte { page_base, source });
+        }
+    }
+
+    // Phase 2: remove each validated 4-KiB leaf and invalidate its translation.
+    // Any failure now leaves the registry reservation active by design.
+    for &page_base in reservation.pages() {
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
+        let (frame, flush) = match mapper.unmap(page) {
+            Ok(result) => result,
+            Err(_) => {
+                registry
+                    .quarantine_unmap(reservation.clone())
+                    .map_err(MmioUnmapError::Registry)?;
+                return Err(MmioUnmapError::MapperUnmapFailed { page_base });
+            }
+        };
+        flush.flush();
+        let actual = frame.start_address().as_u64();
+        if actual != page_base {
+            registry
+                .quarantine_unmap(reservation.clone())
+                .map_err(MmioUnmapError::Registry)?;
+            return Err(MmioUnmapError::RemovedFrameMismatch { page_base, actual });
+        }
+    }
+
+    // Commit only after every PTE is gone and every corresponding TLB entry
+    // has been invalidated. No returned device frame is deallocated.
+    match registry.complete_unmap(reservation.clone()) {
+        Ok(plan) => Ok(plan),
+        Err(error) => {
+            registry
+                .quarantine_unmap(reservation)
+                .map_err(MmioUnmapError::Registry)?;
+            Err(MmioUnmapError::Registry(error))
+        }
+    }
+}
+
+/// Reads a model-specific register from the current CPU.
+///
+/// # Safety
+/// Caller must execute at CPL0 on a CPU that advertises the corresponding MSR.
+unsafe fn read_msr(msr: u32) -> u64 {
+    let low: u32;
+    let high: u32;
+    unsafe {
+        core::arch::asm!(
+            "rdmsr",
+            in("ecx") msr,
+            out("eax") low,
+            out("edx") high,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    (u64::from(high) << 32) | u64::from(low)
+}
+
+/// Validates active PAT and programmed MTRR memory-type encodings, then
+/// returns PTE bits selecting PAT entry 3 (UC).
+fn validate_mmio_cache_configuration() -> x86_64::structures::paging::PageTableFlags {
+    use globus_devices::mmio::{
+        MMIO_UC_PTE_BITS, MmioCachePolicy, is_valid_mtrr_type, pat_selector_for_policy,
+        validate_mtrr_default_type, validate_mtrr_type_register,
+    };
+    use x86_64::structures::paging::PageTableFlags;
+
+    let features = unsafe { core::arch::x86_64::__cpuid(1) };
+    const PAT: u32 = 1 << 16;
+    const MTRR: u32 = 1 << 12;
+    if features.edx & PAT == 0 || features.edx & MTRR == 0 {
+        panic!("ShivaCore: CPU lacks required PAT/MTRR support for device MMIO");
+    }
+
+    let pat = unsafe { read_msr(0x277) }; // IA32_PAT
+    let selector = pat_selector_for_policy(pat, MmioCachePolicy::Uncacheable)
+        .unwrap_or_else(|error| panic!("ShivaCore: unsupported IA32_PAT layout: {:?}", error));
+    assert_eq!(selector, globus_devices::mmio::MMIO_UC_PAT_INDEX);
+
+    let mtrr_cap = unsafe { read_msr(0x0fe) }; // IA32_MTRRCAP
+    let mtrr_default = unsafe { read_msr(0x2ff) }; // IA32_MTRR_DEF_TYPE
+    validate_mtrr_default_type(mtrr_default)
+        .unwrap_or_else(|error| panic!("ShivaCore: invalid IA32_MTRR_DEF_TYPE: {:?}", error));
+
+    let variable_count = (mtrr_cap & 0xff) as u32;
+    for index in 0..variable_count {
+        let base_msr = 0x200 + index * 2;
+        let mask_msr = base_msr + 1;
+        let base = unsafe { read_msr(base_msr) };
+        let mask = unsafe { read_msr(mask_msr) };
+        if mask & (1 << 11) != 0 {
+            let memory_type = (base & 0xff) as u8;
+            if !is_valid_mtrr_type(memory_type) {
+                panic!(
+                    "ShivaCore: invalid variable MTRR type in pair {}: {}",
+                    index, memory_type
+                );
+            }
+        }
+    }
+
+    const FIXED_MTRRS: [u32; 11] = [
+        0x250, 0x258, 0x259, 0x268, 0x269, 0x26a, 0x26b, 0x26c, 0x26d, 0x26e, 0x26f,
+    ];
+    let mtrr_enabled = mtrr_default & (1 << 11) != 0;
+    let fixed_supported = mtrr_cap & (1 << 8) != 0;
+    let fixed_enabled = mtrr_default & (1 << 10) != 0;
+    if mtrr_enabled && fixed_supported && fixed_enabled {
+        for msr in FIXED_MTRRS {
+            let value = unsafe { read_msr(msr) };
+            validate_mtrr_type_register(value).unwrap_or_else(|error| {
+                panic!("ShivaCore: invalid fixed MTRR {:#x}: {:?}", msr, error)
+            });
+        }
+    }
+
+    // PAT UC has precedence over every valid MTRR type. WC remains disabled:
+    // it requires per-range MTRR compatibility analysis.
+    PageTableFlags::from_bits_truncate(MMIO_UC_PTE_BITS)
+}
+
+/// Maps an identity-based MMIO range. Existing PTEs are rejected because the
+/// current registry does not yet carry per-page ownership/provenance metadata.
+struct MappedMmioWindow {
+    address: x86_64::VirtAddr,
+    handle: globus_devices::mmio_registry::MmioMappingHandle,
+    size: u64,
+}
+
+/// A failed MMIO map transaction. A quarantined registry entry must remain
+/// unavailable until a separate recovery path proves the page-table state.
+#[derive(Debug)]
+struct MmioMapError {
+    reason: alloc::string::String,
+    rollback_error: Option<alloc::string::String>,
+    quarantined: bool,
+}
+
+impl MmioMapError {
+    fn preflight(reason: alloc::string::String) -> Self {
+        Self {
+            reason,
+            rollback_error: None,
+            quarantined: false,
+        }
+    }
+}
+
+/// Physical-address validation failures for the x86-64 identity MMIO mapper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MmioPhysicalAddressError {
+    UnsupportedAddressWidth(u8),
+    EmptyRange,
+    AddressOverflow,
+    OutsidePhysicalAddressWidth { address: u64, bits: u8 },
+    NonCanonicalIdentityAddress(u64),
+}
+
+/// Reads MAXPHYADDR from CPUID. Extended leaf 0x80000008 is mandatory for
+/// this backend; silently assuming 52 bits would accept addresses the CPU may
+/// not implement.
+fn max_physical_address_bits() -> Result<u8, MmioPhysicalAddressError> {
+    let maximum = unsafe { core::arch::x86_64::__cpuid(0x8000_0000) }.eax;
+    if maximum < 0x8000_0008 {
+        return Err(MmioPhysicalAddressError::UnsupportedAddressWidth(0));
+    }
+    let bits = (unsafe { core::arch::x86_64::__cpuid(0x8000_0008) }.eax & 0xff) as u8;
+    if !(32..=52).contains(&bits) {
+        return Err(MmioPhysicalAddressError::UnsupportedAddressWidth(bits));
+    }
+    Ok(bits)
+}
+
+/// Validates the complete physical range and both ends of its identity-mapped
+/// virtual range before constructing PhysAddr/VirtAddr or touching page tables.
+fn validate_mmio_identity_range(
+    base: u64,
+    size: u64,
+    physical_address_bits: u8,
+) -> Result<(), MmioPhysicalAddressError> {
+    if size == 0 {
+        return Err(MmioPhysicalAddressError::EmptyRange);
+    }
+    if !(32..=52).contains(&physical_address_bits) {
+        return Err(MmioPhysicalAddressError::UnsupportedAddressWidth(
+            physical_address_bits,
+        ));
+    }
+    let end = base
+        .checked_add(size)
+        .ok_or(MmioPhysicalAddressError::AddressOverflow)?;
+    let physical_limit = 1u64 << physical_address_bits;
+    if base >= physical_limit {
+        return Err(MmioPhysicalAddressError::OutsidePhysicalAddressWidth {
+            address: base,
+            bits: physical_address_bits,
+        });
+    }
+    if end > physical_limit {
+        return Err(MmioPhysicalAddressError::OutsidePhysicalAddressWidth {
+            address: end - 1,
+            bits: physical_address_bits,
+        });
+    }
+    for address in [base, end - 1] {
+        if x86_64::VirtAddr::try_new(address).is_err() {
+            return Err(MmioPhysicalAddressError::NonCanonicalIdentityAddress(
+                address,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Maps and registers an identity-based MMIO range. Registry ownership is
+/// established before page-table changes; callers must acquire a lease before
+/// publishing device access to interrupt or driver paths. The current backend
+/// requires exactly one online CPU until acknowledged remote TLB shootdown is
+/// implemented; the topology guard runs before registry or PTE mutation.
+fn map_mmio_range(
     mapper: &mut x86_64::structures::paging::mapper::OffsetPageTable,
     frame_allocator: &mut crate::memory::BootInfoFrameAllocator,
+    physical_memory_offset: x86_64::VirtAddr,
+    page_table_root: u64,
     base: u64,
-) -> x86_64::VirtAddr {
+    size: u64,
+    cache_flags: x86_64::structures::paging::PageTableFlags,
+) -> Result<MappedMmioWindow, MmioMapError> {
+    use globus_devices::mmio::{MMIO_GRANULE, MmioCachePolicy, MmioMappingGeometry};
     use x86_64::structures::paging::{
-        FrameAllocator, Mapper, PageTableFlags, PhysFrame, Size4KiB, mapper::MapToError, page::Page,
+        FrameAllocator, Mapper, PageTableFlags, PhysFrame, Size4KiB, page::Page,
     };
     use x86_64::{PhysAddr, VirtAddr};
 
-    let virt = VirtAddr::new(base);
-    let page = Page::<Size4KiB>::containing_address(virt);
-    let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(base));
-    let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
-    match unsafe { mapper.map_to(page, frame, flags, frame_allocator) } {
-        Ok(flush) => flush.flush(),
-        // Der Bootloader kann die Seite bereits identity-gemappt haben.
-        Err(MapToError::PageAlreadyMapped(_)) => {}
-        Err(error) => panic!("MMIO-Mapping bei 0x{:X} fehlgeschlagen: {:?}", base, error),
+    validate_mmio_cpu_topology(crate::interrupts::online_cpus()).map_err(|online_cpus| {
+        MmioMapError::preflight(alloc::format!(
+            "MMIO page-table mutation requires a single online CPU; found {}",
+            online_cpus
+        ))
+    })?;
+
+    // Validate the entire requested range before registry mutation or PTE writes.
+    let physical_address_bits = max_physical_address_bits().map_err(|error| {
+        MmioMapError::preflight(alloc::format!("MAXPHYADDR discovery failed: {:?}", error))
+    })?;
+    validate_mmio_identity_range(base, size, physical_address_bits).map_err(|error| {
+        MmioMapError::preflight(alloc::format!(
+            "physical range 0x{:X}+0x{:X} rejected: {:?}",
+            base,
+            size,
+            error
+        ))
+    })?;
+    let geometry = MmioMappingGeometry::new(base, size).map_err(|error| {
+        MmioMapError::preflight(alloc::format!(
+            "invalid MMIO geometry 0x{:X}+0x{:X}: {:?}",
+            base,
+            size,
+            error
+        ))
+    })?;
+    let page_count = geometry.mapped_size() / MMIO_GRANULE;
+    let flags = PageTableFlags::PRESENT
+        | PageTableFlags::WRITABLE
+        | PageTableFlags::NO_EXECUTE
+        | cache_flags;
+
+    // Phase 1: preflight every page. No registry record or page-table mutation
+    // exists yet, so any failure leaves the address space unchanged.
+    for index in 0..page_count {
+        let page_base = geometry
+            .page_base()
+            .checked_add(index * MMIO_GRANULE)
+            .ok_or_else(|| MmioMapError::preflight("MMIO page address overflow".into()))?;
+        let existing =
+            unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) }
+                .map_err(|error| {
+                    MmioMapError::preflight(alloc::format!(
+                        "invalid MMIO PTE at 0x{:X}: {:?}",
+                        page_base,
+                        error
+                    ))
+                })?;
+        validate_mmio_map_target(existing, page_base).map_err(|error| {
+            MmioMapError::preflight(alloc::format!(
+                "MMIO target page 0x{:X} is not exclusively owned by this mapper: {:?}",
+                page_base,
+                error
+            ))
+        })?;
     }
-    virt
+
+    // Phase 2: reserve the logical range before installing any new PTE.
+    let handle = MMIO_MAPPING_REGISTRY
+        .register(base, size, MmioCachePolicy::Uncacheable)
+        .map_err(|error| {
+            MmioMapError::preflight(alloc::format!(
+                "MMIO registry rejected 0x{:X}+0x{:X}: {:?}",
+                base,
+                size,
+                error
+            ))
+        })?;
+
+    // Phase 3: install every page. Every successful leaf is tracked so a
+    // later failure can roll back exactly the PTEs created by this transaction.
+    let mut installed_pages = Vec::new();
+    let mut failure: Option<alloc::string::String> = None;
+    for index in 0..page_count {
+        let page_base = geometry
+            .page_base()
+            .checked_add(index * MMIO_GRANULE)
+            .expect("validated MMIO page address overflow");
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
+        let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(page_base));
+        match unsafe { mapper.map_to(page, frame, flags, frame_allocator) } {
+            Ok(flush) => {
+                flush.flush();
+                installed_pages.push(page_base);
+            }
+            Err(error) => {
+                failure = Some(alloc::format!(
+                    "map_to failed at 0x{:X}: {:?}",
+                    page_base,
+                    error
+                ));
+                break;
+            }
+        }
+
+        let installed =
+            unsafe { inspect_mmio_pte(physical_memory_offset, page_table_root, page_base) };
+        match installed {
+            Ok(Some(state)) => {
+                if let Err(error) = validate_existing_mmio_page(state, page_base) {
+                    failure = Some(alloc::format!(
+                        "new PTE rejected at 0x{:X}: {:?}",
+                        page_base,
+                        error
+                    ));
+                    break;
+                }
+            }
+            Ok(None) => {
+                failure = Some(alloc::format!(
+                    "new PTE missing after map_to at 0x{:X}",
+                    page_base
+                ));
+                break;
+            }
+            Err(error) => {
+                failure = Some(alloc::format!(
+                    "new PTE inspection failed at 0x{:X}: {:?}",
+                    page_base,
+                    error
+                ));
+                break;
+            }
+        }
+    }
+
+    if let Some(cause) = failure {
+        // A local INVLPG is sufficient only before other CPUs can execute this
+        // address space. Otherwise retain the mapping reservation quarantined.
+        let mut rollback_error: Option<alloc::string::String> = None;
+        if crate::interrupts::online_cpus() == 1 {
+            for &page_base in installed_pages.iter().rev() {
+                let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_base));
+                match mapper.unmap(page) {
+                    Ok((frame, flush)) => {
+                        // unmap has already changed the PTE: always consume the
+                        // flush token, even when the returned frame is unexpected.
+                        flush.flush();
+                        if frame.start_address().as_u64() != page_base {
+                            rollback_error = Some(alloc::format!(
+                                "rollback frame mismatch at 0x{:X}: got 0x{:X}",
+                                page_base,
+                                frame.start_address().as_u64()
+                            ));
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        rollback_error = Some(alloc::format!(
+                            "rollback unmap failed at 0x{:X}: {:?}",
+                            page_base,
+                            error
+                        ));
+                        break;
+                    }
+                }
+            }
+        } else if !installed_pages.is_empty() {
+            rollback_error = Some(alloc::format!(
+                "rollback requires cross-CPU TLB shootdown (online CPUs={})",
+                crate::interrupts::online_cpus()
+            ));
+        }
+
+        let mut quarantined = false;
+        match MMIO_MAPPING_REGISTRY.reserve_unmap(handle) {
+            Ok(reservation) => {
+                if rollback_error.is_none() {
+                    if let Err(error) = MMIO_MAPPING_REGISTRY.complete_unmap(reservation.clone()) {
+                        let quarantine = MMIO_MAPPING_REGISTRY.quarantine_unmap(reservation);
+                        quarantined = quarantine.is_ok();
+                        rollback_error = Some(alloc::format!(
+                            "registry rollback failed: {:?}; quarantine result: {:?}",
+                            error,
+                            quarantine
+                        ));
+                    }
+                } else {
+                    let quarantine = MMIO_MAPPING_REGISTRY.quarantine_unmap(reservation);
+                    quarantined = quarantine.is_ok();
+                    if let Err(error) = quarantine {
+                        rollback_error = Some(alloc::format!(
+                            "could not quarantine partial mapping: {:?}",
+                            error
+                        ));
+                    }
+                }
+            }
+            Err(error) => {
+                rollback_error = Some(alloc::format!(
+                    "registry reservation failed; mapping record remains registered but not quarantined: {:?}",
+                    error
+                ));
+            }
+        }
+
+        return Err(MmioMapError {
+            reason: cause,
+            rollback_error,
+            quarantined,
+        });
+    }
+
+    Ok(MappedMmioWindow {
+        address: VirtAddr::new(geometry.physical_base()),
+        handle,
+        size,
+    })
+}
+
+#[cfg(test)]
+mod mmio_physical_address_tests {
+    use super::*;
+
+    #[test]
+    fn maxphyaddr_accepts_last_byte_but_rejects_crossing_range() {
+        let limit = 1u64 << 36;
+        assert_eq!(
+            validate_mmio_identity_range(limit - 0x1000, 0x1000, 36),
+            Ok(())
+        );
+        assert_eq!(
+            validate_mmio_identity_range(limit - 0x1000, 0x1001, 36),
+            Err(MmioPhysicalAddressError::OutsidePhysicalAddressWidth {
+                address: limit,
+                bits: 36,
+            })
+        );
+    }
+
+    #[test]
+    fn maxphyaddr_rejects_overflow_and_empty_ranges() {
+        assert_eq!(
+            validate_mmio_identity_range(u64::MAX - 0x7ff, 0x1000, 52),
+            Err(MmioPhysicalAddressError::AddressOverflow)
+        );
+        assert_eq!(
+            validate_mmio_identity_range(0xfee0_0000, 0, 36),
+            Err(MmioPhysicalAddressError::EmptyRange)
+        );
+    }
+
+    #[test]
+    fn identity_mapping_rejects_noncanonical_virtual_addresses() {
+        let address = 1u64 << 47;
+        assert_eq!(
+            validate_mmio_identity_range(address, 0x1000, 48),
+            Err(MmioPhysicalAddressError::NonCanonicalIdentityAddress(
+                address
+            ))
+        );
+    }
+
+    #[test]
+    fn unsupported_physical_address_width_fails_closed() {
+        assert_eq!(
+            validate_mmio_identity_range(0xfee0_0000, 0x1000, 53),
+            Err(MmioPhysicalAddressError::UnsupportedAddressWidth(53))
+        );
+    }
+}
+
+#[cfg(test)]
+mod mmio_pte_tests {
+    use super::*;
+    const PRESENT: u64 = 1;
+    const WRITABLE: u64 = 1 << 1;
+    const PWT: u64 = 1 << 3;
+    const PCD: u64 = 1 << 4;
+    const PAT_4K: u64 = 1 << 7;
+    const HUGE: u64 = 1 << 7;
+    const NX: u64 = 1 << 63;
+
+    fn path(leaf: u64) -> [u64; 4] {
+        [
+            PRESENT | WRITABLE,
+            PRESENT | WRITABLE,
+            PRESENT | WRITABLE,
+            leaf,
+        ]
+    }
+
+    #[test]
+    fn effective_writable_is_intersection_of_all_levels() {
+        let mut entries = path(PRESENT | WRITABLE | NX | 0x20_0000);
+        entries[2] &= !WRITABLE;
+        let state = decode_mmio_pte_path(entries, 3, 0x20_0000).unwrap();
+        assert!(!state.writable);
+        assert!(state.no_execute);
+    }
+
+    #[test]
+    fn effective_nx_is_union_of_all_levels() {
+        let mut entries = path(PRESENT | WRITABLE | 0x20_0000);
+        entries[1] |= NX;
+        let state = decode_mmio_pte_path(entries, 3, 0x20_0000).unwrap();
+        assert!(state.no_execute);
+    }
+
+    #[test]
+    fn four_kib_identity_frame_and_pat_selector_are_decoded() {
+        let entries = path(PRESENT | WRITABLE | NX | PWT | PCD | PAT_4K | 0x20_0000);
+        let state = decode_mmio_pte_path(entries, 3, 0x20_0123).unwrap();
+        assert_eq!(state.physical_page_base, 0x20_0000);
+        assert_eq!(state.pat_index, 7);
+        assert_eq!(state.leaf_level, 3);
+    }
+
+    #[test]
+    fn huge_page_identity_translation_uses_leaf_offset_and_pat_bit_twelve() {
+        let entries = [
+            PRESENT | WRITABLE,
+            PRESENT | WRITABLE | HUGE | (1 << 12) | 0x4000_0000,
+            0,
+            0,
+        ];
+        let state = decode_mmio_pte_path(entries, 1, 0x4000_2345).unwrap();
+        assert_eq!(state.physical_page_base, 0x4000_2000);
+        assert_eq!(state.pat_index, 4);
+        assert_eq!(state.leaf_level, 1);
+    }
+
+    #[test]
+    fn mmio_page_table_mutations_require_exactly_one_online_cpu() {
+        assert_eq!(validate_mmio_cpu_topology(1), Ok(()));
+        assert_eq!(validate_mmio_cpu_topology(0), Err(0));
+        assert_eq!(validate_mmio_cpu_topology(2), Err(2));
+        assert_eq!(validate_mmio_cpu_topology(8), Err(8));
+    }
+
+    #[test]
+    fn map_preflight_rejects_preexisting_4k_mapping_without_adopting_it() {
+        let state = MmioPteState {
+            physical_page_base: 0x20_0000,
+            writable: true,
+            no_execute: true,
+            pat_index: globus_devices::mmio::MMIO_UC_PAT_INDEX,
+            leaf_level: 3,
+        };
+        assert_eq!(
+            validate_mmio_map_target(Some(state), 0x20_0000),
+            Err(MmioPteError::ExistingMapping)
+        );
+        assert_eq!(validate_mmio_map_target(None, 0x20_0000), Ok(()));
+    }
+
+    #[test]
+    fn map_and_unmap_preflight_reject_both_huge_page_sizes() {
+        for level in [1, 2] {
+            let state = MmioPteState {
+                physical_page_base: 0x20_0000,
+                writable: true,
+                no_execute: true,
+                pat_index: globus_devices::mmio::MMIO_UC_PAT_INDEX,
+                leaf_level: level,
+            };
+            assert_eq!(
+                validate_existing_mmio_page(state, 0x20_0000),
+                Err(MmioPteError::UnsupportedHugePage { level })
+            );
+            assert_eq!(
+                validate_mmio_map_target(Some(state), 0x20_0000),
+                Err(MmioPteError::UnsupportedHugePage { level })
+            );
+            assert_eq!(
+                validate_mmio_unmap_page(state, 0x20_0000),
+                Err(MmioPteError::UnsupportedHugePage { level })
+            );
+        }
+    }
+
+    #[test]
+    fn unmap_preflight_accepts_only_validated_4k_identity_leaf() {
+        let state = MmioPteState {
+            physical_page_base: 0x20_0000,
+            writable: true,
+            no_execute: true,
+            pat_index: globus_devices::mmio::MMIO_UC_PAT_INDEX,
+            leaf_level: 3,
+        };
+        assert_eq!(validate_mmio_unmap_page(state, 0x20_0000), Ok(()));
+    }
+
+    #[test]
+    fn non_present_level_is_rejected() {
+        let mut entries = path(PRESENT | WRITABLE | NX | 0x20_0000);
+        entries[1] = 0;
+        assert!(matches!(
+            decode_mmio_pte_path(entries, 3, 0x20_0000),
+            Err(MmioPteError::NonPresentEntry { level: 1, .. })
+        ));
+    }
 }

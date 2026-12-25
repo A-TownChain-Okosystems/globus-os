@@ -94,5 +94,24 @@ for marker in "Kernel-Einstiegspunkt erreicht" "CPU HAL compatibility check OK" 
               "MADT local_apic=" "USER-001 entering"; do
   if grep -q "$marker" "$LOG"; then echo "  [OK] $marker"; else echo "  [FEHLT] $marker"; fi
 done
+# GOS-MMIO-001 / GOS-IRQ-001 regression gates. These are live QEMU
+# assertions, not informational markers: the boot must exercise the registry-
+# leased LAPIC access and the vector -> GSI -> IOAPIC mask/EOI/unmask path.
+for marker in "LAPIC OperationRegion lease/read OK" \
+              "Bestaetigung laeuft ueber den Local APIC" \
+              "IOAPIC GSI regression:"; do
+  grep -q "$marker" "$LOG" || die "required MMIO/IOAPIC regression marker missing: $marker"
+done
+
+gsi_line="$(grep 'IOAPIC GSI regression:' "$LOG" | tail -n 1)"
+gsi_masks="$(sed -n 's/.* masks=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+gsi_unmasks="$(sed -n 's/.* unmasks=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+gsi_failures="$(sed -n 's/.* failures=\([0-9][0-9]*\).*/\1/p' <<<"$gsi_line")"
+[[ "${gsi_masks:-0}" -ge 40 ]] || die "IOAPIC GSI mask count below 40: ${gsi_masks:-missing}"
+[[ "${gsi_unmasks:-0}" -ge 40 ]] || die "IOAPIC GSI unmask count below 40: ${gsi_unmasks:-missing}"
+[[ "${gsi_failures:-1}" -eq 0 ]] || die "IOAPIC GSI mask/unmask failures: ${gsi_failures:-missing}"
+
+echo "  [OK] LAPIC OperationRegion registry lease"
+echo "  [OK] IOAPIC GSI mask/EOI/unmask: masks=$gsi_masks unmasks=$gsi_unmasks failures=$gsi_failures"
 echo "  Kontextwechsel: $(grep -c 'context switch' "$LOG")"
 echo "  Logzeilen:      $(wc -l < "$LOG")"

@@ -40,6 +40,13 @@ const HEADER_TYPE_REGISTER: u16 = 0x0C;
 /// Erstes BAR-Register im Konfigurationskopf.
 pub const BAR_BASE_OFFSET: u16 = 0x10;
 
+/// PCI Command register (Status occupies the upper 16 bits).
+const COMMAND_REGISTER: u16 = 0x04;
+const COMMAND_IO_SPACE: u16 = 1 << 0;
+const COMMAND_MEMORY_SPACE: u16 = 1 << 1;
+const COMMAND_BUS_MASTER: u16 = 1 << 2;
+const COMMAND_DECODE_AND_MASTER: u16 = COMMAND_IO_SPACE | COMMAND_MEMORY_SPACE | COMMAND_BUS_MASTER;
+
 /// Wert, mit dem eine BAR beschrieben wird, um ihre Groesse zu erfahren.
 const ALL_ONES: u32 = u32::MAX;
 
@@ -124,6 +131,51 @@ fn probe_register<A: PciConfigAccess>(
         .map_err(BarProbeError::Access)
 }
 
+/// Runs BAR sizing with I/O decode, memory decode, and bus mastering disabled.
+///
+/// The PCI Command register is read and restored as a 16-bit value. The upper
+/// 16-bit Status register is write-one-to-clear, so writes deliberately pass
+/// zero in those bits. The caller must exclusively own the function while
+/// probing; this helper does not provide a cross-CPU/device-driver lock.
+fn with_command_decode_disabled<A: PciConfigAccess, T>(
+    access: &mut A,
+    address: PciAddress,
+    operation: impl FnOnce(&mut A) -> Result<T, BarProbeError>,
+) -> Result<T, BarProbeError> {
+    let command = access
+        .read_u32(address, COMMAND_REGISTER)
+        .map_err(BarProbeError::Access)? as u16;
+    let disabled = command & !COMMAND_DECODE_AND_MASTER;
+
+    if let Err(error) = access.write_u32(address, COMMAND_REGISTER, u32::from(disabled)) {
+        access
+            .write_u32(address, COMMAND_REGISTER, u32::from(command))
+            .map_err(|_| BarProbeError::RestoreFailed)?;
+        return Err(BarProbeError::Access(error));
+    }
+
+    let result = operation(access);
+    access
+        .write_u32(address, COMMAND_REGISTER, u32::from(command))
+        .map_err(|_| BarProbeError::RestoreFailed)?;
+    result
+}
+
+/// Measures a BAR while preventing the function from decoding the transient
+/// all-ones address and from initiating bus-master DMA.
+pub fn probe_bar<A: PciConfigAccess>(
+    access: &mut A,
+    address: PciAddress,
+    index: u8,
+) -> Result<PciBar, BarProbeError> {
+    if !address.valid() {
+        return Err(BarProbeError::Access(PciError::InvalidAddress));
+    }
+    with_command_decode_disabled(access, address, |access| {
+        probe_bar_with_decode_disabled(access, address, index)
+    })
+}
+
 /// Ermittelt Groesse, Art und Basis einer BAR.
 ///
 /// Der Lauf ist zerstoerend und stellt den vorgefundenen Wert anschliessend
@@ -140,7 +192,7 @@ fn probe_register<A: PciConfigAccess>(
 /// werden kann, [`BarProbeError::Invalid`], wenn die ermittelte Beschreibung die
 /// bestehende Validierung nicht besteht, und [`BarProbeError::Access`], wenn ein
 /// Konfigurationszugriff scheitert.
-pub fn probe_bar<A: PciConfigAccess>(
+fn probe_bar_with_decode_disabled<A: PciConfigAccess>(
     access: &mut A,
     address: PciAddress,
     index: u8,
@@ -240,21 +292,23 @@ pub fn probe_bars<A: PciConfigAccess>(
     if !address.valid() {
         return Err(BarProbeError::Access(PciError::InvalidAddress));
     }
-    let slot_count = bar_slot_count(access, address)?;
-    let mut bars = Vec::new();
-    let mut index = 0u8;
-    while index < slot_count {
-        match probe_bar(access, address, index) {
-            Ok(bar) => {
-                let slots = if bar.kind == BarKind::Memory64 { 2 } else { 1 };
-                bars.push(bar);
-                index += slots;
+    with_command_decode_disabled(access, address, |access| {
+        let slot_count = bar_slot_count(access, address)?;
+        let mut bars = Vec::new();
+        let mut index = 0u8;
+        while index < slot_count {
+            match probe_bar_with_decode_disabled(access, address, index) {
+                Ok(bar) => {
+                    let slots = if bar.kind == BarKind::Memory64 { 2 } else { 1 };
+                    bars.push(bar);
+                    index += slots;
+                }
+                Err(BarProbeError::NotImplemented) => index += 1,
+                Err(error) => return Err(error),
             }
-            Err(BarProbeError::NotImplemented) => index += 1,
-            Err(error) => return Err(error),
         }
-    }
-    Ok(bars)
+        Ok(bars)
+    })
 }
 
 #[cfg(test)]
@@ -369,6 +423,8 @@ mod tests {
         fail_write_at: Cell<Option<u16>>,
         fail_restore_at: Cell<Option<u16>>,
         fail_mask_read: Cell<bool>,
+        command: Cell<u16>,
+        probe_saw_decode_enabled: Cell<bool>,
         header_type: Cell<u8>,
     }
 
@@ -381,6 +437,8 @@ mod tests {
                 fail_write_at: Cell::new(None),
                 fail_restore_at: Cell::new(None),
                 fail_mask_read: Cell::new(false),
+                command: Cell::new(COMMAND_DECODE_AND_MASTER),
+                probe_saw_decode_enabled: Cell::new(false),
                 header_type: Cell::new(0),
             }
         }
@@ -418,6 +476,9 @@ mod tests {
             if address != self.address {
                 return Err(PciError::InvalidAddress);
             }
+            if offset == COMMAND_REGISTER {
+                return Ok(u32::from(self.command.get()));
+            }
             if offset == HEADER_TYPE_REGISTER {
                 return Ok(u32::from(self.header_type.get()) << 16);
             }
@@ -443,7 +504,14 @@ mod tests {
             if address != self.address {
                 return Err(PciError::InvalidAddress);
             }
+            if offset == COMMAND_REGISTER {
+                self.command.set(value as u16);
+                return Ok(());
+            }
             self.writes.set(self.writes.get() + 1);
+            if value == ALL_ONES && self.command.get() & COMMAND_DECODE_AND_MASTER != 0 {
+                self.probe_saw_decode_enabled.set(true);
+            }
             if self.fail_write_at.get() == Some(offset) && value == ALL_ONES {
                 return Err(PciError::ConfigAccessFailed);
             }
@@ -595,6 +663,21 @@ mod tests {
         assert_eq!(
             probe_bar(&mut config, FUNCTION, MAX_BAR_INDEX),
             Err(BarProbeError::MissingUpperHalf)
+        );
+    }
+
+    #[test]
+    fn pci_probe_020_disables_decode_and_bus_master_for_the_entire_bar_scan() {
+        let mut config = FakeConfig::new(vec![
+            FakeBar::memory64(0, 0x1_2345_6000, 0x2000),
+            FakeBar::memory32(2, 0xFE00_0000, 0x1000),
+        ]);
+        assert_eq!(config.command.get(), COMMAND_DECODE_AND_MASTER);
+        probe_bars(&mut config, FUNCTION).expect("BAR-Groessen");
+        assert_eq!(config.command.get(), COMMAND_DECODE_AND_MASTER);
+        assert!(
+            !config.probe_saw_decode_enabled.get(),
+            "BAR-Probing darf nie bei aktivem Decode oder Bus Mastering laufen"
         );
     }
 

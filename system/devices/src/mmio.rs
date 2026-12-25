@@ -19,6 +19,179 @@
 /// Granularitaet, auf der ein Registerfenster liegen muss (4 KiB).
 pub const MMIO_GRANULE: u64 = 4096;
 
+/// Cache-Typ fuer eine physische Geraeteabbildung.
+///
+/// Dies ist eine Anforderung an das plattformspezifische Mapping-Backend,
+/// keine direkte Seitentabellen-Flag-Kombination. Das Backend muss PAT/MTRR
+/// beruecksichtigen und darf einen nicht unterstuetzten Typ nicht still
+/// durch Write-Back ersetzen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MmioCachePolicy {
+    /// Uncacheable: fuer Registerbereiche wie APIC und uebliche PCI-BARs.
+    Uncacheable,
+    /// Write-combining: nur fuer dafuer geeignete Speicherfenster, z. B. Framebuffer.
+    WriteCombining,
+}
+
+/// Cache-Typfehler beim Validieren der x86-64-PAT/MTRR-Konfiguration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MmioCacheError {
+    /// Ein PAT-Eintrag enthaelt einen reservierten Speichertyp.
+    InvalidPatType {
+        /// Nullbasierter Index des fehlerhaften PAT-Eintrags.
+        index: u8,
+        /// Im PAT-Eintrag codierter Speichertyp.
+        memory_type: u8,
+    },
+    /// PAT-Eintrag 3 ist nicht UC und darf daher nicht als UC selektiert werden.
+    PatEntryThreeNotUncacheable {
+        /// Im dritten PAT-Eintrag codierter Speichertyp.
+        memory_type: u8,
+    },
+    /// Ein MTRR-Eintrag enthaelt einen reservierten Speichertyp.
+    InvalidMtrrType {
+        /// Im MTRR-Eintrag codierter Speichertyp.
+        memory_type: u8,
+    },
+    /// Das MTRR-Default-Type-Register enthaelt reservierte Bits oder einen ungueltigen Typ.
+    InvalidMtrrDefaultType {
+        /// Rohwert des IA32_MTRR_DEF_TYPE-Registers.
+        value: u64,
+    },
+    /// Diese Cache-Policy wird vom aktuellen Backend noch nicht implementiert.
+    UnsupportedPolicy,
+}
+
+/// PAT-Index, der in der x86-64-Standardbelegung UC repraesentiert.
+pub const MMIO_UC_PAT_INDEX: u8 = 3;
+/// PTE-Bits PWT=1 und PCD=1 selektieren PAT-Index 3 fuer 4-KiB-Seiten.
+pub const MMIO_UC_PTE_BITS: u64 = (1 << 3) | (1 << 4);
+
+/// Validiert alle acht PAT-Bytes und fordert den UC-Eintrag an Index 3.
+/// PAT-Typen 0, 1, 4, 5, 6 und 7 sind architektonisch definiert.
+pub fn validate_pat_msr(value: u64) -> Result<(), MmioCacheError> {
+    for index in 0..8u8 {
+        let memory_type = ((value >> (u32::from(index) * 8)) & 0xff) as u8;
+        if !matches!(memory_type, 0 | 1 | 4 | 5 | 6 | 7) {
+            return Err(MmioCacheError::InvalidPatType { index, memory_type });
+        }
+    }
+    let entry_three = ((value >> 24) & 0xff) as u8;
+    if entry_three != 0 {
+        return Err(MmioCacheError::PatEntryThreeNotUncacheable {
+            memory_type: entry_three,
+        });
+    }
+    Ok(())
+}
+
+/// Prueft, ob ein Speichertyp in einem MTRR-Register gueltig ist.
+/// MTRR unterstuetzt UC, WC, WT, WP und WB (0, 1, 4, 5, 6).
+pub const fn is_valid_mtrr_type(memory_type: u8) -> bool {
+    matches!(memory_type, 0 | 1 | 4 | 5 | 6)
+}
+
+/// Validiert den Typ und die reservierten Bits von IA32_MTRR_DEF_TYPE.
+pub fn validate_mtrr_default_type(value: u64) -> Result<(), MmioCacheError> {
+    const VALID_BITS: u64 = 0x0cff;
+    let memory_type = (value & 0xff) as u8;
+    if value & !VALID_BITS != 0 || !is_valid_mtrr_type(memory_type) {
+        return Err(MmioCacheError::InvalidMtrrDefaultType { value });
+    }
+    Ok(())
+}
+
+/// Validiert alle acht Speichertyp-Bytes eines Fixed-MTRR-Registers.
+pub fn validate_mtrr_type_register(value: u64) -> Result<(), MmioCacheError> {
+    for index in 0..8u8 {
+        let memory_type = ((value >> (u32::from(index) * 8)) & 0xff) as u8;
+        if !is_valid_mtrr_type(memory_type) {
+            return Err(MmioCacheError::InvalidMtrrType { memory_type });
+        }
+    }
+    Ok(())
+}
+
+/// Liefert den PAT-Selektor fuer die aktuell implementierte UC-Policy.
+/// WC bleibt absichtlich gesperrt, bis dessen MTRR-Bereichskompatibilitaet
+/// separat nachgewiesen wird.
+pub fn pat_selector_for_policy(
+    pat_msr: u64,
+    policy: MmioCachePolicy,
+) -> Result<u8, MmioCacheError> {
+    validate_pat_msr(pat_msr)?;
+    match policy {
+        MmioCachePolicy::Uncacheable => Ok(MMIO_UC_PAT_INDEX),
+        MmioCachePolicy::WriteCombining => Err(MmioCacheError::UnsupportedPolicy),
+    }
+}
+
+/// Seitengenaue Geometrie fuer eine BAR oder ein anderes physisches MMIO-Fenster.
+///
+/// Die physische BAR-Basis bleibt unveraendert; page_base und mapped_size
+/// beschreiben ausschliesslich den fuer Seitentabellen erforderlichen Bereich.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MmioMappingGeometry {
+    physical_base: u64,
+    size: u64,
+    page_base: u64,
+    page_offset: u64,
+    mapped_size: u64,
+}
+
+impl MmioMappingGeometry {
+    /// Berechnet die seitenausgerichtete Abbildung fuer [physical_base, base + size).
+    ///
+    /// # Errors
+    /// Leere Fenster oder ein Ueberlauf beim Berechnen des Endes bzw. der
+    /// aufgerundeten Seitengrenze werden abgewiesen.
+    pub fn new(physical_base: u64, size: u64) -> Result<Self, MmioError> {
+        if size == 0 {
+            return Err(MmioError::EmptyWindow);
+        }
+        let end = physical_base
+            .checked_add(size)
+            .ok_or(MmioError::InvalidGeometry)?;
+        let page_base = physical_base & !(MMIO_GRANULE - 1);
+        let page_end = end
+            .checked_add(MMIO_GRANULE - 1)
+            .ok_or(MmioError::InvalidGeometry)?
+            & !(MMIO_GRANULE - 1);
+        let mapped_size = page_end
+            .checked_sub(page_base)
+            .ok_or(MmioError::InvalidGeometry)?;
+        if mapped_size == 0 {
+            return Err(MmioError::InvalidGeometry);
+        }
+        Ok(Self {
+            physical_base,
+            size,
+            page_base,
+            page_offset: physical_base - page_base,
+            mapped_size,
+        })
+    }
+    /// Urspruengliche physische BAR-Basis.
+    pub const fn physical_base(self) -> u64 {
+        self.physical_base
+    }
+    /// Urspruengliche Fensterlaenge in Byte.
+    pub const fn size(self) -> u64 {
+        self.size
+    }
+    /// Auf 4 KiB abgerundete physische Mapping-Basis.
+    pub const fn page_base(self) -> u64 {
+        self.page_base
+    }
+    /// Offset der BAR-Basis innerhalb der ersten gemappten Seite.
+    pub const fn page_offset(self) -> u64 {
+        self.page_offset
+    }
+    /// Auf 4 KiB aufgerundete Mapping-Laenge.
+    pub const fn mapped_size(self) -> u64 {
+        self.mapped_size
+    }
+}
 /// Breite eines Registerzugriffs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MmioWidth {
@@ -266,6 +439,81 @@ mod tests {
         MappedBar::map(Ram::new(1024), window())
     }
 
+    #[test]
+    fn pat_default_layout_selects_uc_at_index_three() {
+        let default_pat = 0x0007_0406_0007_0406;
+        assert_eq!(
+            pat_selector_for_policy(default_pat, MmioCachePolicy::Uncacheable),
+            Ok(MMIO_UC_PAT_INDEX)
+        );
+        assert_eq!(MMIO_UC_PTE_BITS, (1 << 3) | (1 << 4));
+    }
+
+    #[test]
+    fn pat_layout_rejects_reserved_types_and_non_uc_index_three() {
+        let reserved = 0x0007_0406_0007_0206;
+        assert!(matches!(
+            validate_pat_msr(reserved),
+            Err(MmioCacheError::InvalidPatType { .. })
+        ));
+        let no_uc_at_three = 0x0007_0406_0007_0406 ^ (6 << 24);
+        assert!(matches!(
+            validate_pat_msr(no_uc_at_three),
+            Err(MmioCacheError::PatEntryThreeNotUncacheable { .. })
+        ));
+    }
+
+    #[test]
+    fn write_combining_is_fail_closed_until_its_mtrr_contract_exists() {
+        assert_eq!(
+            pat_selector_for_policy(0x0007_0406_0007_0406, MmioCachePolicy::WriteCombining),
+            Err(MmioCacheError::UnsupportedPolicy)
+        );
+    }
+
+    #[test]
+    fn mtrr_default_and_fixed_types_are_validated() {
+        assert_eq!(validate_mtrr_default_type(6 | (1 << 11)), Ok(()));
+        assert_eq!(validate_mtrr_type_register(0x0605_0401_0006_0000), Ok(()));
+        assert!(matches!(
+            validate_mtrr_default_type(2),
+            Err(MmioCacheError::InvalidMtrrDefaultType { .. })
+        ));
+        assert_eq!(
+            validate_mtrr_type_register(0x0200_0000_0000_0000),
+            Err(MmioCacheError::InvalidMtrrType { memory_type: 2 })
+        );
+    }
+
+    #[test]
+    fn mmio_mapping_geometry_preserves_unaligned_bar_offset() {
+        let geometry = MmioMappingGeometry::new(0xFEE0_0123, 0x800).unwrap();
+        assert_eq!(geometry.physical_base(), 0xFEE0_0123);
+        assert_eq!(geometry.size(), 0x800);
+        assert_eq!(geometry.page_base(), 0xFEE0_0000);
+        assert_eq!(geometry.page_offset(), 0x123);
+        assert_eq!(geometry.mapped_size(), 0x1000);
+    }
+
+    #[test]
+    fn mmio_mapping_geometry_spans_multiple_pages() {
+        let geometry = MmioMappingGeometry::new(0x1000, 0x3001).unwrap();
+        assert_eq!(geometry.page_base(), 0x1000);
+        assert_eq!(geometry.page_offset(), 0);
+        assert_eq!(geometry.mapped_size(), 0x4000);
+    }
+
+    #[test]
+    fn mmio_mapping_geometry_rejects_empty_and_overflow() {
+        assert_eq!(
+            MmioMappingGeometry::new(0x1000, 0),
+            Err(MmioError::EmptyWindow)
+        );
+        assert_eq!(
+            MmioMappingGeometry::new(u64::MAX - 0x7ff, 0x1000),
+            Err(MmioError::InvalidGeometry)
+        );
+    }
     #[test]
     fn mmio_001_valid_mapping_roundtrips_registers() {
         let mut bar = mapped();
