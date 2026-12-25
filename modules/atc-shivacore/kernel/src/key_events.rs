@@ -26,7 +26,18 @@ pub fn open_key_channel(
     subscriber: Pid,
     capacity: usize,
 ) -> Result<ChannelId, CapabilityError> {
-    let channel = ipc.create_channel(caps, KERNEL, capacity);
+    // The kernel retains the WRITE capability; the owner-side READ
+    // capability explicitly carries DELEGATE so the subscriber receives
+    // READ only. The subscriber never receives DELEGATE or WRITE.
+    let channel = ipc
+        .create_channel_with_rights(
+            caps,
+            KERNEL,
+            capacity,
+            Rights::WRITE,
+            Rights::READ | Rights::DELEGATE,
+        )
+        .expect("statische Key-Channel-Rechte sind gueltig");
     ipc.grant_access(caps, KERNEL, channel, subscriber, Rights::READ)?;
     Ok(channel)
 }
