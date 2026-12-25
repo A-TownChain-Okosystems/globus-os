@@ -56,3 +56,57 @@ macro_rules! serial_println {
     ($fmt:expr, $($arg:tt)*) => ($crate::serial_print!(
         concat!($fmt, "\n"), $($arg)*));
 }
+
+/// Allocation-free, lock-free emergency output for the kernel panic path.
+///
+/// Reinitializes COM1 and polls the transmitter directly. A bounded wait keeps
+/// a failed UART from trapping the CPU inside the panic handler.
+pub fn panic_print(args: core::fmt::Arguments<'_>) {
+    use core::fmt::Write;
+
+    struct PanicUart;
+
+    impl Write for PanicUart {
+        fn write_str(&mut self, value: &str) -> core::fmt::Result {
+            for byte in value.bytes() {
+                let mut status = x86_64::instructions::port::Port::<u8>::new(0x3FD);
+                let mut data = x86_64::instructions::port::Port::<u8>::new(0x3F8);
+                let mut spins = 0usize;
+                loop {
+                    // SAFETY: COM1 line-status register is at I/O port 0x3FD.
+                    let ready = unsafe { status.read() } & 0x20 != 0;
+                    if ready {
+                        // SAFETY: COM1 transmit holding register is at I/O port 0x3F8.
+                        unsafe { data.write(byte) };
+                        break;
+                    }
+                    spins += 1;
+                    if spins >= 100_000 {
+                        break;
+                    }
+                    core::hint::spin_loop();
+                }
+            }
+            Ok(())
+        }
+    }
+
+    // SAFETY: COM1 is the kernel's reserved emergency diagnostic UART.
+    // Reinitialization avoids depending on a possibly-held SERIAL1 lock.
+    unsafe {
+        let mut ier = x86_64::instructions::port::Port::<u8>::new(0x3F9);
+        let mut lcr = x86_64::instructions::port::Port::<u8>::new(0x3FB);
+        let mut data = x86_64::instructions::port::Port::<u8>::new(0x3F8);
+        let mut fcr = x86_64::instructions::port::Port::<u8>::new(0x3FA);
+        let mut mcr = x86_64::instructions::port::Port::<u8>::new(0x3FC);
+        ier.write(0x00);
+        lcr.write(0x80);
+        data.write(0x01);
+        ier.write(0x00);
+        lcr.write(0x03);
+        fcr.write(0xC7);
+        mcr.write(0x0B);
+    }
+
+    let _ = PanicUart.write_fmt(args);
+}
