@@ -33,6 +33,14 @@ pub enum TicketError {
     Replay,
     /// Die Frist des Tickets ist abgelaufen.
     Expired,
+    /// Das Ticket oder ein Eltern-Ticket wurde widerrufen.
+    Revoked,
+    /// Deadline ist nicht endlich oder negativ.
+    InvalidDeadline,
+    /// Der Aussteller des Kindtickets ist nicht der Subject des Elterntickets.
+    ChainIssuerMismatch,
+    /// Das Kindticket erweitert das Energie-Budget des Elterntickets.
+    ChainEnergyBudgetExpanded,
     /// Die Einschraenkungen lassen keine Operation zu.
     ConstraintsTooStrict,
     /// Ein Glied der Kette verweist nicht auf seinen Vorgaenger.
@@ -409,6 +417,14 @@ impl RemoteCapabilityResolver {
             if self.revoked_nonces.contains(&ticket.nonce) {
                 return Err(TicketError::Revoked);
             }
+            if !ticket.constraints.deadline_unix.is_finite()
+                || ticket.constraints.deadline_unix < 0.0
+            {
+                return Err(TicketError::InvalidDeadline);
+            }
+            if ticket.constraints.max_operations == 0 {
+                return Err(TicketError::ConstraintsTooStrict);
+            }
         }
 
         // 3. Kettenintegritaet pruefen (Attenuation).
@@ -451,10 +467,6 @@ impl RemoteCapabilityResolver {
                 return Err(TicketError::ChainOpsExpanded);
             }
             // Deadline erweitert
-            if !child.constraints.deadline_unix.is_finite() || child.constraints.deadline_unix < 0.0
-            {
-                return Err(TicketError::InvalidDeadline);
-            }
             if child.constraints.deadline_unix > parent.constraints.deadline_unix {
                 return Err(TicketError::ChainDeadlineExtended);
             }
