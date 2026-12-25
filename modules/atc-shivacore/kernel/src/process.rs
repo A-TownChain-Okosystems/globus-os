@@ -386,7 +386,12 @@ mod tests {
         let parent_memory = parent.0 as u64;
         let child_memory = child.0 as u64;
         assert!(pm.check_capability(parent, ResourceType::Memory, parent_memory, Rights::EXEC));
-        assert!(pm.check_capability(parent, ResourceType::Memory, parent_memory, Rights::DELEGATE));
+        assert!(pm.check_capability(
+            parent,
+            ResourceType::Memory,
+            parent_memory,
+            Rights::DELEGATE
+        ));
         assert!(!pm.check_capability(child, ResourceType::Memory, child_memory, Rights::EXEC));
         assert!(!pm.check_capability(child, ResourceType::Memory, child_memory, Rights::DELEGATE));
         assert!(!pm.check_capability(child, ResourceType::Memory, child_memory, Rights::SPAWN));
