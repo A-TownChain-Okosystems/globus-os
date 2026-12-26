@@ -37,10 +37,11 @@ globus-diagnostics = { path = "../../../system/diagnostics" }
 libshivacore = { path = "../../../system/shivacore-api" }
 globus-identity-core = { path = "../../../system/identity-core" }
 
-# Cargo ignoriert [profile.*] in Nicht-Wurzel-Paketen, die Panik-Strategie des
-# Kernel-Builds laesst sich hier also nicht setzen. Der Image-Builder
-# (modules/atc-shivacore/boot) fuehrt kein Profil, dort gilt der Cargo-Standard
-# "unwind". Der Punkt ist offen und im Doku-Befund festgehalten.
+# Cargo ignoriert [profile.*] in Nicht-Wurzel-Paketen. Die verbindliche
+# Kernel-Panikstrategie wird deshalb im Root-Cargo.toml unter [profile.kernel]
+# festgelegt und beim Kernel-Build explizit mit --profile kernel aktiviert.
+# Der Image-Builder konsumiert nur den bereits gebauten ELF und bestimmt
+# dessen Panikstrategie nicht.
 
 # Cargo erlaubt `lints.workspace = true` nicht zusammen mit einer Abweichung,
 # deshalb stehen die Workspace-Werte hier ausgeschrieben. Der Kernel greift an
