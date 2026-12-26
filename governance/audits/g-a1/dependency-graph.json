@@ -1,0 +1,66 @@
+{
+  "schema": "globusos.dependency-graph.v1",
+  "audit": "G-A1/SYS-03",
+  "repository": "A-TownChain-Okosystems/globus-os",
+  "source_baseline": {
+    "pr": 165,
+    "head": "7825ea49e4346ad8657357fb9fa19634e9c6be9b"
+  },
+  "nodes": [
+    {
+      "id": "USER_PROCESS_SYSTEM_KILL",
+      "symbol": "UserProcessSystem::kill()",
+      "status": "CONFIRMED_SOURCE_GAP",
+      "path": "modules/atc-shivacore/kernel/src/user_sched.rs",
+      "line": 818,
+      "details": "Performs signal unregister and scheduler/userspace exit; does not call cleanup_process(pid) or take_back_from(pid)."
+    },
+    {
+      "id": "USER_PROCESS_SYSTEM_CALLERS",
+      "status": "NOT_FOUND_IN_KERNEL_SRC",
+      "scope": "61 Rust files under modules/atc-shivacore/kernel/src/",
+      "details": "Only internal timer_tick() caller at user_sched.rs:841 and tests at lines 1529, 1556, 1579; no external production caller found within scanned kernel source tree."
+    },
+    {
+      "id": "CANONICAL_EXIT_PATH",
+      "symbol": "exit_current_process()",
+      "path": "modules/atc-shivacore/kernel/src/interrupts.rs",
+      "status": "PRESENT",
+      "details": "Calls cleanup_process(pid) before USER_SCHEDULER.exit_process(...) except service restart path, which retains the process lifecycle."
+    },
+    {
+      "id": "CANONICAL_CLEANUP",
+      "symbol": "cleanup_process(pid)",
+      "path": "modules/atc-shivacore/kernel/src/interrupts.rs",
+      "status": "PRESENT",
+      "details": "Revokes capabilities, releases IPC and returns console ownership through framebuffer::take_back_from(pid)."
+    }
+  ],
+  "edges": [
+    {
+      "from": "CANONICAL_EXIT_PATH",
+      "to": "CANONICAL_CLEANUP",
+      "kind": "production_teardown",
+      "status": "ACTIVE"
+    },
+    {
+      "from": "USER_PROCESS_SYSTEM_KILL",
+      "to": "CANONICAL_CLEANUP",
+      "kind": "required_if_reactivated",
+      "status": "MISSING_BY_DESIGN",
+      "active_production_edge": false
+    }
+  ],
+  "sys03": {
+    "status": "NOT_ESTABLISHED",
+    "active_production_blocker": false,
+    "reason": "No production caller of UserProcessSystem::kill() was found in the scanned kernel source tree; public module visibility means external consumers outside this tree were not exhaustively assessed.",
+    "reactivation_gate": "Separate SYS-03 follow-up PR; must bind kill/exit to mandatory cleanup_process(pid) and CONSOLE_OWNER teardown before scheduler removal."
+  },
+  "source_blobs": {
+    "user_sched.rs": "36f155e881af18d5cb379f9d930acd8513b5dd22",
+    "interrupts.rs": "8ed3fcef62e054b2cc0fa92df991f8dba97cdb5d",
+    "console_owner.rs": "58db5c853fbc7ad00ff8083a006a91a6c0d90be7",
+    "framebuffer.rs": "b3328f8b57706afdecd46a74aaf50fbd900848a7"
+  }
+}
