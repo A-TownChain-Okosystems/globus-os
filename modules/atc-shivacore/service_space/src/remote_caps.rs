@@ -545,6 +545,13 @@ impl<S: RevocationStore> RemoteCapabilityResolver<S> {
             {
                 return Err(TicketError::ResourceMismatch);
             }
+            // S-4/I-2/I-6/I-7: nicht delegierbare Rechte zuerst klassifizieren.
+            // Das gilt auch dann, wenn das verbotene Recht zugleich eine
+            // Erweiterung gegenueber dem Parent darstellt.
+            let forbidden = Rights::DELEGATE | Rights::MANAGE | Rights::AUDIT | Rights::SIGN;
+            if (child.resource.rights.0 & forbidden.0) != 0 {
+                return Err(TicketError::NonDelegableRights);
+            }
             // Rechte erweitert (I-1).
             if (child.resource.rights.0 & !parent.resource.rights.0) != 0 {
                 return Err(TicketError::ChainRightsExpanded);
@@ -552,12 +559,6 @@ impl<S: RevocationStore> RemoteCapabilityResolver<S> {
             // Delegation setzt DELEGATE im Eltern-Ticket voraus.
             if !parent.resource.rights.has(Rights::DELEGATE) {
                 return Err(TicketError::NoDelegateRight);
-            }
-            // S-4/I-2/I-6/I-7: keine automatische Subdelegation,
-            // MANAGE/AUDIT nicht delegierbar, SIGN ohne Policy gesperrt.
-            let forbidden = Rights::DELEGATE | Rights::MANAGE | Rights::AUDIT | Rights::SIGN;
-            if (child.resource.rights.0 & forbidden.0) != 0 {
-                return Err(TicketError::NonDelegableRights);
             }
             // max_operations erweitert
             if child.constraints.max_operations > parent.constraints.max_operations {
