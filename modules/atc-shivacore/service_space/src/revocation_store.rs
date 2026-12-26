@@ -26,11 +26,14 @@ const MAX_KEY_FIELD: usize = 96;
 /// Stable identity for a ticket. Nonces are scoped to their issuer DID.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RevocationKey {
+    /// DID of the ticket issuer; empty only for a global nonce key.
     pub issuer_did: String,
+    /// Ticket nonce scoped to the issuer DID.
     pub nonce: String,
 }
 
 impl RevocationKey {
+    /// Creates a validated issuer-scoped revocation key.
     pub fn new(issuer_did: &str, nonce: &str) -> Result<Self, RevocationStoreError> {
         if issuer_did.is_empty()
             || issuer_did.len() > MAX_KEY_FIELD
@@ -57,33 +60,51 @@ impl RevocationKey {
     }
 }
 
+/// Errors returned by revocation-store validation, persistence, and recovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevocationStoreError {
+    /// A ticket identity contains an empty or oversized field.
     InvalidKey,
+    /// A journal record is malformed, out of sequence, or has an invalid checksum.
     Corrupt,
+    /// The append-only journal has no free record slots.
     Full,
+    /// A block-device read or write failed.
     Io,
+    /// The block device cannot guarantee persistence through a flush operation.
     FlushUnsupported,
+    /// A ticket was registered with a different parent than its existing lineage.
     LineageConflict,
+    /// The referenced parent ticket has no registered lineage record.
     MissingParent,
+    /// A cycle was found while traversing ticket ancestry.
     LineageCycle,
+    /// A prior storage failure poisoned the active store instance.
     Poisoned,
+    /// The reserved block range has not been explicitly formatted.
     NotInitialized,
+    /// Formatting was attempted on a range that is already initialized.
     AlreadyInitialized,
+    /// The journal superblock is invalid or does not match the configured range.
     InvalidSuperblock,
+    /// The requested block range or block geometry is invalid.
     InvalidGeometry,
 }
 
 /// Implementations must serialize writers and make successful mutations durable.
 pub trait RevocationStore {
+    /// Returns whether the ticket identity has been revoked.
     fn is_revoked(&self, key: &RevocationKey) -> Result<bool, RevocationStoreError>;
+    /// Returns the registered parent identity, or an error if lineage is unknown.
     fn parent_of(&self, key: &RevocationKey)
     -> Result<Option<RevocationKey>, RevocationStoreError>;
+    /// Persists a ticket identity and its optional parent relationship.
     fn register_ticket(
         &mut self,
         key: &RevocationKey,
         parent: Option<&RevocationKey>,
     ) -> Result<(), RevocationStoreError>;
+    /// Persists revocation of a ticket identity; returns false if already revoked.
     fn revoke(&mut self, key: &RevocationKey) -> Result<bool, RevocationStoreError>;
 
     /// Checks the key and all ancestors. Missing metadata and cycles fail closed.
@@ -110,6 +131,7 @@ pub struct InMemoryRevocationStore {
     revoked: BTreeSet<RevocationKey>,
 }
 impl InMemoryRevocationStore {
+    /// Creates an empty volatile store for tests or explicitly ephemeral use.
     pub fn new() -> Self {
         Self::default()
     }
@@ -143,10 +165,10 @@ impl RevocationStore for InMemoryRevocationStore {
             }
             return Ok(());
         }
-        if let Some(parent_key) = parent {
-            if !self.parents.contains_key(parent_key) {
-                return Err(RevocationStoreError::MissingParent);
-            }
+        if let Some(parent_key) = parent
+            && !self.parents.contains_key(parent_key)
+        {
+            return Err(RevocationStoreError::MissingParent);
         }
         self.parents.insert(key.clone(), parent.cloned());
         Ok(())
@@ -258,6 +280,7 @@ impl<D: BlockDevice> BlockRevocationStore<D> {
         Ok(store)
     }
 
+    /// Returns the underlying block device after relinquishing the store.
     pub fn into_device(self) -> D {
         self.device
     }
@@ -311,10 +334,10 @@ impl<D: BlockDevice> BlockRevocationStore<D> {
                         return Err(RevocationStoreError::LineageConflict);
                     }
                 } else {
-                    if let Some(ref p) = parent {
-                        if !self.parents.contains_key(p) {
-                            return Err(RevocationStoreError::MissingParent);
-                        }
+                    if let Some(ref p) = parent
+                        && !self.parents.contains_key(p)
+                    {
+                        return Err(RevocationStoreError::MissingParent);
                     }
                     self.parents.insert(key, parent);
                 }
@@ -407,10 +430,10 @@ impl<D: BlockDevice> RevocationStore for BlockRevocationStore<D> {
             }
             return Ok(());
         }
-        if let Some(parent_key) = parent {
-            if !self.parents.contains_key(parent_key) {
-                return Err(RevocationStoreError::MissingParent);
-            }
+        if let Some(parent_key) = parent
+            && !self.parents.contains_key(parent_key)
+        {
+            return Err(RevocationStoreError::MissingParent);
         }
         self.append(KIND_TICKET, key, parent)?;
         self.parents.insert(key.clone(), parent.cloned());
