@@ -1,0 +1,62 @@
+{
+  "schema": "globusos.validation.v1",
+  "audit": "G-A1/SYS-03",
+  "repository": "A-TownChain-Okosystems/globus-os",
+  "source_baseline": {
+    "pr": 165,
+    "head": "7825ea49e4346ad8657357fb9fa19634e9c6be9b"
+  },
+  "branch": "audit/g-a1-sys03-manifest-2026-12-26",
+  "sys03": {
+    "status": "NOT_ESTABLISHED",
+    "source_gap": "CONFIRMED_SOURCE_GAP",
+    "active_production_blocker": false,
+    "caller_scan": "NOT_FOUND_IN_KERNEL_SRC",
+    "scope_rust_files": 61
+  },
+  "g_a1": {
+    "status": "BLOCKED",
+    "gates": {
+      "fresh_profile_kernel_build": {
+        "status": "MISSING",
+        "required": "Build exact source baseline with cargo +nightly build -p shivacore --profile kernel --target x86_64-unknown-none --features x86-boot."
+      },
+      "elf_unwind_resume_check": {
+        "status": "MISSING",
+        "required": "Inspect freshly built exact-baseline ELF and record absence/presence of _Unwind_Resume."
+      },
+      "qemu_uefi_abc_runs": {
+        "status": "MISSING",
+        "required": "Run A/B/C on QEMU UEFI Haswell+AVX2 with stable test controls and capture raw logs."
+      },
+      "ring_buffer_abc_dumps": {
+        "status": "MISSING",
+        "required": "Capture all three preallocated BSP ring-buffer dumps, sequence numbers and overflow counters."
+      }
+    },
+    "telemetry": {
+      "status": "PENDING_IMPLEMENTATION_VALIDATION",
+      "design": "Preallocated BSP-only lock-free ring buffer; cpu_id_valid=false; no owner_cpu; classify unresolved CPU identity as UNVERIFIED_CPU_ID; panic_entered marker before observed lock access; no serial/framebuffer output from telemetry."
+    }
+  },
+  "doc_drift": {
+    "source_finding": "The source baseline workflow used --release and the release ELF path, while scripts/qemu_boot.sh used --profile kernel. The root profile.kernel sets panic=abort.",
+    "remediation": "Updated workflow build invocation to --profile kernel and its kernel ELF path; clarified kernel Cargo.toml comment that the image builder consumes an ELF and does not determine its panic strategy.",
+    "status": "FIXED_IN_BRANCH_PENDING_BUILD_VERIFICATION"
+  },
+  "evidence": {
+    "source_review": "REVIEWED_SHA_BOUND",
+    "fresh_build": false,
+    "fresh_elf_check": false,
+    "qemu_measurements": false,
+    "ci_dispatched": false,
+    "paid_jobs_dispatched": false
+  },
+  "governance": {
+    "mode": "FEATURE_BRANCH_ONLY",
+    "main_modified": false,
+    "pr_165_merged": false,
+    "paid_ci_or_gpu_authorized": false,
+    "user_sched_apic_irq_routing_modified": false
+  }
+}
