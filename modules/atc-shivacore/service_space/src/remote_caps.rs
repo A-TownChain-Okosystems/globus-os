@@ -349,6 +349,7 @@ impl<S: RevocationStore> RemoteCapabilityResolver<S> {
         })
     }
 
+    /// Returns the backing revocation store, consuming the resolver.
     pub fn into_store(self) -> S {
         self.revocation_store
     }
@@ -364,6 +365,7 @@ impl<S: RevocationStore> RemoteCapabilityResolver<S> {
         self.try_revoke_ticket(nonce).unwrap_or(false)
     }
 
+    /// Revokes the ticket identified by its nonce and persists the revocation.
     pub fn try_revoke_ticket(&mut self, nonce: &str) -> Result<bool, TicketError> {
         let key =
             RevocationKey::global_nonce(nonce).map_err(|_| TicketError::RevocationStoreFailure)?;
@@ -958,7 +960,7 @@ mod tests {
         // Revoke the parent after the child capability has already been derived.
         assert!(
             after_restart
-                .revoke_ticket_for(&alice.did(), "durable-parent")
+                .revoke_ticket_for(alice.did(), "durable-parent")
                 .unwrap()
         );
         let device = after_restart.into_store().into_device();
