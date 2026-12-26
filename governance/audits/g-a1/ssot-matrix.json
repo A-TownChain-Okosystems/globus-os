@@ -1,0 +1,52 @@
+{
+  "schema": "globusos.ssot-matrix.v1",
+  "audit": "G-A1/SYS-03",
+  "repository": "A-TownChain-Okosystems/globus-os",
+  "source_baseline": {
+    "pr": 165,
+    "head": "7825ea49e4346ad8657357fb9fa19634e9c6be9b"
+  },
+  "entries": [
+    {
+      "id": "USER_PROCESS_SYSTEM",
+      "symbol": "UserProcessSystem",
+      "path": "modules/atc-shivacore/kernel/src/user_sched.rs",
+      "classification": "TEST_OR_LEGACY_ONLY",
+      "disposition": "ISOLATE",
+      "production": false,
+      "evidence": "No production caller found in the 61 Rust files under modules/atc-shivacore/kernel/src/; only timer_tick internal call and tests."
+    },
+    {
+      "id": "CANONICAL_USER_SCHEDULER",
+      "symbol": "USER_SCHEDULER",
+      "path": "modules/atc-shivacore/kernel/src/interrupts.rs",
+      "classification": "CANONICAL_RUNTIME_PATH",
+      "production": true,
+      "teardown": "cleanup_process(pid) before scheduler exit on normal termination and handled exception paths."
+    },
+    {
+      "id": "PROCESS_MODULE_MANAGER",
+      "symbol": "process::ProcessManager",
+      "path": "modules/atc-shivacore/kernel/src/process.rs",
+      "classification": "SEPARATE_PROCESS_MANAGER",
+      "production_identity": "Distinct from UserProcessSystem and ats1000::ProcessManager trait."
+    },
+    {
+      "id": "ATS1000_PROCESS_MANAGER_TRAIT",
+      "symbol": "ats1000::ProcessManager",
+      "path": "modules/atc-shivacore/kernel/src/ats1000.rs",
+      "classification": "SEPARATE_TRAIT",
+      "production_identity": "Distinct trait contract; do not merge its identity with process::ProcessManager."
+    }
+  ],
+  "policy": {
+    "reactivation": "Only through a separate SYS-03 follow-up PR after G-A1; require mandatory teardown contract including cleanup_process(pid), CONSOLE_OWNER release, capability revocation and IPC/resource cleanup as applicable.",
+    "forbidden_until_g_a1": "No edits to user_sched.rs, APIC, or IRQ routing."
+  },
+  "source_blobs": {
+    "user_sched.rs": "36f155e881af18d5cb379f9d930acd8513b5dd22",
+    "interrupts.rs": "8ed3fcef62e054b2cc0fa92df991f8dba97cdb5d",
+    "process.rs": "85a2f3e6f59a8b3c23a0100b1a658bb86b494b71",
+    "ats1000.rs": "9dc015c125c6f9ebb52b1335146cf67244e2408c"
+  }
+}
