@@ -70,7 +70,7 @@ jobs:
         env:
           RUSTFLAGS: '-C target-cpu=x86-64 --cfg curve25519_dalek_backend="serial" --cfg chacha20_force_soft'
         run: |
-          cargo +nightly build -p shivacore --release \
+          cargo +nightly build -p shivacore --profile kernel \
             --target x86_64-unknown-none \
             --features x86-boot
 
@@ -96,7 +96,7 @@ jobs:
           # Der Boot-Builder ist kein Workspace-Mitglied mehr (Nightly-Zwang
           # des bootloader-Crates). Er wird in seinem Verzeichnis gebaut.
           ( cd modules/atc-shivacore/boot && cargo +nightly run --release -- \
-            "$GITHUB_WORKSPACE/target/x86_64-unknown-none/release/shivacore" \
+            "$GITHUB_WORKSPACE/target/x86_64-unknown-none/kernel/shivacore" \
             "$GITHUB_WORKSPACE/target/boot-images" \
             "init=$GITHUB_WORKSPACE/modules/atc-shivacore/init_program/target/x86_64-unknown-none/release/shivacore-init" )
 
