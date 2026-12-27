@@ -50,7 +50,7 @@ impl SimulatedTimerSource {
     /// Erhoeht die simulierte Zeit um n Nanosekunden.
     pub fn advance(&self, ns: u64) {
         let mut t = self.current_ns.lock();
-        *t += ns;
+        *t = t.saturating_add(ns);
     }
 
     /// Setzt die simulierte Zeit auf einen festen Wert.
@@ -139,15 +139,27 @@ pub enum TimerCallback {
     Alarm,
 }
 
-/// Verwaltet alle Timer-Events, sortiert nach Deadline.
+/// Fehler bei der Registrierung eines Timers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerScheduleError {
+    /// Die Addition der aktuellen Zeit und der Verzögerung läuft über.
+    DeadlineOverflow,
+    /// Die Kennungen des Timermanagers sind ausgeschöpft.
+    IdentifierExhausted,
+    /// Ein periodischer Timer benötigt ein Intervall größer null.
+    ZeroInterval,
+}
+
+/// Verwaltet alle Timer-Events, sortiert nach Deadline und eindeutiger Kennung.
 pub struct TimerManager {
-    events: BTreeMap<u64, TimerEvent>, // deadline_ns -> event
+    // Die ID ist Teil des Schlüssels: gleiche Deadlines dürfen sich nicht verdrängen.
+    events: BTreeMap<(u64, u64), TimerEvent>,
     next_id: u64,
     source: &'static dyn TimerSource,
 }
 
 impl TimerManager {
-    /// Leerer Verwalter; Kennungen beginnen bei 1. Die Ereignisse liegen nach Frist in einer Abbildung, deshalb verdraengt eine zweite Anmeldung mit derselben Frist die erste.
+    /// Leerer Verwalter; Kennungen beginnen bei 1.
     pub fn new(source: &'static dyn TimerSource) -> Self {
         TimerManager {
             events: BTreeMap::new(),
@@ -156,49 +168,75 @@ impl TimerManager {
         }
     }
 
-    /// Registriert einen Sleep-Timer für einen Prozess.
+    fn schedule(
+        &mut self,
+        pid: u64,
+        delay_ns: u64,
+        callback_type: TimerCallback,
+    ) -> Result<u64, TimerScheduleError> {
+        if matches!(callback_type, TimerCallback::Periodic(0)) {
+            return Err(TimerScheduleError::ZeroInterval);
+        }
+        let deadline = self
+            .source
+            .now_ns()
+            .checked_add(delay_ns)
+            .ok_or(TimerScheduleError::DeadlineOverflow)?;
+        let id = self.next_id;
+        let next_id = id
+            .checked_add(1)
+            .ok_or(TimerScheduleError::IdentifierExhausted)?;
+        let event = TimerEvent {
+            id,
+            deadline_ns: deadline,
+            pid,
+            callback_type,
+        };
+        self.events.insert((deadline, id), event);
+        self.next_id = next_id;
+        Ok(id)
+    }
+
+    /// Registriert einen Sleep-Timer und meldet Rechen-/ID-Fehler explizit.
+    pub fn try_sleep(
+        &mut self,
+        pid: u64,
+        duration_ns: u64,
+    ) -> Result<u64, TimerScheduleError> {
+        self.schedule(pid, duration_ns, TimerCallback::Wakeup(pid))
+    }
+
+    /// Kompatibilitäts-Wrapper; 0 signalisiert eine abgelehnte Registrierung.
     pub fn sleep(&mut self, pid: u64, duration_ns: u64) -> u64 {
-        let deadline = self.source.now_ns() + duration_ns;
-        let id = self.next_id;
-        self.next_id += 1;
-        let event = TimerEvent {
-            id,
-            deadline_ns: deadline,
-            pid,
-            callback_type: TimerCallback::Wakeup(pid),
-        };
-        self.events.insert(deadline, event);
-        id
+        self.try_sleep(pid, duration_ns).unwrap_or(0)
     }
 
-    /// Registriert einen periodischen Timer.
+    /// Registriert einen periodischen Timer und meldet Rechen-/ID-Fehler explizit.
+    pub fn try_schedule_periodic(
+        &mut self,
+        pid: u64,
+        interval_ns: u64,
+    ) -> Result<u64, TimerScheduleError> {
+        self.schedule(pid, interval_ns, TimerCallback::Periodic(interval_ns))
+    }
+
+    /// Kompatibilitäts-Wrapper; 0 signalisiert eine abgelehnte Registrierung.
     pub fn schedule_periodic(&mut self, pid: u64, interval_ns: u64) -> u64 {
-        let deadline = self.source.now_ns() + interval_ns;
-        let id = self.next_id;
-        self.next_id += 1;
-        let event = TimerEvent {
-            id,
-            deadline_ns: deadline,
-            pid,
-            callback_type: TimerCallback::Periodic(interval_ns),
-        };
-        self.events.insert(deadline, event);
-        id
+        self.try_schedule_periodic(pid, interval_ns).unwrap_or(0)
     }
 
-    /// Registriert einen einmaligen Alarm.
+    /// Registriert einen einmaligen Alarm und meldet Rechen-/ID-Fehler explizit.
+    pub fn try_schedule_alarm(
+        &mut self,
+        pid: u64,
+        delay_ns: u64,
+    ) -> Result<u64, TimerScheduleError> {
+        self.schedule(pid, delay_ns, TimerCallback::Alarm)
+    }
+
+    /// Kompatibilitäts-Wrapper; 0 signalisiert eine abgelehnte Registrierung.
     pub fn schedule_alarm(&mut self, pid: u64, delay_ns: u64) -> u64 {
-        let deadline = self.source.now_ns() + delay_ns;
-        let id = self.next_id;
-        self.next_id += 1;
-        let event = TimerEvent {
-            id,
-            deadline_ns: deadline,
-            pid,
-            callback_type: TimerCallback::Alarm,
-        };
-        self.events.insert(deadline, event);
-        id
+        self.try_schedule_alarm(pid, delay_ns).unwrap_or(0)
     }
 
     /// Bricht einen Timer ab. (Sucht nach der event-ID.)
@@ -206,25 +244,25 @@ impl TimerManager {
         let key = self
             .events
             .iter()
-            .find(|(_, e)| e.id == event_id)
-            .map(|(&k, _)| k);
+            .find(|(_, event)| event.id == event_id)
+            .map(|(&key, _)| key);
         match key {
-            Some(k) => self.events.remove(&k).is_some(),
+            Some(key) => self.events.remove(&key).is_some(),
             None => false,
         }
     }
 
-    /// Prüft alle Timer und liefert die fired events (Deadlines die erreicht wurden).
+    /// Prüft alle Timer und liefert die abgelaufenen Events.
     /// Bei periodischen Timern wird der nächste Tick automatisch eingetragen.
     pub fn tick(&mut self) -> Vec<TimerEvent> {
         let now = self.source.now_ns();
         let mut fired = Vec::new();
 
         loop {
-            let expired_keys: Vec<u64> = self
+            let expired_keys: Vec<(u64, u64)> = self
                 .events
                 .keys()
-                .filter(|&&deadline| deadline <= now)
+                .filter(|(deadline, _)| *deadline <= now)
                 .copied()
                 .collect();
 
@@ -235,17 +273,19 @@ impl TimerManager {
             for key in expired_keys {
                 if let Some(event) = self.events.remove(&key) {
                     if let TimerCallback::Periodic(interval) = event.callback_type {
-                        let next_deadline = event.deadline_ns + interval;
-                        let mut next_event = event.clone();
-                        next_event.deadline_ns = next_deadline;
-                        self.events.insert(next_deadline, next_event);
+                        // Never wrap a periodic deadline back into the past.
+                        if let Some(next_deadline) = event.deadline_ns.checked_add(interval) {
+                            let mut next_event = event.clone();
+                            next_event.deadline_ns = next_deadline;
+                            self.events.insert((next_deadline, event.id), next_event);
+                        }
                     }
                     fired.push(event);
                 }
             }
         }
 
-        fired.sort_by_key(|e| e.deadline_ns);
+        fired.sort_by_key(|event| (event.deadline_ns, event.id));
         fired
     }
 
@@ -256,13 +296,13 @@ impl TimerManager {
 
     /// Nächste Deadline in Nanosekunden (oder None wenn keine Timer aktiv).
     pub fn next_deadline(&self) -> Option<u64> {
-        self.events.keys().next().copied()
+        self.events.keys().next().map(|(deadline, _)| *deadline)
     }
 
     /// Zeit bis zur nächsten Deadline in Nanosekunden.
     pub fn time_to_next_deadline(&self) -> Option<u64> {
         self.next_deadline()
-            .map(|d| d.saturating_sub(self.source.now_ns()))
+            .map(|deadline| deadline.saturating_sub(self.source.now_ns()))
     }
 }
 
@@ -457,6 +497,56 @@ mod tests {
         let fired = tm.tick();
         assert_eq!(fired.len(), 3); // fires at 100, 200, 300ms
         assert_eq!(tm.active_count(), 1); // next at 400ms
+    }
+
+    #[test]
+    fn timers_with_identical_deadlines_are_both_retained() {
+        let src = make_source();
+        let mut tm = TimerManager::new(src);
+        let first = tm.sleep(11, 1_000);
+        let second = tm.schedule_alarm(22, 1_000);
+        assert_ne!(first, second);
+        assert_eq!(tm.active_count(), 2);
+        src.advance(1_000);
+        let fired = tm.tick();
+        assert_eq!(fired.len(), 2);
+        assert_eq!(fired[0].pid, 11);
+        assert_eq!(fired[1].pid, 22);
+    }
+
+    #[test]
+    fn checked_registration_rejects_deadline_overflow() {
+        let src = make_source();
+        src.set(u64::MAX - 5);
+        let mut tm = TimerManager::new(src);
+        assert_eq!(
+            tm.try_sleep(1, 6),
+            Err(TimerScheduleError::DeadlineOverflow)
+        );
+        assert_eq!(tm.active_count(), 0);
+    }
+
+    #[test]
+    fn periodic_timer_rejects_zero_interval() {
+        let src = make_source();
+        let mut tm = TimerManager::new(src);
+        assert_eq!(
+            tm.try_schedule_periodic(1, 0),
+            Err(TimerScheduleError::ZeroInterval)
+        );
+        assert_eq!(tm.active_count(), 0);
+    }
+
+    #[test]
+    fn periodic_timer_is_not_rearmed_after_deadline_overflow() {
+        let src = make_source();
+        src.set(u64::MAX - 10);
+        let mut tm = TimerManager::new(src);
+        assert_eq!(tm.schedule_periodic(1, 5), 1);
+        src.set(u64::MAX);
+        let fired = tm.tick();
+        assert_eq!(fired.len(), 1);
+        assert_eq!(tm.active_count(), 0);
     }
 
     // ── TimerManager — Alarm ────────────────────────────────────────────────
