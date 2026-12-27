@@ -3609,6 +3609,36 @@ mod tests {
     }
 
     #[test]
+    fn test_imported_symbol_reference_is_released_on_unload() {
+        let mut reg = ModuleRegistry::new();
+        let exporter = ModuleDescriptor::new("exporter", "1.0.0")
+            .with_export("owned_symbol", SymbolType::Function);
+        let importer = ModuleDescriptor::new("importer", "1.0.0").import_symbol("owned_symbol");
+
+        reg.register(exporter).unwrap();
+        reg.register(importer).unwrap();
+        reg.load("exporter").unwrap();
+        reg.load("importer").unwrap();
+
+        assert_eq!(
+            reg.lookup_symbol("owned_symbol").unwrap().ref_count,
+            1,
+            "loading an importer must acquire exactly one symbol reference"
+        );
+
+        reg.unload("importer").unwrap();
+
+        assert_eq!(
+            reg.lookup_symbol("owned_symbol").unwrap().ref_count,
+            0,
+            "unloading an importer must release its symbol reference"
+        );
+
+        reg.unload("exporter").unwrap();
+        assert!(reg.lookup_symbol("owned_symbol").is_none());
+    }
+
+    #[test]
     fn test_multiple_modules_same_priority() {
         let mut reg = ModuleRegistry::new();
         for i in 0..5 {
