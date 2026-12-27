@@ -2476,7 +2476,6 @@ extern "x86-interrupt" fn keyboard_interrupt_handler_at_device_vector(
     }
 }
 
-
 /// Structural contract tests: every terminal Ring-3 exit must use one owner.
 #[cfg(test)]
 mod process_exit_contract_tests {
@@ -2484,14 +2483,18 @@ mod process_exit_contract_tests {
     fn syscall_and_exception_paths_share_one_terminal_transition() {
         let source = include_str!("interrupts.rs");
 
-        let exit_start = source.find("fn exit_current_process").expect("syscall exit missing");
+        let exit_start = source
+            .find("fn exit_current_process")
+            .expect("syscall exit missing");
         let exit_end = source[exit_start..]
             .find("\n/// Reiht die Seitentabellen-Frames")
             .map(|offset| exit_start + offset)
             .expect("end of syscall exit not found");
         assert!(source[exit_start..exit_end].contains("terminate_process_and_switch"));
 
-        let exception_start = source.find("fn handle_exception").expect("exception path missing");
+        let exception_start = source
+            .find("fn handle_exception")
+            .expect("exception path missing");
         let exception_end = source[exception_start..]
             .find("\n#[unsafe(no_mangle)]")
             .map(|offset| exception_start + offset)
@@ -2513,7 +2516,9 @@ mod process_exit_contract_tests {
     #[test]
     fn resource_cleanup_is_not_misreported_as_process_termination() {
         let source = include_str!("interrupts.rs");
-        let cleanup_start = source.find("pub fn cleanup_process").expect("cleanup missing");
+        let cleanup_start = source
+            .find("pub fn cleanup_process")
+            .expect("cleanup missing");
         let cleanup_end = source[cleanup_start..]
             .find("\n/// Ergebnis des integrierten Exit-Cleanup-Selbsttests")
             .map(|offset| cleanup_start + offset)
