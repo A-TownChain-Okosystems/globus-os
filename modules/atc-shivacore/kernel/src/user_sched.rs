@@ -1547,7 +1547,10 @@ mod tests {
     #[test]
     fn kill_unknown_or_already_exited_process_returns_false() {
         let mut sys = UserProcessSystem::new();
-        assert!(!sys.kill(Pid(0xFFFF), 1), "unbekannte PID darf nicht Erfolg melden");
+        assert!(
+            !sys.kill(Pid(0xFFFF), 1),
+            "unbekannte PID darf nicht Erfolg melden"
+        );
 
         let pid = sys.spawn(UserBinary::hello_world(), 0).unwrap();
         assert!(sys.kill(pid, 1));
