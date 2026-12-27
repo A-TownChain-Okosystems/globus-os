@@ -554,40 +554,35 @@ fn reset_service_process(frame: &mut UserTrapFrame, service: &crate::services::S
 /// Zombie setzen, erst dann auf den naechsten umschalten. Das Reaping und die
 /// Frame-Freigabe passieren im Timer-Tick — der Syscall-Pfad schaltet keinen
 /// Speicher frei.
-fn exit_current_process(frame: &mut UserTrapFrame, pid: Pid, exit_code: i32) {
-    // Ein Dienst verschwindet nicht, er kehrt an seinen Startzustand zurueck.
-    // Das passiert VOR dem Widerruf der Capabilities: danach haette der neue
-    // Lauf keine Rechte mehr, und ein Neustart ohne Rechte waere ein Dienst,
-    // der nichts tun kann.
-    if let Some(service) = crate::services::restart(u64::from(pid.0)) {
-        reset_service_process(frame, &service);
-        serial_println!(
-            "ShivaCore: Dienst '{}' PID={} neu gestartet (Versuch {}/{}) — Stapel geleert, Startvertrag neu geschrieben, Capabilities bleiben",
-            service.name,
-            pid.0,
-            service.attempts,
-            service.limit
-        );
-        return;
-    }
-    // cleanup_process() widerruft Rechte und fuehrt genau eine TLB-
-    // Invalidierung aus. Der Exit-Orchestrator loest sie nicht ein zweites Mal aus.
+/// Einziger terminaler Prozess-Exit fuer Syscall- und Ausnahme-Pfade.
+///
+/// Dienstneustarts werden vorher entschieden; hier bedeutet Eintritt immer
+/// endgueltige Terminierung. Ressourcen-Cleanup, Exit-Audit, Zombie-Uebergang
+/// und Kontextwechsel bleiben dadurch ein gemeinsamer Lifecycle-Vertrag.
+fn terminate_process_and_switch(
+    frame: &mut UserTrapFrame,
+    pid: Pid,
+    exit_code: i32,
+    source: &str,
+) {
     let revoked = cleanup_process(pid);
     shivacore::security::record(
         "kernel",
         "process.exit",
         &alloc::format!(
-            "pid={:?} code={} caps_widerrufen={}",
+            "pid={:?} code={} source={} caps_widerrufen={}",
             pid,
             exit_code,
+            source,
             revoked
         ),
         shivacore::security::AuditResult::Allowed,
     );
     serial_println!(
-        "ShivaCore: Exit-Syscall PID={:?} Code={} — {} Capabilities widerrufen, TLB geleert",
+        "ShivaCore: Prozess-Exit PID={:?} Code={} Quelle={} — {} Capabilities widerrufen, TLB geleert",
         pid,
         exit_code,
+        source,
         revoked
     );
 
@@ -601,7 +596,7 @@ fn exit_current_process(frame: &mut UserTrapFrame, pid: Pid, exit_code: i32) {
         Some((next_pid, next)) => {
             let cr3 = {
                 let mut guard = USER_SCHEDULER.lock();
-                guard.as_ref().and_then(|s| s.cr3_of(next_pid))
+                guard.as_ref().and_then(|scheduler| scheduler.cr3_of(next_pid))
             };
             if let Some(cr3) = cr3 {
                 shivacore::addr_space::install_raw(cr3);
@@ -623,6 +618,26 @@ fn exit_current_process(frame: &mut UserTrapFrame, pid: Pid, exit_code: i32) {
             }
         }
     }
+}
+
+/// Beendet den aufrufenden Prozess aus einem Syscall heraus.
+///
+/// Ein Dienstneustart geschieht vor dem terminalen Exit und behaelt seine
+/// Capabilities. Nach dem Neustart-Limit geht der Prozess durch denselben
+/// terminalen Lifecycle wie jeder andere Prozess.
+fn exit_current_process(frame: &mut UserTrapFrame, pid: Pid, exit_code: i32) {
+    if let Some(service) = crate::services::restart(u64::from(pid.0)) {
+        reset_service_process(frame, &service);
+        serial_println!(
+            "ShivaCore: Dienst '{}' PID={} neu gestartet (Versuch {}/{}) — Stapel geleert, Startvertrag neu geschrieben, Capabilities bleiben",
+            service.name,
+            pid.0,
+            service.attempts,
+            service.limit
+        );
+        return;
+    }
+    terminate_process_and_switch(frame, pid, exit_code, "syscall");
 }
 
 /// Reiht die Seitentabellen-Frames eines beendeten Prozesses zur Freigabe ein.
@@ -763,7 +778,7 @@ pub fn cleanup_process(pid: Pid) -> usize {
     x86_64::instructions::tlb::flush_all();
     shivacore::security::record(
         "kernel",
-        "process.exit",
+        "process.cleanup",
         &alloc::format!("pid={:?} revoked_caps={}", pid, revoked),
         shivacore::security::AuditResult::Allowed,
     );
@@ -1668,53 +1683,19 @@ fn handle_exception(
                     recorded.kernel_faults
                 ),
             };
-            // Exit-Cleanup vor dem Kontextwechsel: ein beendeter Prozess darf
-            // keine gueltigen Capabilities hinterlassen.
+            // Auch eine terminale Ring-3-Ausnahme benutzt denselben
+            // Cleanup-, Audit-, Zombie- und Kontextwechsel-Vertrag wie Exit.
             if let Some(pid) = pid {
-                let revoked = cleanup_process(pid);
-                serial_println!(
-                    "ShivaCore: Exit-Cleanup PID={:?}: {} Capabilities widerrufen, TLB geleert",
+                terminate_process_and_switch(
+                    frame,
                     pid,
-                    revoked
+                    shivacore::fault::exit_code(kind),
+                    "exception",
                 );
-            }
-            let next = {
-                let mut guard = USER_SCHEDULER.lock();
-                let scheduler = guard.as_mut();
-                match (scheduler, pid) {
-                    (Some(scheduler), Some(pid)) => {
-                        // Negativer Exit-Code wie ein Signal, aus der
-                        // Fehlerart abgeleitet und im Zombie-Fach nachlesbar.
-                        scheduler.exit_process(pid, shivacore::fault::exit_code(kind), None)
-                    }
-                    _ => None,
-                }
-            };
-            match next {
-                Some((next_pid, next)) => {
-                    // Auch hier gehoert die Seitentabelle zum Prozess: ohne
-                    // diesen Wechsel laeuft der naechste Prozess mit der
-                    // Tabelle des beendeten weiter und stirbt an seiner
-                    // eigenen Codeadresse — genau das war im Log zu sehen
-                    // (PID 1000, 0x400077, nachdem 1003 beendet wurde).
-                    let cr3 = {
-                        let mut guard = USER_SCHEDULER.lock();
-                        guard.as_ref().and_then(|s| s.cr3_of(next_pid))
-                    };
-                    if let Some(cr3) = cr3 {
-                        shivacore::addr_space::install_raw(cr3);
-                    }
-                    frame.apply_saved_context(&next);
-                    serial_println!(
-                        "ShivaCore: weiter mit PID={} statt den Fehler zu wiederholen",
-                        next_pid.0
-                    );
-                }
-                None => {
-                    serial_println!("ShivaCore: kein lauffaehiger Prozess mehr, Kernel haelt an");
-                    loop {
-                        x86_64::instructions::hlt();
-                    }
+            } else {
+                serial_println!("ShivaCore: kein Prozesskontext fuer terminale Ausnahme, Kernel haelt an");
+                loop {
+                    x86_64::instructions::hlt();
                 }
             }
         }
