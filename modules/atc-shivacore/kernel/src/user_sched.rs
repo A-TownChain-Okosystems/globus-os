@@ -773,8 +773,12 @@ impl UserScheduler {
 // Integrated User Process Manager
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Combines UserspaceManager + SignalManager + UserScheduler
-/// into a single coherent user-space process management system.
+/// Isoliertes Prozessmodell fuer Scheduler-/Userspace-Tests.
+///
+/// Dieses Modell ist nicht der produktive Ring-3-Lifecycle. Der Live-Kernel
+/// terminiert Prozesse ausschliesslich ueber den zentralen Exit-Orchestrator
+/// in `interrupts.rs`; hier werden keine globalen Capabilities, IPC- oder
+/// Console-Ressourcen verwaltet.
 pub struct UserProcessSystem {
     /// Prozessverwaltung im Userspace.
     pub userspace: UserspaceManager,
