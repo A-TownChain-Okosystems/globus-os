@@ -779,8 +779,14 @@ pub struct CleanupSelfTest {
     pub capabilities_revoked: usize,
     /// Nach der Bereinigung verbliebene Capabilities.
     pub capabilities_after: usize,
+    /// Der isolierte Testkanal wurde erfolgreich angelegt.
+    pub channel_created: bool,
     /// Der Testkanal wurde durch den Prozess-Exit entfernt.
     pub channel_removed: bool,
+    /// Prozesslokale Handles vor dem Exit.
+    pub handles_before: usize,
+    /// Durch den Exit widerrufene Handles.
+    pub handles_revoked: usize,
     /// Prozesslokale Handles nach dem Exit.
     pub handles_after: usize,
     /// Ob die Test-PID die Console-Ownership uebernehmen konnte.
@@ -823,6 +829,7 @@ pub fn self_test_cleanup() -> CleanupSelfTest {
             .open(probe, HandleKind::Channel, channel_id);
     }
 
+    let handles_before = HANDLES.lock().count_for(probe);
     let console_claimed = crate::framebuffer::hand_over_to_userspace(u64::from(probe.0));
     let before = cap_count_for(probe);
     let _ = cleanup_process(probe);
@@ -830,13 +837,17 @@ pub fn self_test_cleanup() -> CleanupSelfTest {
     let after = cap_count_for(probe);
     let channel_removed = channel_created && !CHANNELS.lock().contains(channel_id);
     let handles_after = HANDLES.lock().count_for(probe);
+    let handles_revoked = handles_before.saturating_sub(handles_after);
     let console_reclaimed = !console_claimed || crate::framebuffer::CONSOLE_OWNER.owner() == 0;
 
     CleanupSelfTest {
         capabilities_before: before,
         capabilities_revoked: revoked,
         capabilities_after: after,
+        channel_created,
         channel_removed,
+        handles_before,
+        handles_revoked,
         handles_after,
         console_claimed,
         console_reclaimed,
