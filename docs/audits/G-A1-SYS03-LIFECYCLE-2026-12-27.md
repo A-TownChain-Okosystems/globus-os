@@ -6,10 +6,21 @@
 - Work branch: `fix/g-a1-sys03-lifecycle-cleanup-2026-12-27`
 - Stacked base: `feat/gos-mmio-001-window-lifecycle`
 - Base SHA: `7825ea49e4346ad8657357fb9fa19634e9c6be9b`
-- Code HEAD before this manifest commit: `2771b570a3cfce090afa3bdfd8bb26ba4e3ddbc7`
+- Implementation code HEAD: `70c4e5fabcad73976502a587b6db5cdd477ab568`
 - PR: [#175](https://github.com/A-TownChain-Okosystems/globus-os/pull/175) — Draft, stacked on PR #165
 - Parent PR: [#165](https://github.com/A-TownChain-Okosystems/globus-os/pull/165) — remains Open / Draft
 - `main` SHA observed during this round: `249cf66ed273eae84991ebc7238068f2c0f04f87`
+
+## Source blob identities at implementation code HEAD
+
+| Path | Blob SHA |
+|---|---|
+| `modules/atc-shivacore/kernel/src/interrupts.rs` | `7e0e3cd071338259846533d603d357b4c7837883` |
+| `modules/atc-shivacore/kernel/src/user_sched.rs` | `f22c48d5a7b76590728540152c639e45f166023c` |
+| `modules/atc-shivacore/kernel/src/main.rs` | `4b11d0ecf598f8cbf4b47a1a6863df8a33647971` |
+| `modules/atc-shivacore/kernel/src/ipc_lifecycle.rs` | `955564802e0475a70202ce9a171e2bde7342af71` |
+| `modules/atc-shivacore/kernel/src/console_owner.rs` | `58db5c853fbc7ad00ff8083a006a91a6c0d90be7` |
+| `modules/atc-shivacore/kernel/src/services.rs` | `b6d9fa13da4b3dacfacc20e4df4eed78662303cb` |
 
 ## Status
 
@@ -72,8 +83,8 @@ The service-restart decision remains before terminal cleanup. A service restart 
 
 | Gate | Exact-head result |
 |---|---|
-| Rustfmt | Pending on final manifest HEAD |
-| Workspace build / tests / Clippy | Pending |
+| Rustfmt | PASS on implementation code HEAD `70c4e5fabcad73976502a587b6db5cdd477ab568` |
+| Workspace build / tests / Clippy | Pending on exact code HEAD |
 | Kernel library tests / Clippy | Pending |
 | Rustdoc Debt Ratchet | Pending |
 | SDK Build and Test | Pending |
