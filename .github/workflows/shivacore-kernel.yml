@@ -245,7 +245,7 @@ jobs:
             "ShivaCore: IOAPIC GSI regression:" \
             "ShivaCore: Exit-Cleanup-Selbsttest: PASS"; do
             if ! grep -Fq "$expected" "target/shivacore-qemu-${{ matrix.cpu }}.log"; then
-              echo "BIOS MMIO/IOAPIC acceptance marker missing: $expected"
+              echo "BIOS MMIO/IOAPIC/Exit-Cleanup acceptance marker missing: $expected"
               cat "target/shivacore-qemu-${{ matrix.cpu }}.log"
               exit 1
             fi
@@ -351,7 +351,7 @@ jobs:
             "ShivaCore: IOAPIC GSI regression:" \
             "ShivaCore: Exit-Cleanup-Selbsttest: PASS"; do
             if ! grep -Fq "$expected" "$log"; then
-              echo "UEFI MMIO/IOAPIC acceptance marker missing: $expected"
+              echo "UEFI MMIO/IOAPIC/Exit-Cleanup acceptance marker missing: $expected"
               cat "$log"
               exit 1
             fi
