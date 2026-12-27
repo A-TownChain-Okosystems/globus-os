@@ -136,11 +136,11 @@ The kernel image is built separately from the workspace, because the boot image 
 
 ```bash
 RUSTFLAGS='-C target-cpu=x86-64 --cfg curve25519_dalek_backend="serial" --cfg chacha20_force_soft' \
-  cargo +nightly build -p shivacore --release --target x86_64-unknown-none --features x86-boot
+  cargo +nightly build -p shivacore --profile kernel --target x86_64-unknown-none --features x86-boot
 
 (cd modules/atc-shivacore/boot && cargo +nightly build --release)
 modules/atc-shivacore/boot/target/release/boot \
-  target/x86_64-unknown-none/release/shivacore images
+  target/x86_64-unknown-none/kernel/shivacore images
 ```
 
 Expected result: an `x86_64-unknown-none` kernel ELF plus `images/shivacore-bios.img` and `images/shivacore-uefi.img`. `scripts/qemu_boot.sh` performs the same steps and boots both images in QEMU, checking the serial log for the boot markers. The smoke test proves that the kernel reaches its boot milestones; it does not exercise PCI, MMIO, IOMMU, MSI or NVMe device models.
