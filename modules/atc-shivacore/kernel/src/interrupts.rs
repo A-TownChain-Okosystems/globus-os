@@ -559,12 +559,7 @@ fn reset_service_process(frame: &mut UserTrapFrame, service: &crate::services::S
 /// Dienstneustarts werden vorher entschieden; hier bedeutet Eintritt immer
 /// endgueltige Terminierung. Ressourcen-Cleanup, Exit-Audit, Zombie-Uebergang
 /// und Kontextwechsel bleiben dadurch ein gemeinsamer Lifecycle-Vertrag.
-fn terminate_process_and_switch(
-    frame: &mut UserTrapFrame,
-    pid: Pid,
-    exit_code: i32,
-    source: &str,
-) {
+fn terminate_process_and_switch(frame: &mut UserTrapFrame, pid: Pid, exit_code: i32, source: &str) {
     let revoked = cleanup_process(pid);
     shivacore::security::record(
         "kernel",
@@ -596,7 +591,9 @@ fn terminate_process_and_switch(
         Some((next_pid, next)) => {
             let cr3 = {
                 let mut guard = USER_SCHEDULER.lock();
-                guard.as_ref().and_then(|scheduler| scheduler.cr3_of(next_pid))
+                guard
+                    .as_ref()
+                    .and_then(|scheduler| scheduler.cr3_of(next_pid))
             };
             if let Some(cr3) = cr3 {
                 shivacore::addr_space::install_raw(cr3);
@@ -1708,7 +1705,9 @@ fn handle_exception(
                     "exception",
                 );
             } else {
-                serial_println!("ShivaCore: kein Prozesskontext fuer terminale Ausnahme, Kernel haelt an");
+                serial_println!(
+                    "ShivaCore: kein Prozesskontext fuer terminale Ausnahme, Kernel haelt an"
+                );
                 loop {
                     x86_64::instructions::hlt();
                 }
