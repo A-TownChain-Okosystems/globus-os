@@ -1242,15 +1242,20 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             violations
         );
     }
-    // Exit-Cleanup-Selbsttest: prueft den Widerrufspfad im Live-Kernel an einer
-    // nie geplanten PID, damit die laufenden Prozesse unberuehrt bleiben.
+    // Exit-Cleanup-Selbsttest: derselbe zentrale Pfad wie beim echten Exit.
+    // Verifiziert Capabilities, IPC-Kanal, Handles und Console-Ownership an
+    // einer isolierten PID, ohne einen laufenden Prozess zu beenden.
     {
-        let (before, revoked, after) = interrupts::self_test_cleanup();
+        let result = interrupts::self_test_cleanup();
         serial_println!(
-            "ShivaCore: Exit-Cleanup-Selbsttest: {} Caps vorher, {} widerrufen, {} danach",
-            before,
-            revoked,
-            after
+            "ShivaCore: Exit-Cleanup-Selbsttest: Caps {}/{}/{}, Kanal entfernt={}, Handles danach={}, Console claim/reclaim={}/{}",
+            result.capabilities_before,
+            result.capabilities_revoked,
+            result.capabilities_after,
+            result.channel_removed,
+            result.handles_after,
+            result.console_claimed,
+            result.console_reclaimed
         );
     }
     // Zombie-Reaping-Selbsttest: beendet einen synthetischen Prozess und
