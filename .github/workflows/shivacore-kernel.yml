@@ -218,7 +218,7 @@ jobs:
           # pattern (the kernel explicitly disables that pattern for Ramdisk).
           for expected in \
             "ShivaCore: Syscall aus Ring 3: Nr=1 PID=1000 Opcode=0x0001 Ergebnis=None" \
-            "ShivaCore: Exit-Syscall PID=Pid(1000) Code=0 — 1 Capabilities widerrufen, TLB geleert" \
+            "ShivaCore: Prozess-Exit PID=Pid(1000) Code=0 Quelle=syscall — 1 Capabilities widerrufen, TLB geleert" \
             "ShivaCore: nach Exit von PID=Pid(1000) laeuft PID=1001 weiter" \
             "ShivaCore: Zombie-Reaping: PID=Pid(1000) exit=0" \
             "ShivaCore: Frame-Freigabe: 40 Frames zurueckgegeben" \
@@ -330,7 +330,7 @@ jobs:
             "ShivaCore: SCHED-001 scheduler armed: PID=1000 + PID=1001" \
             "ShivaCore: USER-001 entering PID=1000" \
             "ShivaCore: Syscall aus Ring 3: Nr=1 PID=1000 Opcode=0x0001 Ergebnis=None" \
-            "ShivaCore: Exit-Syscall PID=Pid(1000) Code=0 — 1 Capabilities widerrufen, TLB geleert" \
+            "ShivaCore: Prozess-Exit PID=Pid(1000) Code=0 Quelle=syscall — 1 Capabilities widerrufen, TLB geleert" \
             "ShivaCore: nach Exit von PID=Pid(1000) laeuft PID=1001 weiter" \
             "ShivaCore: Zombie-Reaping: PID=Pid(1000) exit=0" \
             "ShivaCore: Frame-Freigabe: 40 Frames zurueckgegeben" \
