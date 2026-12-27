@@ -570,11 +570,9 @@ fn exit_current_process(frame: &mut UserTrapFrame, pid: Pid, exit_code: i32) {
         );
         return;
     }
+    // cleanup_process() widerruft Rechte und fuehrt genau eine TLB-
+    // Invalidierung aus. Der Exit-Orchestrator loest sie nicht ein zweites Mal aus.
     let revoked = cleanup_process(pid);
-    // Nach dem Wechsel weg von dieser Seitentabelle sind ihre Eintraege im TLB
-    // wertlos; der Wechsel selbst leert die nicht-globalen Eintraege. Das
-    // explizite Flush macht die Annahme sichtbar statt implizit.
-    x86_64::instructions::tlb::flush_all();
     shivacore::security::record(
         "kernel",
         "process.exit",
@@ -772,19 +770,77 @@ pub fn cleanup_process(pid: Pid) -> usize {
     revoked
 }
 
-/// Selbsttest fuer das Exit-Cleanup, ohne laufende Prozesse zu stoeren:
-/// legt fuer eine nie geplante PID zwei Capabilities an, raeumt auf und
-/// zaehlt vorher/nachher.
-pub fn self_test_cleanup() -> (usize, usize, usize) {
+/// Ergebnis des integrierten Exit-Cleanup-Selbsttests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CleanupSelfTest {
+    /// Capabilities vor dem produktiven Bereinigungspfad.
+    pub capabilities_before: usize,
+    /// Durch cleanup_process() widerrufene Capabilities.
+    pub capabilities_revoked: usize,
+    /// Nach der Bereinigung verbliebene Capabilities.
+    pub capabilities_after: usize,
+    /// Der Testkanal wurde durch den Prozess-Exit entfernt.
+    pub channel_removed: bool,
+    /// Prozesslokale Handles nach dem Exit.
+    pub handles_after: usize,
+    /// Ob die Test-PID die Console-Ownership uebernehmen konnte.
+    pub console_claimed: bool,
+    /// Ob die Konsole nach dem Cleanup wieder dem Kernel gehoert.
+    pub console_reclaimed: bool,
+}
+
+/// Fuehrt den echten zentralen Cleanup-Pfad fuer eine isolierte, nie geplante
+/// PID aus. Der Test legt dafuer eigene Capabilities, einen IPC-Kanal, ein
+/// prozesslokales Handle und — sofern frei — Console-Ownership an.
+pub fn self_test_cleanup() -> CleanupSelfTest {
+    use shivacore::ipc_lifecycle::{HandleKind, CHANNELS, HANDLES};
+
     let probe = Pid(9999);
-    let mut guard = SYSCALL_GATE.lock();
-    let gate = guard.get_or_insert_with(SyscallGate::new);
-    let _ = gate.grant_channel_read(probe, 0xDEAD);
-    let _ = gate.grant_channel_read(probe, 0xBEEF);
-    let before = gate.cap_count_for(probe);
-    let revoked = gate.revoke_all_for(probe);
-    let after = gate.cap_count_for(probe);
-    (before, revoked, after)
+    {
+        let mut guard = SYSCALL_GATE.lock();
+        let gate = guard.get_or_insert_with(SyscallGate::new);
+        let _ = gate.grant_channel_read(probe, 0xDEAD);
+        let _ = gate.grant_channel_read(probe, 0xBEEF);
+    }
+    let _ = grant_console(probe);
+
+    // Eine freie, hochrangige Kennung verwenden; niemals einen bestehenden
+    // Kanal fuer den Selbsttest uebernehmen oder veraendern.
+    let channel_id = {
+        let mut channels = CHANNELS.lock();
+        let mut candidate = 0xFFFF_0000_0000_0000 | u64::from(probe.0);
+        while channels.contains(candidate) {
+            candidate = candidate.wrapping_add(1);
+        }
+        let opened = channels.open(candidate, probe);
+        let queued = opened && channels.enqueue(candidate, 0xC1EA);
+        (candidate, opened && queued)
+    };
+    let (channel_id, channel_created) = channel_id;
+    if channel_created {
+        let _ = HANDLES
+            .lock()
+            .open(probe, HandleKind::Channel, channel_id);
+    }
+
+    let console_claimed = crate::framebuffer::hand_over_to_userspace(u64::from(probe.0));
+    let before = cap_count_for(probe);
+    let _ = cleanup_process(probe);
+    let revoked = before.saturating_sub(cap_count_for(probe));
+    let after = cap_count_for(probe);
+    let channel_removed = channel_created && !CHANNELS.lock().contains(channel_id);
+    let handles_after = HANDLES.lock().count_for(probe);
+    let console_reclaimed = !console_claimed || crate::framebuffer::CONSOLE_OWNER.owner() == 0;
+
+    CleanupSelfTest {
+        capabilities_before: before,
+        capabilities_revoked: revoked,
+        capabilities_after: after,
+        channel_removed,
+        handles_after,
+        console_claimed,
+        console_reclaimed,
+    }
 }
 
 /// Gibt einem Prozess Schreibrecht auf die Systemkonsole und liefert die
