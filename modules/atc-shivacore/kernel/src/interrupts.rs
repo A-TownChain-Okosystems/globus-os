@@ -799,7 +799,7 @@ pub struct CleanupSelfTest {
 /// PID aus. Der Test legt dafuer eigene Capabilities, einen IPC-Kanal, ein
 /// prozesslokales Handle und — sofern frei — Console-Ownership an.
 pub fn self_test_cleanup() -> CleanupSelfTest {
-    use shivacore::ipc_lifecycle::{HandleKind, CHANNELS, HANDLES};
+    use shivacore::ipc_lifecycle::{CHANNELS, HANDLES, HandleKind};
 
     let probe = Pid(9999);
     {
@@ -824,9 +824,7 @@ pub fn self_test_cleanup() -> CleanupSelfTest {
     };
     let (channel_id, channel_created) = channel_id;
     if channel_created {
-        let _ = HANDLES
-            .lock()
-            .open(probe, HandleKind::Channel, channel_id);
+        let _ = HANDLES.lock().open(probe, HandleKind::Channel, channel_id);
     }
 
     let handles_before = HANDLES.lock().count_for(probe);
