@@ -1248,11 +1248,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     {
         let result = interrupts::self_test_cleanup();
         serial_println!(
-            "ShivaCore: Exit-Cleanup-Selbsttest: Caps {}/{}/{}, Kanal angelegt/entfernt={}/{}, Handles {}/{}/{}, Console claim/reclaim={}/{}",
+            "ShivaCore: Exit-Cleanup-Selbsttest: {} Caps {}/{}/{}, Kanal angelegt/Nachricht/entfernt={}/{}/{}, Handles {}/{}/{}, Console claim/reclaim={}/{}",
+            if result.passed { "PASS" } else { "FAIL" },
             result.capabilities_before,
             result.capabilities_revoked,
             result.capabilities_after,
             result.channel_created,
+            result.message_queued,
             result.channel_removed,
             result.handles_before,
             result.handles_revoked,
