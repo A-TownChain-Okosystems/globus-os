@@ -796,6 +796,8 @@ pub struct CleanupSelfTest {
     pub capabilities_after: usize,
     /// Der isolierte Testkanal wurde erfolgreich angelegt.
     pub channel_created: bool,
+    /// Eine Testnachricht wurde vor dem Exit eingereiht.
+    pub message_queued: bool,
     /// Der Testkanal wurde durch den Prozess-Exit entfernt.
     pub channel_removed: bool,
     /// Prozesslokale Handles vor dem Exit.
@@ -808,6 +810,8 @@ pub struct CleanupSelfTest {
     pub console_claimed: bool,
     /// Ob die Konsole nach dem Cleanup wieder dem Kernel gehoert.
     pub console_reclaimed: bool,
+    /// Alle zwingenden Cleanup-Pruefungen waren erfolgreich.
+    pub passed: bool,
 }
 
 /// Fuehrt den echten zentralen Cleanup-Pfad fuer eine isolierte, nie geplante
@@ -835,9 +839,9 @@ pub fn self_test_cleanup() -> CleanupSelfTest {
         }
         let opened = channels.open(candidate, probe);
         let queued = opened && channels.enqueue(candidate, 0xC1EA);
-        (candidate, opened && queued)
+        (candidate, opened, queued)
     };
-    let (channel_id, channel_created) = channel_id;
+    let (channel_id, channel_created, message_queued) = channel_id;
     if channel_created {
         let _ = HANDLES.lock().open(probe, HandleKind::Channel, channel_id);
     }
@@ -858,12 +862,23 @@ pub fn self_test_cleanup() -> CleanupSelfTest {
         capabilities_revoked: revoked,
         capabilities_after: after,
         channel_created,
+        message_queued,
         channel_removed,
         handles_before,
         handles_revoked,
         handles_after,
         console_claimed,
         console_reclaimed,
+        passed: before > 0
+            && revoked == before
+            && after == 0
+            && channel_created
+            && message_queued
+            && channel_removed
+            && handles_before > 0
+            && handles_revoked == handles_before
+            && handles_after == 0
+            && console_reclaimed,
     }
 }
 
@@ -2459,6 +2474,54 @@ extern "x86-interrupt" fn keyboard_interrupt_handler_at_device_vector(
         unsafe {
             PICS.lock().notify_end_of_interrupt(KEYBOARD_VECTOR);
         }
+    }
+}
+
+
+/// Structural contract tests: every terminal Ring-3 exit must use one owner.
+#[cfg(test)]
+mod process_exit_contract_tests {
+    #[test]
+    fn syscall_and_exception_paths_share_one_terminal_transition() {
+        let source = include_str!("interrupts.rs");
+
+        let exit_start = source.find("fn exit_current_process").expect("syscall exit missing");
+        let exit_end = source[exit_start..]
+            .find("\n/// Reiht die Seitentabellen-Frames")
+            .map(|offset| exit_start + offset)
+            .expect("end of syscall exit not found");
+        assert!(source[exit_start..exit_end].contains("terminate_process_and_switch"));
+
+        let exception_start = source.find("fn handle_exception").expect("exception path missing");
+        let exception_end = source[exception_start..]
+            .find("\n#[unsafe(no_mangle)]")
+            .map(|offset| exception_start + offset)
+            .expect("end of exception path not found");
+        assert!(source[exception_start..exception_end].contains("terminate_process_and_switch"));
+
+        let helper_start = source
+            .find("fn terminate_process_and_switch")
+            .expect("terminal lifecycle owner missing");
+        let helper_end = source[helper_start..]
+            .find("\n/// Beendet den aufrufenden Prozess")
+            .map(|offset| helper_start + offset)
+            .expect("end of terminal lifecycle owner not found");
+        let helper = &source[helper_start..helper_end];
+        assert!(helper.contains("cleanup_process(pid)"));
+        assert!(helper.contains("scheduler.exit_process"));
+    }
+
+    #[test]
+    fn resource_cleanup_is_not_misreported_as_process_termination() {
+        let source = include_str!("interrupts.rs");
+        let cleanup_start = source.find("pub fn cleanup_process").expect("cleanup missing");
+        let cleanup_end = source[cleanup_start..]
+            .find("\n/// Ergebnis des integrierten Exit-Cleanup-Selbsttests")
+            .map(|offset| cleanup_start + offset)
+            .expect("end of cleanup function not found");
+        let cleanup = &source[cleanup_start..cleanup_end];
+        assert!(cleanup.contains("\"process.cleanup\""));
+        assert!(!cleanup.contains("\"process.exit\""));
     }
 }
 
