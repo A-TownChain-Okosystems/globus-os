@@ -174,8 +174,10 @@ impl TimerManager {
         delay_ns: u64,
         callback_type: TimerCallback,
     ) -> Result<u64, TimerScheduleError> {
-        if matches!(callback_type, TimerCallback::Periodic(0)) {
-            return Err(TimerScheduleError::ZeroInterval);
+        if let TimerCallback::Periodic(interval) = &callback_type {
+            if *interval == 0 {
+                return Err(TimerScheduleError::ZeroInterval);
+            }
         }
         let deadline = self
             .source
@@ -272,9 +274,9 @@ impl TimerManager {
 
             for key in expired_keys {
                 if let Some(event) = self.events.remove(&key) {
-                    if let TimerCallback::Periodic(interval) = event.callback_type {
+                    if let TimerCallback::Periodic(interval) = &event.callback_type {
                         // Never wrap a periodic deadline back into the past.
-                        if let Some(next_deadline) = event.deadline_ns.checked_add(interval) {
+                        if let Some(next_deadline) = event.deadline_ns.checked_add(*interval) {
                             let mut next_event = event.clone();
                             next_event.deadline_ns = next_deadline;
                             self.events.insert((next_deadline, event.id), next_event);
