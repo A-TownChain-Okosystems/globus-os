@@ -875,6 +875,7 @@ pub fn self_test_cleanup() -> CleanupSelfTest {
             && handles_before > 0
             && handles_revoked == handles_before
             && handles_after == 0
+            && console_claimed
             && console_reclaimed,
     }
 }
