@@ -72,25 +72,32 @@ impl CapabilityAuthority {
         resource_type: ResourceType,
         resource_id: u64,
         rights: Rights,
-    ) -> CapId {
-        let cap = self
+    ) -> Result<CapId, CapabilityError> {
+        let result = self
             .table
             .lock()
             .create(pid, resource_type, resource_id, rights);
-        record(
-            "capability-authority",
-            "capability.create",
-            &format!(
-                "pid={:?} cap={:?} resource={:?}:{} rights={:#06x}",
-                pid,
-                cap,
-                resource_type,
-                resource_id,
-                rights.bits()
+        match &result {
+            Ok(cap) => record(
+                "capability-authority",
+                "capability.create",
+                &format!(
+                    "pid={:?} cap={:?} resource={:?}:{} rights={:#06x}",
+                    pid, cap, resource_type, resource_id, rights.bits()
+                ),
+                AuditResult::Allowed,
             ),
-            AuditResult::Allowed,
-        );
-        cap
+            Err(error) => record(
+                "capability-authority",
+                "capability.create",
+                &format!(
+                    "pid={:?} resource={:?}:{} abgelehnt: {:?}",
+                    pid, resource_type, resource_id, error
+                ),
+                AuditResult::Denied,
+            ),
+        }
+        result
     }
 
     /// Erzeugt eine Capability mit dem SC-006-Pflichtrechtesatz des Typs.
@@ -288,7 +295,7 @@ mod tests {
     #[test]
     fn create_and_check_roundtrip() {
         let a = CapabilityAuthority::new();
-        let cap = a.create(pid(1), ResourceType::Memory, 42, Rights::READ);
+        let cap = a.create(pid(1), ResourceType::Memory, 42, Rights::READ).expect("Capability-ID available");
         assert_eq!(a.count_for(pid(1)), 1);
         assert!(a.check(pid(1), ResourceType::Memory, 42, Rights::READ));
         assert!(!a.check(pid(1), ResourceType::Memory, 42, Rights::WRITE));
@@ -301,14 +308,14 @@ mod tests {
         assert!(!a.check(pid(1), ResourceType::Memory, 42, Rights::READ));
         assert!(!a.check_any(pid(1), 9999, Rights::READ));
         // Fremder Besitzer darf eine existierende Cap nicht benutzen.
-        let cap = a.create(pid(1), ResourceType::Memory, 42, Rights::READ);
+        let cap = a.create(pid(1), ResourceType::Memory, 42, Rights::READ).expect("Capability-ID available");
         assert!(!a.check_any(pid(2), cap.0, Rights::READ));
     }
 
     #[test]
     fn revoked_capability_is_denied() {
         let a = CapabilityAuthority::new();
-        let cap = a.create(pid(1), ResourceType::Memory, 42, Rights::READ);
+        let cap = a.create(pid(1), ResourceType::Memory, 42, Rights::READ).expect("Capability-ID available");
         assert!(a.revoke(cap));
         assert!(!a.check_any(pid(1), cap.0, Rights::READ));
         assert_eq!(a.count_for(pid(1)), 0);
@@ -324,7 +331,7 @@ mod tests {
             ResourceType::IpcChannel,
             7,
             Rights::READ | Rights::DELEGATE,
-        );
+        ).expect("Capability-ID available");
         let child = a
             .delegate(pid(1), parent, pid(2), Rights::READ)
             .expect("Delegation mit Teilsatz");
@@ -336,7 +343,7 @@ mod tests {
             Err(CapabilityError::RightsExceeded)
         );
         // Ohne DELEGATE kein Weitergeben.
-        let plain = a.create(pid(3), ResourceType::Memory, 1, Rights::READ);
+        let plain = a.create(pid(3), ResourceType::Memory, 1, Rights::READ).expect("Capability-ID available");
         assert_eq!(
             a.delegate(pid(3), plain, pid(4), Rights::READ),
             Err(CapabilityError::NoDelegateRight)
@@ -347,7 +354,7 @@ mod tests {
     fn shared_arcs_are_one_authority() {
         let a = CapabilityAuthority::new_shared();
         let b = Arc::clone(&a);
-        let cap = a.create(pid(5), ResourceType::Timer, 1, Rights::READ);
+        let cap = a.create(pid(5), ResourceType::Timer, 1, Rights::READ).expect("Capability-ID available");
         assert_eq!(b.count_for(pid(5)), 1);
         assert!(b.check_any(pid(5), cap.0, Rights::READ));
         assert_eq!(a.identity(), b.identity());
@@ -363,7 +370,7 @@ mod tests {
             ResourceType::Memory,
             9,
             Rights::READ | Rights::DELEGATE,
-        );
+        ).expect("Capability-ID available");
         a.delegate(pid(6), cap, pid(7), Rights::READ).unwrap();
         a.revoke(cap);
         a.revoke_all_for(pid(6));
