@@ -773,8 +773,12 @@ impl UserScheduler {
 // Integrated User Process Manager
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Combines UserspaceManager + SignalManager + UserScheduler
-/// into a single coherent user-space process management system.
+/// Isoliertes Prozessmodell fuer Scheduler-/Userspace-Tests.
+///
+/// Dieses Modell ist nicht der produktive Ring-3-Lifecycle. Der Live-Kernel
+/// terminiert Prozesse ausschliesslich ueber den zentralen Exit-Orchestrator
+/// in `interrupts.rs`; hier werden keine globalen Capabilities, IPC- oder
+/// Console-Ressourcen verwaltet.
 pub struct UserProcessSystem {
     /// Prozessverwaltung im Userspace.
     pub userspace: UserspaceManager,
@@ -814,11 +818,19 @@ impl UserProcessSystem {
         Ok(pid)
     }
 
-    /// Kill a user process (signal + scheduler + userspace)
+    /// Beendet einen Prozess im isolierten Testmodell.
+    ///
+    /// Liefert nur dann `true`, wenn Userspace-Kontext und Scheduler-Eintrag
+    /// existieren und der Userspace-Kontext noch nicht beendet war.
     pub fn kill(&mut self, pid: Pid, exit_code: ExitCode) -> bool {
+        if self.userspace.get_context(pid).is_none() || self.scheduler.get_entry(pid).is_none() {
+            return false;
+        }
+        if !self.userspace.exit_process(pid, exit_code) {
+            return false;
+        }
         self.signals.unregister(pid);
-        self.scheduler.exit_process(pid, exit_code, None);
-        self.userspace.exit_process(pid, exit_code);
+        let _ = self.scheduler.exit_process(pid, exit_code, None);
         true
     }
 
@@ -1530,6 +1542,23 @@ mod tests {
         let zombies = sys.reap();
         assert_eq!(zombies.len(), 1);
         assert_eq!(zombies[0].0, pid);
+    }
+
+    #[test]
+    fn kill_unknown_or_already_exited_process_returns_false() {
+        let mut sys = UserProcessSystem::new();
+        assert!(
+            !sys.kill(Pid(0xFFFF), 1),
+            "unbekannte PID darf nicht Erfolg melden"
+        );
+
+        let pid = sys.spawn(UserBinary::hello_world(), 0).unwrap();
+        assert!(sys.kill(pid, 1));
+        assert!(
+            !sys.kill(pid, 1),
+            "ein bereits beendeter Prozess darf nicht erneut erfolgreich beendet werden"
+        );
+        assert_eq!(sys.reap().len(), 1);
     }
 
     #[test]

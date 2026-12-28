@@ -554,42 +554,30 @@ fn reset_service_process(frame: &mut UserTrapFrame, service: &crate::services::S
 /// Zombie setzen, erst dann auf den naechsten umschalten. Das Reaping und die
 /// Frame-Freigabe passieren im Timer-Tick — der Syscall-Pfad schaltet keinen
 /// Speicher frei.
-fn exit_current_process(frame: &mut UserTrapFrame, pid: Pid, exit_code: i32) {
-    // Ein Dienst verschwindet nicht, er kehrt an seinen Startzustand zurueck.
-    // Das passiert VOR dem Widerruf der Capabilities: danach haette der neue
-    // Lauf keine Rechte mehr, und ein Neustart ohne Rechte waere ein Dienst,
-    // der nichts tun kann.
-    if let Some(service) = crate::services::restart(u64::from(pid.0)) {
-        reset_service_process(frame, &service);
-        serial_println!(
-            "ShivaCore: Dienst '{}' PID={} neu gestartet (Versuch {}/{}) — Stapel geleert, Startvertrag neu geschrieben, Capabilities bleiben",
-            service.name,
-            pid.0,
-            service.attempts,
-            service.limit
-        );
-        return;
-    }
+/// Einziger terminaler Prozess-Exit fuer Syscall- und Ausnahme-Pfade.
+///
+/// Dienstneustarts werden vorher entschieden; hier bedeutet Eintritt immer
+/// endgueltige Terminierung. Ressourcen-Cleanup, Exit-Audit, Zombie-Uebergang
+/// und Kontextwechsel bleiben dadurch ein gemeinsamer Lifecycle-Vertrag.
+fn terminate_process_and_switch(frame: &mut UserTrapFrame, pid: Pid, exit_code: i32, source: &str) {
     let revoked = cleanup_process(pid);
-    // Nach dem Wechsel weg von dieser Seitentabelle sind ihre Eintraege im TLB
-    // wertlos; der Wechsel selbst leert die nicht-globalen Eintraege. Das
-    // explizite Flush macht die Annahme sichtbar statt implizit.
-    x86_64::instructions::tlb::flush_all();
     shivacore::security::record(
         "kernel",
         "process.exit",
         &alloc::format!(
-            "pid={:?} code={} caps_widerrufen={}",
+            "pid={:?} code={} source={} caps_widerrufen={}",
             pid,
             exit_code,
+            source,
             revoked
         ),
         shivacore::security::AuditResult::Allowed,
     );
     serial_println!(
-        "ShivaCore: Exit-Syscall PID={:?} Code={} — {} Capabilities widerrufen, TLB geleert",
+        "ShivaCore: Prozess-Exit PID={:?} Code={} Quelle={} — {} Capabilities widerrufen, TLB geleert",
         pid,
         exit_code,
+        source,
         revoked
     );
 
@@ -603,7 +591,9 @@ fn exit_current_process(frame: &mut UserTrapFrame, pid: Pid, exit_code: i32) {
         Some((next_pid, next)) => {
             let cr3 = {
                 let mut guard = USER_SCHEDULER.lock();
-                guard.as_ref().and_then(|s| s.cr3_of(next_pid))
+                guard
+                    .as_ref()
+                    .and_then(|scheduler| scheduler.cr3_of(next_pid))
             };
             if let Some(cr3) = cr3 {
                 shivacore::addr_space::install_raw(cr3);
@@ -625,6 +615,26 @@ fn exit_current_process(frame: &mut UserTrapFrame, pid: Pid, exit_code: i32) {
             }
         }
     }
+}
+
+/// Beendet den aufrufenden Prozess aus einem Syscall heraus.
+///
+/// Ein Dienstneustart geschieht vor dem terminalen Exit und behaelt seine
+/// Capabilities. Nach dem Neustart-Limit geht der Prozess durch denselben
+/// terminalen Lifecycle wie jeder andere Prozess.
+fn exit_current_process(frame: &mut UserTrapFrame, pid: Pid, exit_code: i32) {
+    if let Some(service) = crate::services::restart(u64::from(pid.0)) {
+        reset_service_process(frame, &service);
+        serial_println!(
+            "ShivaCore: Dienst '{}' PID={} neu gestartet (Versuch {}/{}) — Stapel geleert, Startvertrag neu geschrieben, Capabilities bleiben",
+            service.name,
+            pid.0,
+            service.attempts,
+            service.limit
+        );
+        return;
+    }
+    terminate_process_and_switch(frame, pid, exit_code, "syscall");
 }
 
 /// Reiht die Seitentabellen-Frames eines beendeten Prozesses zur Freigabe ein.
@@ -765,26 +775,109 @@ pub fn cleanup_process(pid: Pid) -> usize {
     x86_64::instructions::tlb::flush_all();
     shivacore::security::record(
         "kernel",
-        "process.exit",
+        "process.cleanup",
         &alloc::format!("pid={:?} revoked_caps={}", pid, revoked),
         shivacore::security::AuditResult::Allowed,
     );
     revoked
 }
 
-/// Selbsttest fuer das Exit-Cleanup, ohne laufende Prozesse zu stoeren:
-/// legt fuer eine nie geplante PID zwei Capabilities an, raeumt auf und
-/// zaehlt vorher/nachher.
-pub fn self_test_cleanup() -> (usize, usize, usize) {
+/// Ergebnis des integrierten Exit-Cleanup-Selbsttests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CleanupSelfTest {
+    /// Capabilities vor dem produktiven Bereinigungspfad.
+    pub capabilities_before: usize,
+    /// Durch cleanup_process() widerrufene Capabilities.
+    pub capabilities_revoked: usize,
+    /// Nach der Bereinigung verbliebene Capabilities.
+    pub capabilities_after: usize,
+    /// Der isolierte Testkanal wurde erfolgreich angelegt.
+    pub channel_created: bool,
+    /// Eine Testnachricht wurde vor dem Exit eingereiht.
+    pub message_queued: bool,
+    /// Der Testkanal wurde durch den Prozess-Exit entfernt.
+    pub channel_removed: bool,
+    /// Prozesslokale Handles vor dem Exit.
+    pub handles_before: usize,
+    /// Durch den Exit widerrufene Handles.
+    pub handles_revoked: usize,
+    /// Prozesslokale Handles nach dem Exit.
+    pub handles_after: usize,
+    /// Ob die Test-PID die Console-Ownership uebernehmen konnte.
+    pub console_claimed: bool,
+    /// Ob die Konsole nach dem Cleanup wieder dem Kernel gehoert.
+    pub console_reclaimed: bool,
+    /// Alle zwingenden Cleanup-Pruefungen waren erfolgreich.
+    pub passed: bool,
+}
+
+/// Fuehrt den echten zentralen Cleanup-Pfad fuer eine isolierte, nie geplante
+/// PID aus. Der Test legt dafuer eigene Capabilities, einen IPC-Kanal, ein
+/// prozesslokales Handle und — sofern frei — Console-Ownership an.
+pub fn self_test_cleanup() -> CleanupSelfTest {
+    use shivacore::ipc_lifecycle::{CHANNELS, HANDLES, HandleKind};
+
     let probe = Pid(9999);
-    let mut guard = SYSCALL_GATE.lock();
-    let gate = guard.get_or_insert_with(SyscallGate::new);
-    let _ = gate.grant_channel_read(probe, 0xDEAD);
-    let _ = gate.grant_channel_read(probe, 0xBEEF);
-    let before = gate.cap_count_for(probe);
-    let revoked = gate.revoke_all_for(probe);
-    let after = gate.cap_count_for(probe);
-    (before, revoked, after)
+    {
+        let mut guard = SYSCALL_GATE.lock();
+        let gate = guard.get_or_insert_with(SyscallGate::new);
+        let _ = gate.grant_channel_read(probe, 0xDEAD);
+        let _ = gate.grant_channel_read(probe, 0xBEEF);
+    }
+    let _ = grant_console(probe);
+
+    // Eine freie, hochrangige Kennung verwenden; niemals einen bestehenden
+    // Kanal fuer den Selbsttest uebernehmen oder veraendern.
+    let channel_id = {
+        let mut channels = CHANNELS.lock();
+        let mut candidate = 0xFFFF_0000_0000_0000 | u64::from(probe.0);
+        while channels.contains(candidate) {
+            candidate = candidate.wrapping_add(1);
+        }
+        let opened = channels.open(candidate, probe);
+        let queued = opened && channels.enqueue(candidate, 0xC1EA);
+        (candidate, opened, queued)
+    };
+    let (channel_id, channel_created, message_queued) = channel_id;
+    if channel_created {
+        let _ = HANDLES.lock().open(probe, HandleKind::Channel, channel_id);
+    }
+
+    let handles_before = HANDLES.lock().count_for(probe);
+    let console_claimed = crate::framebuffer::hand_over_to_userspace(u64::from(probe.0));
+    let before = cap_count_for(probe);
+    let _ = cleanup_process(probe);
+    let revoked = before.saturating_sub(cap_count_for(probe));
+    let after = cap_count_for(probe);
+    let channel_removed = channel_created && !CHANNELS.lock().contains(channel_id);
+    let handles_after = HANDLES.lock().count_for(probe);
+    let handles_revoked = handles_before.saturating_sub(handles_after);
+    let console_reclaimed = !console_claimed || crate::framebuffer::CONSOLE_OWNER.owner() == 0;
+
+    CleanupSelfTest {
+        capabilities_before: before,
+        capabilities_revoked: revoked,
+        capabilities_after: after,
+        channel_created,
+        message_queued,
+        channel_removed,
+        handles_before,
+        handles_revoked,
+        handles_after,
+        console_claimed,
+        console_reclaimed,
+        passed: before > 0
+            && revoked == before
+            && after == 0
+            && channel_created
+            && message_queued
+            && channel_removed
+            && handles_before > 0
+            && handles_revoked == handles_before
+            && handles_after == 0
+            && console_claimed
+            && console_reclaimed,
+    }
 }
 
 /// Gibt einem Prozess Schreibrecht auf die Systemkonsole und liefert die
@@ -1603,53 +1696,21 @@ fn handle_exception(
                     recorded.kernel_faults
                 ),
             };
-            // Exit-Cleanup vor dem Kontextwechsel: ein beendeter Prozess darf
-            // keine gueltigen Capabilities hinterlassen.
+            // Auch eine terminale Ring-3-Ausnahme benutzt denselben
+            // Cleanup-, Audit-, Zombie- und Kontextwechsel-Vertrag wie Exit.
             if let Some(pid) = pid {
-                let revoked = cleanup_process(pid);
-                serial_println!(
-                    "ShivaCore: Exit-Cleanup PID={:?}: {} Capabilities widerrufen, TLB geleert",
+                terminate_process_and_switch(
+                    frame,
                     pid,
-                    revoked
+                    shivacore::fault::exit_code(kind),
+                    "exception",
                 );
-            }
-            let next = {
-                let mut guard = USER_SCHEDULER.lock();
-                let scheduler = guard.as_mut();
-                match (scheduler, pid) {
-                    (Some(scheduler), Some(pid)) => {
-                        // Negativer Exit-Code wie ein Signal, aus der
-                        // Fehlerart abgeleitet und im Zombie-Fach nachlesbar.
-                        scheduler.exit_process(pid, shivacore::fault::exit_code(kind), None)
-                    }
-                    _ => None,
-                }
-            };
-            match next {
-                Some((next_pid, next)) => {
-                    // Auch hier gehoert die Seitentabelle zum Prozess: ohne
-                    // diesen Wechsel laeuft der naechste Prozess mit der
-                    // Tabelle des beendeten weiter und stirbt an seiner
-                    // eigenen Codeadresse — genau das war im Log zu sehen
-                    // (PID 1000, 0x400077, nachdem 1003 beendet wurde).
-                    let cr3 = {
-                        let mut guard = USER_SCHEDULER.lock();
-                        guard.as_ref().and_then(|s| s.cr3_of(next_pid))
-                    };
-                    if let Some(cr3) = cr3 {
-                        shivacore::addr_space::install_raw(cr3);
-                    }
-                    frame.apply_saved_context(&next);
-                    serial_println!(
-                        "ShivaCore: weiter mit PID={} statt den Fehler zu wiederholen",
-                        next_pid.0
-                    );
-                }
-                None => {
-                    serial_println!("ShivaCore: kein lauffaehiger Prozess mehr, Kernel haelt an");
-                    loop {
-                        x86_64::instructions::hlt();
-                    }
+            } else {
+                serial_println!(
+                    "ShivaCore: kein Prozesskontext fuer terminale Ausnahme, Kernel haelt an"
+                );
+                loop {
+                    x86_64::instructions::hlt();
                 }
             }
         }
@@ -2413,6 +2474,59 @@ extern "x86-interrupt" fn keyboard_interrupt_handler_at_device_vector(
         unsafe {
             PICS.lock().notify_end_of_interrupt(KEYBOARD_VECTOR);
         }
+    }
+}
+
+/// Structural contract tests: every terminal Ring-3 exit must use one owner.
+#[cfg(test)]
+mod process_exit_contract_tests {
+    #[test]
+    fn syscall_and_exception_paths_share_one_terminal_transition() {
+        let source = include_str!("interrupts.rs");
+
+        let exit_start = source
+            .find("fn exit_current_process")
+            .expect("syscall exit missing");
+        let exit_end = source[exit_start..]
+            .find("\n/// Reiht die Seitentabellen-Frames")
+            .map(|offset| exit_start + offset)
+            .expect("end of syscall exit not found");
+        assert!(source[exit_start..exit_end].contains("terminate_process_and_switch"));
+
+        let exception_start = source
+            .find("fn handle_exception")
+            .expect("exception path missing");
+        let exception_end = source[exception_start..]
+            .find("\n#[unsafe(no_mangle)]")
+            .map(|offset| exception_start + offset)
+            .expect("end of exception path not found");
+        assert!(source[exception_start..exception_end].contains("terminate_process_and_switch"));
+
+        let helper_start = source
+            .find("fn terminate_process_and_switch")
+            .expect("terminal lifecycle owner missing");
+        let helper_end = source[helper_start..]
+            .find("\n/// Beendet den aufrufenden Prozess")
+            .map(|offset| helper_start + offset)
+            .expect("end of terminal lifecycle owner not found");
+        let helper = &source[helper_start..helper_end];
+        assert!(helper.contains("cleanup_process(pid)"));
+        assert!(helper.contains("scheduler.exit_process"));
+    }
+
+    #[test]
+    fn resource_cleanup_is_not_misreported_as_process_termination() {
+        let source = include_str!("interrupts.rs");
+        let cleanup_start = source
+            .find("pub fn cleanup_process")
+            .expect("cleanup missing");
+        let cleanup_end = source[cleanup_start..]
+            .find("\n/// Ergebnis des integrierten Exit-Cleanup-Selbsttests")
+            .map(|offset| cleanup_start + offset)
+            .expect("end of cleanup function not found");
+        let cleanup = &source[cleanup_start..cleanup_end];
+        assert!(cleanup.contains("\"process.cleanup\""));
+        assert!(!cleanup.contains("\"process.exit\""));
     }
 }
 
