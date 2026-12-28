@@ -128,7 +128,7 @@ impl ProcessManager {
             pid,
             ResourceType::Memory,
             addr_space,
-            Rights::READ | Rights::WRITE | Rights::DELEGATE,
+            Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
         ).map_err(ProcessError::Capability)?;
 
         let pcb = ProcessControlBlock {
@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn test_spawn_creates_process_and_memory_cap() {
         let mut pm = ProcessManager::new();
-        let pid1 = pm.spawn(ProcessType::Agent, 128).unwrap();
+        let pid1 = pm.spawn(ProcessType::Agent, 128).unwrap().unwrap();
         assert!(pid1.0 > 0);
 
         // Prozess ist Ready
@@ -308,9 +308,9 @@ mod tests {
     #[test]
     fn test_spawn_multiple_processes() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::Agent, 100).unwrap();
-        let p2 = pm.spawn(ProcessType::Service, 200).unwrap();
-        let p3 = pm.spawn(ProcessType::Validator, 255).unwrap();
+        let p1 = pm.spawn(ProcessType::Agent, 100).unwrap().unwrap();
+        let p2 = pm.spawn(ProcessType::Service, 200).unwrap().unwrap();
+        let p3 = pm.spawn(ProcessType::Validator, 255).unwrap().unwrap();
         assert_ne!(p1, p2);
         assert_ne!(p2, p3);
         assert_eq!(pm.list_processes().len(), 3);
@@ -319,8 +319,8 @@ mod tests {
     #[test]
     fn test_kill_revokes_all_capabilities() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::Agent, 128);
-        let p2 = pm.spawn(ProcessType::Service, 100);
+        let p1 = pm.spawn(ProcessType::Agent, 128).unwrap();
+        let p2 = pm.spawn(ProcessType::Service, 100).unwrap();
 
         // p1 delegiert READ an p2
         let p1_mem_cap = pm.cap_ids_for(p1)[0];
@@ -349,7 +349,7 @@ mod tests {
     #[test]
     fn test_double_kill_rejected() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::Agent, 100);
+        let p1 = pm.spawn(ProcessType::Agent, 100).unwrap();
         assert!(pm.kill(p1, 0));
         assert!(!pm.kill(p1, 1)); // Bereits terminiert
     }
@@ -357,7 +357,7 @@ mod tests {
     #[test]
     fn test_spawn_child_linking() {
         let mut pm = ProcessManager::new();
-        let parent = pm.spawn(ProcessType::System, 255).unwrap();
+        let parent = pm.spawn(ProcessType::System, 255).unwrap().unwrap();
         let child = pm.spawn_child(parent, ProcessType::Agent, 100).unwrap();
 
         let child_pcb = pm.get(child).unwrap();
@@ -370,7 +370,7 @@ mod tests {
     #[test]
     fn test_kill_removes_from_parent_children() {
         let mut pm = ProcessManager::new();
-        let parent = pm.spawn(ProcessType::System, 255);
+        let parent = pm.spawn(ProcessType::System, 255).unwrap();
         let child = pm.spawn_child(parent, ProcessType::Agent, 100).unwrap();
 
         assert!(pm.kill(child, 42));
@@ -381,7 +381,7 @@ mod tests {
     #[test]
     fn test_state_transitions() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::Agent, 100);
+        let p1 = pm.spawn(ProcessType::Agent, 100).unwrap();
 
         // Ready -> Running
         assert!(pm.set_running(p1));
@@ -404,8 +404,8 @@ mod tests {
     #[test]
     fn test_active_count() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::Agent, 100);
-        let p2 = pm.spawn(ProcessType::Service, 200);
+        let p1 = pm.spawn(ProcessType::Agent, 100).unwrap();
+        let p2 = pm.spawn(ProcessType::Service, 200).unwrap();
         assert_eq!(pm.active_count(), 2);
 
         pm.kill(p1, 0);
@@ -418,9 +418,9 @@ mod tests {
     #[test]
     fn test_priority_preserved() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::System, 255);
-        let p2 = pm.spawn(ProcessType::Agent, 0).unwrap();
-        let p3 = pm.spawn(ProcessType::Validator, 128).unwrap();
+        let p1 = pm.spawn(ProcessType::System, 255).unwrap();
+        let p2 = pm.spawn(ProcessType::Agent, 0).unwrap().unwrap();
+        let p3 = pm.spawn(ProcessType::Validator, 128).unwrap().unwrap();
 
         assert_eq!(pm.get(p1).unwrap().priority, 255);
         assert_eq!(pm.get(p2).unwrap().priority, 0);
