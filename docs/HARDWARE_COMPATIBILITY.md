@@ -140,7 +140,7 @@ Required checks include formatting, build, unit tests, static analysis where con
 
 **Document key:** KAI-HCL-2027  
 **Status:** qualification policy / targets not yet achieved  
-**Source baseline:** GlobusOS main `249cf66ed273eae84991ebc7238068f2c0f04f87` (2026-12-23)
+**Source baseline:** GlobusOS main `7bf8edb0721d0238bbd1b99efb821b07186356da` (2026-12-27)
 
 ### 9.1 Qualification classes
 
