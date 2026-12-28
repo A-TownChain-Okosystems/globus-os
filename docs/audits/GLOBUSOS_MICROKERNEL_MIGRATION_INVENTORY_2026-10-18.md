@@ -94,3 +94,72 @@ Eine Komponente wechselt erst zu `VERIFIED`, wenn (a) produktiver Code statt Stu
 ## 7. Folgearbeit
 
 Dieser PR ist die Phase-1-Baseline. Nach Review sollen die eigentlichen Codeänderungen in kleinen, getrennten PRs erfolgen: **P0.1 ABI-/Service-Space-Entkopplung**, **P0.2 IPC-/Adressraum-/Capability-Nachweise**, **P0.3 ATCFS-Integritätskorrektur und VFS-Migrationsplan**. Alte Kernelimplementierungen erst entfernen, wenn deren Ersatz, Call-Sites und Regressionstests nachgewiesen sind.
+
+
+---
+
+## 8. Korrektur-Addendum — Live-Revalidierung 2026-12-01
+
+- **Live-Baseline:** `main` = `b4d506cbff0c0d370fe0ef5507114b66159f175f`.
+- **Zweck:** Die Befunde aus der Inventur werden gegen den aktuellen Quellstand präzisiert. Dieses Addendum ersetzt nicht die ursprüngliche Baseline und behauptet keine abgeschlossene Migration.
+
+### 8.1 Bestätigte Kernel-Grenzverletzung
+
+Am Live-HEAD sind folgende Verbindungen aktiv:
+
+- `kernel/src/lib.rs` exportiert `atcfs` (Blob `4752af44d3552e49ba60b3cf7870642257124687`).
+- `kernel/src/lib.rs` exportiert außerdem `vfs` (gleicher Blob; Moduldeklaration im selben File).
+- `kernel/src/kernel_init.rs` importiert `AtcFileSystem` und `Vfs`, hält beide im `KernelState` und instanziiert sie während `KernelState::boot()` (Blob `da06a205d8a5390ca25b5cbd8b8ba1e2cef1fdd7`).
+- `kernel_init.rs::smoke_test()` schreibt und liest direkt über `self.fs`. Damit ist ATCFS nicht nur ein unreferenziertes Modul, sondern Teil des Kernel-internen Test-/Bootzustands.
+- `kernel/src/ats1000.rs` definiert weiterhin den `FileSystem`-Trait und beschreibt ihn als umgesetzt durch `atcfs::AtcFileSystem` (Blob `9dc015c125c6f9ebb52b1335146cf67244e2408c`).
+
+**Architekturkorrektur:** ShivaCore darf nur die minimal notwendigen Speicher-, IPC-, Capability-, Prozess-/Handle- und Block-I/O-Mechanismen bereitstellen. VFS-Namespace, Mount-Policy, Dateisystemformat, Content-Addressing, Metadatenverwaltung, Allocation, Journaling und Recovery gehören in GlobusOS-User-Space-Dienste. Eine eng begrenzte Kernel-Funktion für frühe Boot-Artefakte ist nur zulässig, wenn sie separat begründet, minimal und nicht als allgemeines VFS/ATCFS implementiert ist.
+
+### 8.2 ATCFS ist kein produktiver Storage-Nachweis
+
+Live-Quellbefund `kernel/src/atcfs.rs`, Blob `19912cf4e606e3659659bada75afea9b918ac957`:
+
+- `sha3_256()` ist im Quelltext ausdrücklich eine vereinfachte deterministische Testfunktion, keine SHA3-256-Implementierung.
+- `AtcFileSystem` hält Nodes, Content und Handles in `BTreeMap`-Strukturen im RAM.
+- Es gibt keinen Block-Device-Backend-Vertrag und keine Persistenz-/Mount-/Crash-Recovery-Integration in dieser Implementierung.
+- `write_file`/ `read_file` erhalten einen Capability-Table-Parameter, verwenden ihn aber nicht für die Autorisierung; die lokale Owner-/Pfadlogik ist kein Ersatz für Kernel-Capability-Enforcement.
+- Die ATS-1000-Handle-Methoden prüfen den Öffnungsmodus nicht; `write()` ersetzt die gesamte Datei und liefert bei fehlendem Handle/Node teilweise nur 0 statt eines differenzierten Fehlers.
+- Die Implementierung darf deshalb nicht als kryptografisch sichere Content-ID, persistentes Dateisystem oder produktiv abgesicherter Dateisystemdienst klassifiziert werden.
+
+### 8.3 Vorhandene Zielbausteine — keine automatische Fertigstellung
+
+- `system/vfs/` exportiert bereits Namespace-, Mount-, Block-Storage-, Journal-, Transaktions- und Recovery-Module. Live-Blobs: `lib.rs` = `0af3b0be71dc4d205bec08c6efe9610bdf7acb73`, `persistent.rs` = `94f0775e6b79f5308aa64cdc9565f358c3978650`, `journal.rs` = `6549aed9f0c2768398a99eb8af265dd6664c2616`.
+- `system/vfs/Cargo.toml` hängt von `globus-devices` ab (Blob `b12fd836ff7e9a330cc650303e90627092ea5d38`).
+- `modules/atc-globus-fs/src/atcfs_driver.atc` ist weiterhin ein Stub; `STATUS.md` führt das Modul als GEPLANT, Parse 0 %, Tests 0.
+- Die vorhandenen `system/vfs`-Bausteine sind damit ein möglicher Integrationspfad, aber kein Beleg für einen fertigen, isolierten Userspace-Dateisystemprozess oder vollständige ATCFS-Kompatibilität.
+
+### 8.4 Verbindliche Korrekturfolge
+
+1. **TCB-/Call-Site-Inventur:** Alle Importe, Aufrufe, Kernel-Exports, Tests und Bootabhängigkeiten für `AtcFileSystem`, `Vfs` und `ats1000::FileSystem` vollständig erfassen.
+2. **Vertrag festlegen:** Kanonische VFS-/Filesystem-IPC-ABI mit Handles, Fehlercodes, Rechte-/Capability-Übergabe, Limits, Cancellation, Mount-/Namespace-Vertrag und Versionsregeln definieren. Bestehende `system/shivacore-api`-Verträge zuerst prüfen.
+3. **ATCFS-Datenformat sichern:** Normative Hashfunktion, Domain-Separation, Golden Vectors, Formatversion und Kompatibilitäts-/Migrationsregeln gegen die zuständige ATC-SSOT bestätigen. Keine lokale Ersatz-Kryptografie.
+4. **Userspace-Service aufbauen:** Bestehende `system/vfs`- und `globus-devices`-Bausteine wiederverwenden. ATCFS als fachliches Backend/Format integrieren, nicht als zweite generische VFS-Implementierung.
+5. **Persistenz und Recovery belegen:** NVMe/Block-I/O, Flush/Semantik, Journal-Replay, Crash-Injection, beschädigte Metadaten, ENOSPC und I/O-Fehler testen.
+6. **Capability-/IPC-Grenze belegen:** Getrennte Adressräume, negative Autorisierungstests, Handle-Widerruf, Service-Absturz und Neustart nachweisen.
+7. **Kernelpfad erst danach entfernen:** `atcfs`, `vfs`, Kernel-Filesystem-Trait und `KernelState`-Felder/Bootphasen nur in einem separaten Implementierungs-PR entfernen, wenn Ersatzpfad und Regressionstests auf derselben SHA bestehen.
+
+### 8.5 Merge-/Release-Gate
+
+Bis zur Erfüllung der Schritte 1–6 gilt:
+- ATCFS Kernelimplementierung = `RESIDUAL / BLOCKED`, nicht produktiv.
+- ATCFS Userspace-Treiber = `SPEC_ONLY / STUB`, nicht implementiert.
+- VFS-Userspace-Bausteine = vorhandene Implementierungen mit separat zu belegender Integration und Prozessisolation.
+- GlobusOS-Microkernel-Konformität = nicht erreicht.
+- Kein Löschen der Kernelpfade und keine Produktionsfreigabe.
+
+**Hinweis:** Dieses Addendum korrigiert Status- und Architekturbehauptungen. Es führt bewusst noch keine riskante Entfernung von Boot-/Kernelpfaden aus.
+
+## 9. Revalidierung 2026-12-01 — Kernel-VFS aus dem Produktionsbuild entfernt (PR #146)
+
+- **Ausgangs-HEAD:** `b4d506cbff0c0d370fe0ef5507114b66159f175f`.
+- **Korrekturbranch:** `fix/remove-unused-kernel-vfs-2026-12-01`.
+- **Änderung:** `kernel/src/vfs.rs` und `kernel/src/cross_subsystem.rs` sind nur noch mit `cfg(test)` eingebunden. Der Cross-Subsystem-Test-Harness wird nicht mehr in den Produktionskernel exportiert.
+- **Kernel-Boot:** `KernelState` enthält kein `Vfs`-Feld mehr; `KernelState::boot()` instanziiert kein `Vfs` mehr. Die bisherige VFS-Instanz hatte keinen produktiven Consumer und war ein In-Memory-Prototyp.
+- **ATCFS bleibt offen:** `AtcFileSystem` wird weiterhin im Kernel-Bootpfad initialisiert und vom Kernel-Smoke-Test verwendet. Der vereinfachte Hash, RAM-only-Speicher und fehlende Block-/Persistenz-/Recovery-Pfade sind nicht behoben.
+- **Status:** Teilkorrektur auf Branch, nicht gemergt. Die vollständige ATCFS-/VFS-Userspace-Migration bleibt BLOCKED und ist in GlobusOS Issue #145 nachverfolgt.
+- **Evidenz:** Die vollständige Call-Site-Suche fand keine produktiven externen Aufrufer von `Vfs` oder `cross_subsystem::TestHarness`; `KernelState::vfs` wurde nur in der Bootstruktur erzeugt und im leeren Test `test_vfs_initialized` referenziert. Die VFS-eigenen Unit-Tests bleiben über `cfg(test)` erhalten.

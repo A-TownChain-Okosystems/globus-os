@@ -33,7 +33,8 @@ pub mod cap_authority;
 pub mod capability;
 /// Eigener Adressraum je Prozess mit Seitentabellen und Fenstern.
 pub mod console_owner;
-/// Zusammenspiel der Teilsysteme in einem Ablauf.
+/// Test-only cross-subsystem harness; excluded from the production kernel build.
+#[cfg(test)]
 pub mod cross_subsystem;
 /// Grenze zwischen Fehlerbehandlung und Ereignismeldung.
 pub mod diagnostics;
@@ -97,7 +98,8 @@ pub mod timer;
 pub mod user_sched;
 /// User-Prozesse, Adressraum-Layout und Segmentselektoren.
 pub mod userspace;
-/// Dateibaum im Speicher mit Capability-Pruefung.
+/// Legacy in-memory VFS prototype retained for unit tests only.
+#[cfg(test)]
 pub mod vfs;
 /// Validierung und Seitentabellen des virtuellen Speichers.
 pub mod vmm;

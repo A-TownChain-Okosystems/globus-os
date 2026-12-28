@@ -23,7 +23,7 @@ atc-shivacore/
         ├── remote_caps.rs — Remote capability tickets, resolver, and replay protection
         ├── knowledge_graph.rs — In-kernel structured knowledge graph and state store
         ├── memory_manager.rs — Memory manager with heap bridge and capability-gated allocation
-        ├── atcfs.rs — Content-addressed filesystem (ATCFS) with BLAKE3 hashing
+        ├── atcfs.rs — legacy in-memory ATCFS prototype; non-cryptographic test hash; migration tracked in issue #145
         ├── ats1000.rs — ATS-1000 trait definitions for kernel subsystem interfaces
         ├── cross_subsystem.rs — Cross-subsystem integration tests and workflow validation
         ├── kernel_init.rs — Unified boot sequence (L0-L10) and KernelState management
@@ -62,7 +62,7 @@ atc-shivacore/
         ├── user_io.rs — User-space buffer memory validation and safe copying
         ├── user_sched.rs — User-level thread scheduling policy and task queue
         ├── userspace.rs — Ring 3 context switching and user execution isolation
-        ├── vfs.rs — Virtual File System abstraction, mount table, and file descriptors
+        ├── vfs.rs — legacy in-memory VFS prototype; compiled only for tests, not in production kernel
         └── vm.rs — Virtual machine and hypervisor abstractions
 ```
 
@@ -76,7 +76,7 @@ atc-shivacore/
 - kernel/src/ipc.rs / sockets.rs — Provides synchronous and asynchronous zero-copy inter-process communication channels.
 - kernel/src/did.rs / remote_caps.rs — Embedded cryptographic identity verification and remote capability tickets for decentralized kernel operations.
 - kernel/src/knowledge_graph.rs — In-kernel graph database for dynamic entity and permission state tracking.
-- kernel/src/atcfs.rs / devfs.rs — Content-addressed filesystem and device node abstractions.
+- kernel/src/atcfs.rs — legacy in-memory ATCFS prototype only; not production storage. VFS migration is tracked in issue #145.
 - kernel/src/ats1000.rs / cross_subsystem.rs / kernel_init.rs — Trait definitions, integration tests, and unified boot sequence.
 - kernel/src/atcnet.rs / net.rs / p2p.rs / tcpip.rs — ATCNet P2P protocol, network stack, and TCP/IP suite.
 - kernel/src/block.rs / consensus.rs / genesis.rs / genesis_bridge.rs / gossip_bridge.rs — Blockchain, consensus, genesis configuration, and P2P gossip integration.
@@ -100,7 +100,7 @@ atc-shivacore/
 
 ShivaCore ist als **Microkernel/Hybrid-Microkernel** für Globus OS spezifiziert:
 Kernel-Kontext nur sicherheits-/zeitkritische Primitive (Scheduler, Memory, IPC,
-Interrupts, Capability Security, Process Core, Minimal VFS, HAL, Syscall ABI);
+Interrupts, Capability Security, Process Core, HAL, Syscall ABI);
 Filesystem/Network/GPU/AI/Blockchain/ATCLang-Runtimes laufen im Service Space.
 ATCLang erreicht den Kernel ausschließlich über Syscall ABI + Capability Check.
 

@@ -85,8 +85,10 @@ pub trait MemoryManager {
     fn mmap(&mut self, addr: u64, size: u64) -> Option<MemRegion>;
 }
 
-/// ATS-1000 KERNEL_API — Dateisystem (siehe ATS-1002/ATCFS)
-/// Status: umgesetzt in `atcfs::AtcFileSystem`.
+/// Legacy-Kompatibilitaetstrait fuer Dateisystemoperationen (ATS-1002/ATCFS).
+/// Status: Prototypbindung vorhanden; nicht produktiv und nicht microkernel-konform.
+/// Die Kernel-Implementierung ist in-memory, verwendet keinen persistenten Block-Backend-Vertrag
+/// und muss durch einen versionierten Userspace-VFS-/ATCFS-Service ersetzt werden.
 pub trait FileSystem {
     /// Oeffnet einen Pfad und liefert eine Dateikennung.
     fn open(&mut self, path: &str, mode: u8) -> Option<u64>;

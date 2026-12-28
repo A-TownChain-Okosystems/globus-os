@@ -260,6 +260,8 @@ in Doku/Kommunikation nach außen konsistent halten, keine Überverkaufs-Sprache
 
 ## K-Sprint 8: Virtual File System (VFS) (03.08.2026)
 
+> **Statuskorrektur 2026-12-01:** Dieser Sprintabschnitt ist historische Dokumentation. `kernel/src/vfs.rs` wird mit PR #146 nur noch unter `cfg(test)` eingebunden und nicht in den produktiven Kernel-Build übernommen. `system/vfs/` bleibt der vorhandene GlobusOS-Storage-/VFS-Baustein; ein separater Userspace-Serviceprozess ist noch nicht nachgewiesen.
+
 `kernel/src/vfs.rs` — Capability-gegates VFS mit In-Memory-Backend.
 
 - `Vfs` — zentrale VFS-Instanz, verwaltet Inodes, File-Handles, Pfad-Auflösung
@@ -627,6 +629,8 @@ Der Kernel ist jetzt nicht nur ein OS, sondern ein Blockchain-OS.
 - 42/42 neue AI-Tests + 399/399 bestehende = 441/441 gesamt gruen
 
 ## K-Sprint 8: MemoryManager + ATCFS (04.08.2026)
+
+> **Statuskorrektur 2026-12-01:** ATCFS bleibt vorerst als Legacy-Prototyp im Kernel-Bootpfad. Die aktuelle Implementierung ist RAM-only und verwendet einen vereinfachten Test-Hash, nicht SHA3-256. Sie ist kein produktiver Storage- oder Content-Integrity-Nachweis; Migration siehe Issue #145.
 
 ### memory_manager.rs — ats1000 MemoryManager-Trait
 - KernelMemoryManager: Bump-Allocator, 4KB-Alignment, 100 MiB Limit
