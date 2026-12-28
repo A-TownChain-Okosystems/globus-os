@@ -279,7 +279,7 @@ The original matrix entries below remain historical planning records; their stat
 | Reproducible build | 100% | Independent build comparison under pinned toolchain |
 | P0 blockers | 0 | Issue/defect inventory for declared release scope |
 | Unaudited unsafe blocks | 0 | Unsafe inventory, invariant review and test references |
-| Physical E2E | >= 3 profiles | Exact model/firmware/device profile and raw boot logs |
+| Physical E2E | >= 3 profiles; at least one x86_64 and one ARM64 for a dual-architecture release claim | Exact model/firmware/device profile and raw boot logs; emulator runs do not count |
 | DMA negative tests | 100% pass | Unauthorized, stale, out-of-range, reset and teardown cases |
 | Storage recovery | 100% pass | Fault-injection and post-recovery integrity results |
 | Release E2E | 100% verified | Every declared release path bound to exact SHA and reviewer |
