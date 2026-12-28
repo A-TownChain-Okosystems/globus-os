@@ -38,14 +38,13 @@ pub fn free_bytes() -> usize {
 pub static ALLOCATOR: linked_list_allocator::LockedHeap =
     linked_list_allocator::LockedHeap::empty();
 
-
 /// Kernel-Heap-Seiten sind beschreibbar, aber niemals ausfuehrbar (W^X).
 ///
 /// Ausfuehrbarer Speicher muss ueber einen getrennten, explizit autorisierten
 /// Mapping-Pfad bereitgestellt werden. Diese Flags gelten fuer init_heap und
 /// extend_heap gleichermassen.
 #[cfg(feature = "x86-boot")]
-const fn heap_page_flags() -> PageTableFlags {
+fn heap_page_flags() -> PageTableFlags {
     PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE
 }
 
@@ -116,7 +115,6 @@ pub fn init_heap(
 
     Ok(())
 }
-
 
 #[cfg(all(test, feature = "x86-boot"))]
 mod heap_mapping_tests {
