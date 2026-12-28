@@ -95,7 +95,7 @@ impl shivacore::irq_bridge::IrqMasking for KernelMasking {
         if shivacore::apic::mask_interrupt_vector(vector as u8) {
             Ok(())
         } else {
-            Err(shivacore::apic::ApicError::ReservedVector)
+            Err(shivacore::apic::ApicError::UnsupportedMasking)
         }
     }
 
@@ -106,7 +106,7 @@ impl shivacore::irq_bridge::IrqMasking for KernelMasking {
         if shivacore::apic::unmask_interrupt_vector(vector as u8) {
             Ok(())
         } else {
-            Err(shivacore::apic::ApicError::ReservedVector)
+            Err(shivacore::apic::ApicError::UnsupportedMasking)
         }
     }
 }
