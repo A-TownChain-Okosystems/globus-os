@@ -221,6 +221,8 @@ mod tests {
         }
     }
 
+    // This fake backend uses bounded in-memory storage and never dereferences MMIO.
+    #[allow(unsafe_code)]
     unsafe impl MmioOperationRegionAccess for TestAccess {
         fn read(&self, offset: u64, width: MmioOperationWidth) -> u64 {
             let bytes = self.bytes.borrow();
