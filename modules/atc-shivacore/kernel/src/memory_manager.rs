@@ -467,7 +467,9 @@ impl MemoryManager for KernelMemoryManager {
 
         let region_id = self
             .next_region_id
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| next.checked_add(1))
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+                next.checked_add(1)
+            })
             .ok()?;
         let new_total = self.total_allocated.checked_add(size)?;
 
@@ -994,7 +996,10 @@ mod tests {
         let mut mm = KernelMemoryManager::new();
         let mut caps = CapabilityTable::new();
         mm.total_allocated = u64::MAX;
-        assert_eq!(mm.allocate(&mut caps, pid(1), 256), Err(MemError::OutOfMemory));
+        assert_eq!(
+            mm.allocate(&mut caps, pid(1), 256),
+            Err(MemError::OutOfMemory)
+        );
         assert_eq!(mm.region_count(), 0);
         assert_eq!(caps.count(), 0);
     }
