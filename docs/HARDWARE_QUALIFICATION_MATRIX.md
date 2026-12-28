@@ -26,8 +26,7 @@ A successful build or QEMU boot is not evidence that a physical PC boots. A succ
 physical boot on one machine is not evidence that all PCs, all firmware revisions, or
 all devices are supported.
 
-The initial target is x86-64 Intel and AMD PCs. ARM64 and other architectures are
-out of scope until a separate native architecture port and qualification plan exist.
+The initial qualification matrix covers x86-64 Intel and AMD PCs. ARM64 is a separately mandated long-term target and is tracked in §14; it remains NOT_QUALIFIED until its native port and profile-specific qualification evidence exist. ARM64 does not inherit x86-64 results.
 
 ## 2. Normative evidence statuses
 
@@ -265,13 +264,13 @@ the inspected main baseline is `4c62f28fe28fbd4de6053e99a4622406d1c33626`.
 Physical Intel/AMD qualification, SMP AP startup, hardware IOMMU isolation,
 Secure Boot and TPM measured boot remain unverified or blocked. No compatibility
 claim beyond the exact evidence recorded by future test runs is authorized.
-## 10. KAI-HCL-2027 release-gate overlay
+## 13. KAI-HCL-2027 release-gate overlay
 
 **Status:** TARGET CONTRACT — no target is asserted as achieved by this document.  
-**Current main baseline:** `7bf8edb0721d0238bbd1b99efb821b07186356da` (2026-12-23).  
+**Current main baseline:** `7bf8edb0721d0238bbd1b99efb821b07186356da` (2026-12-27).  
 The original matrix entries below remain historical planning records; their status must be reconciled against the current tree and exact workflow evidence before promotion.
 
-### 10.1 2027 release metrics
+### 13.1 2027 release metrics
 
 | Gate | Minimum target | Evidence required |
 |---|---:|---|
@@ -285,7 +284,7 @@ The original matrix entries below remain historical planning records; their stat
 | Storage recovery | 100% pass | Fault-injection and post-recovery integrity results |
 | Release E2E | 100% verified | Every declared release path bound to exact SHA and reviewer |
 
-### 10.2 Q1–Q4 qualification dependency order
+### 13.2 Q1–Q4 qualification dependency order
 
 1. **Q1 / P0:** MMIO lifecycle, LAPIC/IOAPIC registry integration, PCI BAR validation, SMP cross-CPU TLB shootdown and QEMU mapping regressions.
 2. **Q2 / P1:** DMA ownership, IOMMU domain lifecycle, interrupt remapping, timeout and device-reset paths.
@@ -295,15 +294,15 @@ The original matrix entries below remain historical planning records; their stat
 
 Do not start a downstream qualification gate while its prerequisite is merely specified. Record BLOCKED with the missing prerequisite.
 
-### 10.3 Current baseline reconciliation
+### 13.3 Current baseline reconciliation
 
 - The front-matter baseline commit has been refreshed to the current main SHA above; the previous `4c62f28fe28fbd4de6053e99a4622406d1c33626` is historical and must not be used as current evidence.
 - PR and workflow states are mutable. Record the observed PR head and workflow run in a dated evidence record rather than hard-coding a moving PR status as a permanent matrix fact.
 - PR #164 is merged into the baseline. This does not imply physical PCI capability qualification.
-- PR #165 is separate in-progress work and is not included in this main baseline or counted as a passing qualification.
+- Open PRs and their work are not part of this main baseline until merged; they must be assessed against their exact head and evidence before inclusion.
 
 
-## 11. Architecture-specific qualification status
+## 14. Architecture-specific qualification status
 
 | Track | Required scope | Initial qualification status | Promotion rule |
 |---|---|---|---|
