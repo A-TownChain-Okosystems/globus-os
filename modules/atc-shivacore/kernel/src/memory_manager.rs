@@ -960,4 +960,35 @@ mod tests {
         assert!(log.contains("Userspace"));
         assert!(log.contains("linked_list_allocator"));
     }
+
+    #[test]
+    fn test_region_id_exhaustion_fails_closed() {
+        let mut mm = KernelMemoryManager::new();
+        let mut caps = CapabilityTable::new();
+        mm.next_region_id.store(u64::MAX, Ordering::SeqCst);
+        assert_eq!(mm.allocate(&mut caps, pid(1), 256), Err(MemError::OutOfMemory));
+        assert_eq!(mm.region_count(), 0);
+        assert_eq!(caps.count(), 0);
+    }
+
+    #[test]
+    fn test_userspace_address_overflow_fails_closed() {
+        let mut mm = KernelMemoryManager::new();
+        let mut caps = CapabilityTable::new();
+        mm.next_addr.store(u64::MAX - 0x10, Ordering::SeqCst);
+        assert_eq!(mm.allocate(&mut caps, pid(1), 8192), Err(MemError::OutOfMemory));
+        assert_eq!(mm.region_count(), 0);
+        assert_eq!(caps.count(), 0);
+    }
+
+    #[test]
+    fn test_allocation_statistics_overflow_fails_closed() {
+        let mut mm = KernelMemoryManager::new();
+        let mut caps = CapabilityTable::new();
+        mm.total_allocated = u64::MAX;
+        assert_eq!(mm.allocate(&mut caps, pid(1), 256), Err(MemError::OutOfMemory));
+        assert_eq!(mm.region_count(), 0);
+        assert_eq!(caps.count(), 0);
+    }
+
 }
