@@ -19,3 +19,5 @@ jobs:
           path: atc-standards
       - name: Repository-Audit (R-Level aus .atc/repository.yaml)
         run: python3 atc-standards/tools/atc-repo-audit/atc_repo_audit.py . --registry atc-standards/registry/repositories.yaml
+      - name: GitHub API evidence validator regression tests
+        run: python3 -m unittest discover -s scripts -p 'test_github_api_evidence.py' -v
