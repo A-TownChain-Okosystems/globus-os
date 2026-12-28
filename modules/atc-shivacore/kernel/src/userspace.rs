@@ -93,19 +93,27 @@ impl UserAddressSpace {
     }
     /// True innerhalb des Codesegments; untere Grenze einbegriffen, obere nicht.
     pub fn in_code(&self, addr: u64) -> bool {
-        addr >= self.code_base && addr < self.code_base + self.code_size
+        self.code_base
+            .checked_add(self.code_size)
+            .is_some_and(|end| addr >= self.code_base && addr < end)
     }
     /// True innerhalb des Datensegments; untere Grenze einbegriffen, obere nicht.
     pub fn in_data(&self, addr: u64) -> bool {
-        addr >= self.data_base && addr < self.data_base + self.data_size
+        self.data_base
+            .checked_add(self.data_size)
+            .is_some_and(|end| addr >= self.data_base && addr < end)
     }
     /// True innerhalb des Stapels; obere Grenze einbegriffen, untere nicht, weil er nach unten waechst.
     pub fn in_stack(&self, addr: u64) -> bool {
-        addr > self.stack_base - self.stack_size && addr <= self.stack_base
+        self.stack_base
+            .checked_sub(self.stack_size)
+            .is_some_and(|start| addr > start && addr <= self.stack_base)
     }
     /// True innerhalb des Haufens; untere Grenze einbegriffen, obere nicht.
     pub fn in_heap(&self, addr: u64) -> bool {
-        addr >= self.heap_base && addr < self.heap_base + self.heap_size
+        self.heap_base
+            .checked_add(self.heap_size)
+            .is_some_and(|end| addr >= self.heap_base && addr < end)
     }
     /// Die tatsaechlich abgebildeten Regionen als [start, ende)-Paare.
     ///
@@ -151,10 +159,16 @@ impl UserAddressSpace {
         let Some(end) = ptr.checked_add(len as u64) else {
             return false;
         };
-        let in_region = |base: u64, size: u64| ptr >= base && end <= base.saturating_add(size);
+        let in_region = |base: u64, size: u64| {
+            base.checked_add(size)
+                .is_some_and(|region_end| ptr >= base && end <= region_end)
+        };
         in_region(self.data_base, self.data_size)
             || in_region(self.heap_base, self.heap_size)
-            || (ptr >= self.stack_base.saturating_sub(self.stack_size) && end <= self.stack_base)
+            || self
+                .stack_base
+                .checked_sub(self.stack_size)
+                .is_some_and(|stack_start| ptr >= stack_start && end <= self.stack_base)
     }
 
     /// Liegt `[ptr, ptr+len)` vollstaendig in einem Bereich, den der Prozess
@@ -171,11 +185,17 @@ impl UserAddressSpace {
         let Some(end) = ptr.checked_add(len as u64) else {
             return false;
         };
-        let in_region = |base: u64, size: u64| ptr >= base && end <= base.saturating_add(size);
+        let in_region = |base: u64, size: u64| {
+            base.checked_add(size)
+                .is_some_and(|region_end| ptr >= base && end <= region_end)
+        };
         in_region(self.code_base, self.code_size)
             || in_region(self.data_base, self.data_size)
             || in_region(self.heap_base, self.heap_size)
-            || (ptr >= self.stack_base.saturating_sub(self.stack_size) && end <= self.stack_base)
+            || self
+                .stack_base
+                .checked_sub(self.stack_size)
+                .is_some_and(|stack_start| ptr >= stack_start && end <= self.stack_base)
     }
 }
 
@@ -285,10 +305,14 @@ pub unsafe fn map_user_binary(
     binary: &UserBinary,
     addr_space: &UserAddressSpace,
 ) -> Result<(), UserspaceError> {
+    let code_window_end = addr_space
+        .code_base
+        .checked_add(addr_space.code_size)
+        .ok_or(UserspaceError::InvalidAddress)?;
     if binary.code.is_empty()
         || binary.code.len() as u64 > addr_space.code_size
         || binary.entry_point < addr_space.code_base
-        || binary.entry_point >= addr_space.code_base + addr_space.code_size
+        || binary.entry_point >= code_window_end
     {
         return Err(UserspaceError::InvalidBinary);
     }
@@ -339,46 +363,98 @@ pub unsafe fn map_user_binary(
     // seitenbuendigem Einstiegspunkt (typisch: 0x400010) unbuendig sein. Ein
     // Byte-Vergleich wies in diesem Fall jedes gueltige Ramdisk-Programm ab.
     let space_code_page = addr_space.code_base & !0xFFF;
-    if code_base < space_code_page || code_end > addr_space.code_base + addr_space.code_size {
+    if code_base < space_code_page || code_end > code_window_end {
         return Err(UserspaceError::InvalidAddress);
     }
-    let code_pages = ((code_end - code_base + 0xFFF) / 0x1000).max(1);
+    // Das gesamte Codefenster wird abgebildet, weil die Syscall-
+    // Zeigerpruefung genau dieses Fenster als lesbar ausweist. Nur die
+    // tatsaechlichen Binary-Bytes werden beschrieben.
+    let code_region_end = addr_space
+        .code_base
+        .checked_add(addr_space.code_size)
+        .ok_or(UserspaceError::InvalidAddress)?;
+    let code_map_base = addr_space.code_base & !0xFFF;
+    let code_map_end = code_region_end
+        .checked_add(0xFFF)
+        .ok_or(UserspaceError::InvalidAddress)?
+        & !0xFFF;
+    let code_map_size = code_map_end
+        .checked_sub(code_map_base)
+        .filter(|size| *size > 0)
+        .ok_or(UserspaceError::InvalidAddress)?;
     map_region(
         mapper,
         frame_allocator,
         physical_memory_offset,
-        code_base,
-        code_pages * 0x1000,
+        code_map_base,
+        code_map_size,
         code_flags(),
     )?;
 
-    // Erst pruefen, dann abbilden: ohne diese Grenze waechst ein zu grosser
-    // Datenanteil in Stapel oder Haufen des Prozesses hinein.
-    if !addr_space.data_fits(binary.data.len() as u64) {
+    // Daten- und Heapfenster sind fuer UserAddressSpace::range_* gueltige
+    // Zeigerbereiche. Deshalb muessen die kompletten Fenster gemappt sein,
+    // nicht nur die momentan belegten ELF-Datenbytes.
+    if !addr_space.data_fits(binary.data.len() as u64) || addr_space.data_size == 0 {
         return Err(UserspaceError::InvalidAddress);
     }
-
-    // Die Datenregion wird immer abgebildet, auch bei leerem Datensegment:
-    // sonst waere "Daten ohne NX" im Betrieb nicht messbar, weil die Seite
-    // schlicht fehlt. Der Inhalt wird weiterhin nur bei Bedarf kopiert.
-    let data_pages = ((binary.data.len() as u64 + 0xFFF) / 0x1000).max(1);
+    let data_map_base = addr_space.data_base & !0xFFF;
+    let data_map_end = addr_space
+        .data_base
+        .checked_add(addr_space.data_size)
+        .and_then(|end| end.checked_add(0xFFF))
+        .ok_or(UserspaceError::InvalidAddress)?
+        & !0xFFF;
+    let data_map_size = data_map_end
+        .checked_sub(data_map_base)
+        .filter(|size| *size > 0)
+        .ok_or(UserspaceError::InvalidAddress)?;
     map_region(
         mapper,
         frame_allocator,
         physical_memory_offset,
-        addr_space.data_base,
-        data_pages * 0x1000,
+        data_map_base,
+        data_map_size,
         data_flags(),
     )?;
 
-    let stack_pages = (addr_space.stack_size + 0xFFF) / 0x1000;
-    let stack_base = addr_space.stack_base - stack_pages * 0x1000;
+    if addr_space.heap_size == 0 {
+        return Err(UserspaceError::InvalidAddress);
+    }
+    let heap_map_base = addr_space.heap_base & !0xFFF;
+    let heap_map_end = addr_space
+        .heap_base
+        .checked_add(addr_space.heap_size)
+        .and_then(|end| end.checked_add(0xFFF))
+        .ok_or(UserspaceError::InvalidAddress)?
+        & !0xFFF;
+    let heap_map_size = heap_map_end
+        .checked_sub(heap_map_base)
+        .filter(|size| *size > 0)
+        .ok_or(UserspaceError::InvalidAddress)?;
+    map_region(
+        mapper,
+        frame_allocator,
+        physical_memory_offset,
+        heap_map_base,
+        heap_map_size,
+        data_flags(),
+    )?;
+
+    let stack_pages = addr_space.stack_size.div_ceil(0x1000);
+    let stack_bytes = stack_pages
+        .checked_mul(0x1000)
+        .filter(|size| *size > 0)
+        .ok_or(UserspaceError::InvalidAddress)?;
+    let stack_base = addr_space
+        .stack_base
+        .checked_sub(stack_bytes)
+        .ok_or(UserspaceError::InvalidAddress)?;
     map_region(
         mapper,
         frame_allocator,
         physical_memory_offset,
         stack_base,
-        stack_pages * 0x1000,
+        stack_bytes,
         stack_flags(),
     )?;
 
@@ -400,8 +476,8 @@ pub unsafe fn map_user_binary(
     // Code is writable only during image installation. Drop W before
     // Ring-3 entry, so user code pages are strictly read-only+user (W^X).
     for page in Page::range_inclusive(
-        Page::<Size4KiB>::containing_address(VirtAddr::new(code_base)),
-        Page::<Size4KiB>::containing_address(VirtAddr::new(code_base + code_pages * 0x1000 - 1)),
+        Page::<Size4KiB>::containing_address(VirtAddr::new(code_map_base)),
+        Page::<Size4KiB>::containing_address(VirtAddr::new(code_map_base + code_map_size - 1)),
     ) {
         let flush = unsafe {
             mapper.update_flags(
@@ -920,6 +996,31 @@ mod tests {
         assert!(space.range_writable(stack, 56));
         assert!(!space.range_writable(stack, 65));
         assert!(!space.range_writable(space.code_base, 16));
+    }
+
+    #[test]
+    fn heap_is_a_valid_readable_and_writable_region() {
+        let space = UserAddressSpace::default();
+        assert!(space.range_readable(space.heap_base, 32));
+        assert!(space.range_writable(space.heap_base, 32));
+        assert!(space.in_heap(space.heap_base));
+        assert!(!space.in_heap(space.heap_base + space.heap_size));
+    }
+
+    #[test]
+    fn overflowing_region_layouts_are_never_authorized() {
+        let mut space = UserAddressSpace::default();
+        space.heap_base = u64::MAX - 8;
+        space.heap_size = 64;
+        assert!(!space.in_heap(u64::MAX - 4));
+        assert!(!space.range_writable(u64::MAX - 4, 2));
+        assert!(!space.range_readable(u64::MAX - 4, 2));
+
+        space = UserAddressSpace::default();
+        space.stack_base = 8;
+        space.stack_size = 64;
+        assert!(!space.in_stack(4));
+        assert!(!space.range_writable(4, 1));
     }
 
     // --- PrivilegeLevel tests ---
