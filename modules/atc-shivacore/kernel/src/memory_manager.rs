@@ -151,7 +151,9 @@ impl KernelMemoryManager {
         // Keine wiederverwendbaren Region-IDs: bei Erschoepfung fail-closed.
         let region_id = self
             .next_region_id
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| next.checked_add(1))
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+                next.checked_add(1)
+            })
             .map_err(|_| MemError::OutOfMemory)?;
 
         // Statistikgrenze vor jeder Ressourcenreservierung pruefen.
@@ -966,7 +968,10 @@ mod tests {
         let mut mm = KernelMemoryManager::new();
         let mut caps = CapabilityTable::new();
         mm.next_region_id.store(u64::MAX, Ordering::SeqCst);
-        assert_eq!(mm.allocate(&mut caps, pid(1), 256), Err(MemError::OutOfMemory));
+        assert_eq!(
+            mm.allocate(&mut caps, pid(1), 256),
+            Err(MemError::OutOfMemory)
+        );
         assert_eq!(mm.region_count(), 0);
         assert_eq!(caps.count(), 0);
     }
@@ -976,7 +981,10 @@ mod tests {
         let mut mm = KernelMemoryManager::new();
         let mut caps = CapabilityTable::new();
         mm.next_addr.store(u64::MAX - 0x10, Ordering::SeqCst);
-        assert_eq!(mm.allocate(&mut caps, pid(1), 8192), Err(MemError::OutOfMemory));
+        assert_eq!(
+            mm.allocate(&mut caps, pid(1), 8192),
+            Err(MemError::OutOfMemory)
+        );
         assert_eq!(mm.region_count(), 0);
         assert_eq!(caps.count(), 0);
     }
@@ -990,5 +998,4 @@ mod tests {
         assert_eq!(mm.region_count(), 0);
         assert_eq!(caps.count(), 0);
     }
-
 }
