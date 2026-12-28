@@ -23,7 +23,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ats1000::{MemRegion, MemoryManager, Pid};
-use crate::capability::{CapabilityTable, ResourceType, Rights};
+use crate::capability::{CapabilityError, CapabilityTable, ResourceType, Rights};
 
 // === Konstanten — synchronisiert mit allocator.rs === //
 // allocator.rs: HEAP_START = 0x4444_4444_0000, HEAP_SIZE = 100 * 1024
@@ -79,6 +79,8 @@ pub enum MemError {
     InvalidAlignment,
     /// Allokation waere zu gross fuer Kernel-Heap
     HeapOverflow,
+    /// Die Capability fuer eine neue Region konnte nicht angelegt werden.
+    Capability(CapabilityError),
 }
 
 /// Kernel Memory Manager — verwaltet Speicherregionen pro Prozess.
@@ -186,13 +188,24 @@ impl KernelMemoryManager {
             source,
         };
 
-        // Capability vergeben
-        caps.create(
+        // Capability vor dem Commit der Region vergeben. Bei Fehlern wird
+        // eine echte Heap-Allokation freigegeben; ein Bump-Allocator darf
+        // lediglich eine ungenutzte Adressluecke behalten.
+        if let Err(error) = caps.create(
             pid,
             ResourceType::Memory,
             region_id,
             Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
-        );
+        ) {
+            if source == AllocSource::KernelHeap
+                && let Some((_, layout)) = self.heap_allocations.remove(&region_id)
+            {
+                unsafe {
+                    dealloc(addr as *mut u8, layout);
+                }
+            }
+            return Err(MemError::Capability(error));
+        }
 
         self.total_allocated += size;
         if self.total_allocated > self.peak_allocated {
