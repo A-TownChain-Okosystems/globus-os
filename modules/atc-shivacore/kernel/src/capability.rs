@@ -157,6 +157,8 @@ pub enum CapabilityError {
     NotOwner,
     /// Zum Weitergeben fehlt das Recht.
     NoDelegateRight,
+    /// Der monoton steigende Capability-ID-Raum ist erschoepft.
+    IdExhausted,
     /// Die angefragten Rechte gehen ueber den zugelassenen Satz hinaus.
     RightsExceeded,
 }
@@ -185,6 +187,15 @@ impl CapabilityTable {
         }
     }
 
+    /// Reserviert eine eindeutige ID. MAX wird bewusst nicht vergeben,
+    /// weil der Zaehler danach nicht mehr monoton fortschreiten koennte.
+    fn allocate_id(&mut self) -> Result<CapId, CapabilityError> {
+        let next = self.next_id.checked_add(1).ok_or(CapabilityError::IdExhausted)?;
+        let id = CapId(self.next_id);
+        self.next_id = next;
+        Ok(id)
+    }
+
     /// Erzeugt eine neue Capability fuer einen Prozess.
     pub fn create(
         &mut self,
@@ -192,9 +203,8 @@ impl CapabilityTable {
         resource_type: ResourceType,
         resource_id: u64,
         rights: Rights,
-    ) -> CapId {
-        let id = CapId(self.next_id);
-        self.next_id += 1;
+    ) -> Result<CapId, CapabilityError> {
+        let id = self.allocate_id()?;
         let cap = Capability {
             id,
             resource_type,
@@ -205,7 +215,7 @@ impl CapabilityTable {
         };
         self.caps.insert(id, cap);
         self.by_pid.entry(pid).or_default().push(id);
-        id
+        Ok(id)
     }
 
     /// Delegiert eine Capability an einen anderen Prozess.
@@ -231,8 +241,7 @@ impl CapabilityTable {
         if (attenuated_rights.0 & !parent_cap.rights.0) != 0 {
             return Err(CapabilityError::RightsExceeded);
         }
-        let id = CapId(self.next_id);
-        self.next_id += 1;
+        let id = self.allocate_id()?;
         let child = Capability {
             id,
             resource_type: parent_cap.resource_type,
@@ -293,7 +302,7 @@ impl CapabilityTable {
     ) -> Result<CapId, CapabilityError> {
         // Typen ohne spezifizierten Satz verhalten sich wie `create`.
         if !resource_type.has_declared_rights() {
-            return Ok(self.create(owner, resource_type, resource_id, rights));
+            return self.create(owner, resource_type, resource_id, rights);
         }
         // SC-006 setzt den Rechtesatz fest: der Kernel vergibt genau diesen Satz.
         // Angefragte Rechte ausserhalb des Satzes werden abgelehnt, nicht
@@ -302,7 +311,7 @@ impl CapabilityTable {
         if (rights.0 & !required.0) != 0 {
             return Err(CapabilityError::RightsExceeded);
         }
-        Ok(self.create(owner, resource_type, resource_id, required))
+        self.create(owner, resource_type, resource_id, required)
     }
 
     /// Die Capability zu einer Kennung.
@@ -397,7 +406,7 @@ mod tests {
             ResourceType::Memory,
             0x1000,
             Rights::READ | Rights::WRITE,
-        );
+        ).expect("Capability-ID available");
         assert!(cap.0 > 0);
         assert!(table.check(pid(1), ResourceType::Memory, 0x1000, Rights::READ));
         assert!(table.check(pid(1), ResourceType::Memory, 0x1000, Rights::WRITE));
@@ -413,7 +422,7 @@ mod tests {
             ResourceType::IpcChannel,
             42,
             Rights::READ | Rights::WRITE | Rights::DELEGATE,
-        );
+        ).expect("Capability-ID available");
         let child = table
             .delegate(pid(1), parent, pid(2), Rights::READ)
             .unwrap();
@@ -429,7 +438,7 @@ mod tests {
             ResourceType::Memory,
             0,
             Rights::READ | Rights::DELEGATE,
-        );
+        ).expect("Capability-ID available");
         let result = table.delegate(pid(1), parent, pid(2), Rights::READ | Rights::WRITE);
         assert_eq!(result, Err(CapabilityError::RightsExceeded));
     }
@@ -442,7 +451,7 @@ mod tests {
             ResourceType::Memory,
             0,
             Rights::READ | Rights::WRITE,
-        );
+        ).expect("Capability-ID available");
         let result = table.delegate(pid(1), parent, pid(2), Rights::READ);
         assert_eq!(result, Err(CapabilityError::NoDelegateRight));
     }
@@ -450,7 +459,7 @@ mod tests {
     #[test]
     fn test_delegate_wrong_owner() {
         let mut table = CapabilityTable::new();
-        let parent = table.create(pid(1), ResourceType::Memory, 0, Rights::ALL);
+        let parent = table.create(pid(1), ResourceType::Memory, 0, Rights::ALL).expect("Capability-ID available");
         let result = table.delegate(pid(2), parent, pid(3), Rights::READ);
         assert_eq!(result, Err(CapabilityError::NotOwner));
     }
@@ -458,7 +467,7 @@ mod tests {
     #[test]
     fn test_revoke_cascade() {
         let mut table = CapabilityTable::new();
-        let root = table.create(pid(1), ResourceType::Memory, 0, Rights::ALL);
+        let root = table.create(pid(1), ResourceType::Memory, 0, Rights::ALL).expect("Capability-ID available");
         let child = table
             .delegate(pid(1), root, pid(2), Rights::READ | Rights::DELEGATE)
             .unwrap();
@@ -476,9 +485,9 @@ mod tests {
     #[test]
     fn test_list_for_process() {
         let mut table = CapabilityTable::new();
-        table.create(pid(1), ResourceType::Memory, 0, Rights::READ);
-        table.create(pid(1), ResourceType::IpcChannel, 5, Rights::WRITE);
-        table.create(pid(2), ResourceType::Memory, 1, Rights::READ);
+        table.create(pid(1), ResourceType::Memory, 0, Rights::READ).expect("Capability-ID available");
+        table.create(pid(1), ResourceType::IpcChannel, 5, Rights::WRITE).expect("Capability-ID available");
+        table.create(pid(2), ResourceType::Memory, 1, Rights::READ).expect("Capability-ID available");
         let pid1_caps = table.list_for(pid(1));
         assert_eq!(pid1_caps.len(), 2);
         let pid2_caps = table.list_for(pid(2));
@@ -612,8 +621,8 @@ mod sc006_types {
             ResourceType::IpcChannel,
             7,
             Rights::READ | Rights::DELEGATE,
-        );
-        let b = t.create(Pid(1), ResourceType::IpcChannel, 8, Rights::READ);
+        ).expect("Capability-ID available");
+        let b = t.create(Pid(1), ResourceType::IpcChannel, 8, Rights::READ).expect("Capability-ID available");
         let child = t
             .delegate(Pid(1), a, Pid(2), Rights::READ)
             .expect("delegate an PID 2");
@@ -632,8 +641,8 @@ mod sc006_types {
     #[test]
     fn revoke_all_for_leaves_other_pids_untouched() {
         let mut t = CapabilityTable::new();
-        let own = t.create(Pid(3), ResourceType::IpcChannel, 9, Rights::READ);
-        let foreign = t.create(Pid(4), ResourceType::IpcChannel, 9, Rights::READ);
+        let own = t.create(Pid(3), ResourceType::IpcChannel, 9, Rights::READ).expect("Capability-ID available");
+        let foreign = t.create(Pid(4), ResourceType::IpcChannel, 9, Rights::READ).expect("Capability-ID available");
         assert_eq!(t.revoke_all_for(Pid(3)), 1);
         assert!(t.get(own).is_none());
         assert!(t.get(foreign).is_some());
@@ -643,7 +652,7 @@ mod sc006_types {
     #[test]
     fn revoke_all_for_unknown_pid_is_noop() {
         let mut t = CapabilityTable::new();
-        let _ = t.create(Pid(5), ResourceType::IpcChannel, 1, Rights::READ);
+        let _ = t.create(Pid(5), ResourceType::IpcChannel, 1, Rights::READ).expect("Capability-ID available");
         assert_eq!(t.revoke_all_for(Pid(6)), 0);
         assert_eq!(t.count_for(Pid(5)), 1);
     }
