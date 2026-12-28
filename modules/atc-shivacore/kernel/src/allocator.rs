@@ -116,3 +116,18 @@ pub fn init_heap(
 
     Ok(())
 }
+
+
+#[cfg(all(test, feature = "x86-boot"))]
+mod heap_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn kernel_heap_mapping_is_writable_but_non_executable() {
+        let flags = heap_page_flags();
+        assert!(flags.contains(PageTableFlags::PRESENT));
+        assert!(flags.contains(PageTableFlags::WRITABLE));
+        assert!(flags.contains(PageTableFlags::NO_EXECUTE));
+        assert!(!flags.contains(PageTableFlags::USER_ACCESSIBLE));
+    }
+}
