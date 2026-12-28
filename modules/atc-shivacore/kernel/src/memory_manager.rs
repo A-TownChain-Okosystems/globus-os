@@ -151,7 +151,7 @@ impl KernelMemoryManager {
         // Keine wiederverwendbaren Region-IDs: bei Erschoepfung fail-closed.
         let region_id = self
             .next_region_id
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
                 next.checked_add(1)
             })
             .map_err(|_| MemError::OutOfMemory)?;
@@ -177,14 +177,14 @@ impl KernelMemoryManager {
                 .insert(region_id, (layout_size, layout));
             (ptr as u64, AllocSource::KernelHeap)
         } else {
-            // Atomare, ausgerichtete Bereichsreservierung. fetch_update verhindert
+            // Atomare, ausgerichtete Bereichsreservierung. try_update verhindert
             // konkurrierende Ueberbuchung und jede Addition mit Wraparound.
             let limit = USERSPACE_BASE
                 .checked_add(USERSPACE_MAX)
                 .ok_or(MemError::OutOfMemory)?;
             let reserved_from = self
                 .next_addr
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
                     let aligned = current.checked_add(0xFFF)? & !0xFFF;
                     let end = aligned.checked_add(size)?;
                     (end <= limit).then_some(end)
@@ -467,7 +467,7 @@ impl MemoryManager for KernelMemoryManager {
 
         let region_id = self
             .next_region_id
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
                 next.checked_add(1)
             })
             .ok()?;
@@ -488,7 +488,7 @@ impl MemoryManager for KernelMemoryManager {
             let limit = USERSPACE_BASE.checked_add(USERSPACE_MAX)?;
             let reserved_from = self
                 .next_addr
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
                     let aligned = current.checked_add(0xFFF)? & !0xFFF;
                     let end = aligned.checked_add(size)?;
                     (end <= limit).then_some(end)
