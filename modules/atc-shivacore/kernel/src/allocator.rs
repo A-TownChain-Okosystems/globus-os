@@ -38,6 +38,17 @@ pub fn free_bytes() -> usize {
 pub static ALLOCATOR: linked_list_allocator::LockedHeap =
     linked_list_allocator::LockedHeap::empty();
 
+
+/// Kernel-Heap-Seiten sind beschreibbar, aber niemals ausfuehrbar (W^X).
+///
+/// Ausfuehrbarer Speicher muss ueber einen getrennten, explizit autorisierten
+/// Mapping-Pfad bereitgestellt werden. Diese Flags gelten fuer init_heap und
+/// extend_heap gleichermassen.
+#[cfg(feature = "x86-boot")]
+const fn heap_page_flags() -> PageTableFlags {
+    PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE
+}
+
 /// Erweitert den Haufen um `bytes` aus dem Frame-Vorrat.
 ///
 /// Grund (IDENT-001): Argon2id mit 19 MiB braucht 19 MiB **am Stueck**. Der
@@ -58,7 +69,7 @@ pub fn extend_heap(
     let pages = bytes.div_ceil(4096) as u64;
     let start = VirtAddr::new((HEAP_START + HEAP_SIZE) as u64);
     let first = Page::containing_address(start);
-    let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE;
+    let flags = heap_page_flags();
     for index in 0..pages {
         let page = first + index as u64;
         let frame = frame_allocator
@@ -93,7 +104,7 @@ pub fn init_heap(
         let frame = frame_allocator
             .allocate_frame()
             .ok_or(MapToError::FrameAllocationFailed)?;
-        let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE;
+        let flags = heap_page_flags();
         unsafe {
             mapper.map_to(page, frame, flags, frame_allocator)?.flush();
         }
