@@ -148,11 +148,22 @@ impl KernelMemoryManager {
             return Err(MemError::InvalidAlignment);
         }
 
-        let region_id = self.next_region_id.fetch_add(1, Ordering::SeqCst);
+        // Keine wiederverwendbaren Region-IDs: bei Erschoepfung fail-closed.
+        let region_id = self
+            .next_region_id
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| next.checked_add(1))
+            .map_err(|_| MemError::OutOfMemory)?;
+
+        // Statistikgrenze vor jeder Ressourcenreservierung pruefen.
+        let new_total = self
+            .total_allocated
+            .checked_add(size)
+            .ok_or(MemError::OutOfMemory)?;
 
         let (addr, source) = if size <= self.heap_threshold {
             // Kernel-Heap: echte Allokation
-            let layout = Layout::from_size_align(size as usize, 4096)
+            let layout_size = usize::try_from(size).map_err(|_| MemError::InvalidAlignment)?;
+            let layout = Layout::from_size_align(layout_size, 4096)
                 .map_err(|_| MemError::InvalidAlignment)?;
 
             let ptr = unsafe { alloc(layout) };
@@ -161,20 +172,26 @@ impl KernelMemoryManager {
             }
 
             self.heap_allocations
-                .insert(region_id, (size as usize, layout));
+                .insert(region_id, (layout_size, layout));
             (ptr as u64, AllocSource::KernelHeap)
         } else {
-            // Userspace-Bump
-            let current = self.next_addr.load(Ordering::SeqCst);
-            if current + size > USERSPACE_BASE + USERSPACE_MAX {
-                return Err(MemError::OutOfMemory);
-            }
-
-            let addr = self.next_addr.fetch_add(size, Ordering::SeqCst);
-            let aligned_addr = (addr + 0xFFF) & !0xFFF;
-            if aligned_addr != addr {
-                self.next_addr.store(aligned_addr + size, Ordering::SeqCst);
-            }
+            // Atomare, ausgerichtete Bereichsreservierung. fetch_update verhindert
+            // konkurrierende Ueberbuchung und jede Addition mit Wraparound.
+            let limit = USERSPACE_BASE
+                .checked_add(USERSPACE_MAX)
+                .ok_or(MemError::OutOfMemory)?;
+            let reserved_from = self
+                .next_addr
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                    let aligned = current.checked_add(0xFFF)? & !0xFFF;
+                    let end = aligned.checked_add(size)?;
+                    (end <= limit).then_some(end)
+                })
+                .map_err(|_| MemError::OutOfMemory)?;
+            let aligned_addr = reserved_from
+                .checked_add(0xFFF)
+                .ok_or(MemError::OutOfMemory)?
+                & !0xFFF;
             (aligned_addr, AllocSource::UserspaceBump)
         };
 
@@ -194,7 +211,7 @@ impl KernelMemoryManager {
             Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
         );
 
-        self.total_allocated += size;
+        self.total_allocated = new_total;
         if self.total_allocated > self.peak_allocated {
             self.peak_allocated = self.total_allocated;
         }
@@ -446,28 +463,34 @@ impl MemoryManager for KernelMemoryManager {
             return None;
         }
 
-        let region_id = self.next_region_id.fetch_add(1, Ordering::SeqCst);
+        let region_id = self
+            .next_region_id
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| next.checked_add(1))
+            .ok()?;
+        let new_total = self.total_allocated.checked_add(size)?;
 
         // Route nach Groesse
         let (addr, source) = if size <= self.heap_threshold {
-            let layout = Layout::from_size_align(size as usize, 4096).ok()?;
+            let layout_size = usize::try_from(size).ok()?;
+            let layout = Layout::from_size_align(layout_size, 4096).ok()?;
             let ptr = unsafe { alloc(layout) };
             if ptr.is_null() {
                 return None;
             }
             self.heap_allocations
-                .insert(region_id, (size as usize, layout));
+                .insert(region_id, (layout_size, layout));
             (ptr as u64, AllocSource::KernelHeap)
         } else {
-            let current = self.next_addr.load(Ordering::SeqCst);
-            if current + size > USERSPACE_BASE + USERSPACE_MAX {
-                return None;
-            }
-            let addr = self.next_addr.fetch_add(size, Ordering::SeqCst);
-            let aligned = (addr + 0xFFF) & !0xFFF;
-            if aligned != addr {
-                self.next_addr.store(aligned + size, Ordering::SeqCst);
-            }
+            let limit = USERSPACE_BASE.checked_add(USERSPACE_MAX)?;
+            let reserved_from = self
+                .next_addr
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                    let aligned = current.checked_add(0xFFF)? & !0xFFF;
+                    let end = aligned.checked_add(size)?;
+                    (end <= limit).then_some(end)
+                })
+                .ok()?;
+            let aligned = reserved_from.checked_add(0xFFF)? & !0xFFF;
             (aligned, AllocSource::UserspaceBump)
         };
 
@@ -478,7 +501,7 @@ impl MemoryManager for KernelMemoryManager {
             region_id,
             source,
         };
-        self.total_allocated += size;
+        self.total_allocated = new_total;
         if self.total_allocated > self.peak_allocated {
             self.peak_allocated = self.total_allocated;
         }
