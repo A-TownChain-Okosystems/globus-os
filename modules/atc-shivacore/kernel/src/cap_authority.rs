@@ -192,6 +192,19 @@ impl CapabilityAuthority {
         existed
     }
 
+    /// Widerruft alle Capabilities einer Ressource einschliesslich
+    /// delegierter Nachfahren, unabhaengig vom aktuellen Besitzer.
+    pub fn revoke_resource(&self, resource_type: ResourceType, resource_id: u64) -> usize {
+        let revoked = self.table.lock().revoke_resource(resource_type, resource_id);
+        record(
+            "capability-authority",
+            "capability.revoke_resource",
+            &format!("resource={:?}:{} revoked={}", resource_type, resource_id, revoked),
+            AuditResult::Allowed,
+        );
+        revoked
+    }
+
     /// Widerruft alle Capabilities eines Prozesses (Exit-Cleanup).
     pub fn revoke_all_for(&self, pid: Pid) -> usize {
         let revoked = self.table.lock().revoke_all_for(pid);
@@ -321,6 +334,26 @@ mod tests {
         assert_eq!(a.count_for(pid(1)), 0);
         // Zweiter Widerruf ist kein Fehlerfall mit Wirkung: nichts mehr da.
         assert!(!a.revoke(cap));
+    }
+
+    #[test]
+    fn resource_revocation_is_shared_and_cascades() {
+        let authority = CapabilityAuthority::new_shared();
+        let root = authority.create(
+            pid(10),
+            ResourceType::Memory,
+            0xCAFE,
+            Rights::READ | Rights::DELEGATE,
+        ).expect("root capability");
+        let child = authority.delegate(pid(10), root, pid(11), Rights::READ)
+            .expect("delegated capability");
+        authority.create(pid(12), ResourceType::Memory, 0xBEEF, Rights::READ)
+            .expect("unrelated resource");
+
+        assert_eq!(authority.revoke_resource(ResourceType::Memory, 0xCAFE), 2);
+        assert!(!authority.check_any(pid(10), root.0, Rights::READ));
+        assert!(!authority.check_any(pid(11), child.0, Rights::READ));
+        assert!(authority.check(pid(12), ResourceType::Memory, 0xBEEF, Rights::READ));
     }
 
     #[test]

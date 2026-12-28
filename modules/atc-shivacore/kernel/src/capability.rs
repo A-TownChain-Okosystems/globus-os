@@ -372,6 +372,36 @@ impl CapabilityTable {
         removed
     }
 
+    /// Widerruft alle Capabilities fuer eine Ressource einschliesslich
+    /// delegierter Nachfahren. Andere Ressourcen bleiben unveraendert.
+    pub fn revoke_resource(&mut self, resource_type: ResourceType, resource_id: u64) -> usize {
+        let roots: Vec<CapId> = self
+            .caps
+            .values()
+            .filter(|cap| cap.resource_type == resource_type && cap.resource_id == resource_id)
+            .map(|cap| cap.id)
+            .collect();
+        let mut to_remove = Vec::new();
+        for root in roots {
+            let mut descendants = Vec::new();
+            self.collect_descendants(root, &mut descendants);
+            for id in descendants {
+                if !to_remove.contains(&id) {
+                    to_remove.push(id);
+                }
+            }
+        }
+        let removed = to_remove.len();
+        for id in &to_remove {
+            self.caps.remove(id);
+        }
+        for pid_caps in self.by_pid.values_mut() {
+            pid_caps.retain(|id| !to_remove.contains(id));
+        }
+        self.by_pid.retain(|_, ids| !ids.is_empty());
+        removed
+    }
+
     /// Anzahl der Capabilities eines Prozesses.
     pub fn count_for(&self, pid: Pid) -> usize {
         self.by_pid.get(&pid).map(|c| c.len()).unwrap_or(0)
@@ -480,6 +510,28 @@ mod tests {
         assert!(!table.check(pid(2), ResourceType::Memory, 0, Rights::READ));
         assert!(!table.check(pid(3), ResourceType::Memory, 0, Rights::READ));
         assert_eq!(table.count(), 0);
+    }
+
+    #[test]
+    fn test_revoke_resource_removes_all_owners_and_delegated_descendants() {
+        let mut table = CapabilityTable::new();
+        let root = table.create(
+            pid(1),
+            ResourceType::IpcChannel,
+            42,
+            Rights::READ | Rights::DELEGATE,
+        ).expect("root capability");
+        let child = table.delegate(pid(1), root, pid(2), Rights::READ).expect("delegated capability");
+        let unrelated = table.create(pid(3), ResourceType::IpcChannel, 43, Rights::READ)
+            .expect("unrelated resource");
+
+        assert_eq!(table.revoke_resource(ResourceType::IpcChannel, 42), 2);
+        assert!(table.get(root).is_none());
+        assert!(table.get(child).is_none());
+        assert!(table.get(unrelated).is_some());
+        assert_eq!(table.count_for(pid(1)), 0);
+        assert_eq!(table.count_for(pid(2)), 0);
+        assert_eq!(table.count_for(pid(3)), 1);
     }
 
     #[test]
