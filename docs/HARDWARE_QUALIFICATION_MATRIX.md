@@ -5,8 +5,8 @@ version: 1.0.0
 status: DRAFT
 owner: A-TownChain-Okosystems
 baseline_branch: main
-baseline_commit: 4c62f28fe28fbd4de6053e99a4622406d1c33626
-updated: 2026-11-26
+baseline_commit: 7bf8edb0721d0238bbd1b99efb821b07186356da
+updated: 2026-12-28
 ---
 
 # GlobusOS Bare-Metal Hardware Qualification Matrix
@@ -26,8 +26,7 @@ A successful build or QEMU boot is not evidence that a physical PC boots. A succ
 physical boot on one machine is not evidence that all PCs, all firmware revisions, or
 all devices are supported.
 
-The initial target is x86-64 Intel and AMD PCs. ARM64 and other architectures are
-out of scope until a separate native architecture port and qualification plan exist.
+The initial qualification matrix covers x86-64 Intel and AMD PCs. ARM64 is a separately mandated long-term target and is tracked in §14; it remains NOT_QUALIFIED until its native port and profile-specific qualification evidence exist. ARM64 does not inherit x86-64 results.
 
 ## 2. Normative evidence statuses
 
@@ -265,3 +264,51 @@ the inspected main baseline is `4c62f28fe28fbd4de6053e99a4622406d1c33626`.
 Physical Intel/AMD qualification, SMP AP startup, hardware IOMMU isolation,
 Secure Boot and TPM measured boot remain unverified or blocked. No compatibility
 claim beyond the exact evidence recorded by future test runs is authorized.
+## 13. KAI-HCL-2027 release-gate overlay
+
+**Status:** TARGET CONTRACT — no target is asserted as achieved by this document.  
+**Current main baseline:** `7bf8edb0721d0238bbd1b99efb821b07186356da` (2026-12-27).  
+The original matrix entries below remain historical planning records; their status must be reconciled against the current tree and exact workflow evidence before promotion.
+
+### 13.1 2027 release metrics
+
+| Gate | Minimum target | Evidence required |
+|---|---:|---|
+| Flaky tests | 0 known | Repeated-run history and accepted quarantine register |
+| Required CI | 100% pass | All required jobs pass on candidate SHA |
+| Reproducible build | 100% | Independent build comparison under pinned toolchain |
+| P0 blockers | 0 | Issue/defect inventory for declared release scope |
+| Unaudited unsafe blocks | 0 | Unsafe inventory, invariant review and test references |
+| Physical E2E | >= 3 profiles; at least one x86_64 and one ARM64 for a dual-architecture release claim | Exact model/firmware/device profile and raw boot logs; emulator runs do not count |
+| DMA negative tests | 100% pass | Unauthorized, stale, out-of-range, reset and teardown cases |
+| Storage recovery | 100% pass | Fault-injection and post-recovery integrity results |
+| Release E2E | 100% verified | Every declared release path bound to exact SHA and reviewer |
+
+### 13.2 Q1–Q4 qualification dependency order
+
+1. **Q1 / P0:** MMIO lifecycle, LAPIC/IOAPIC registry integration, PCI BAR validation, SMP cross-CPU TLB shootdown and QEMU mapping regressions.
+2. **Q2 / P1:** DMA ownership, IOMMU domain lifecycle, interrupt remapping, timeout and device-reset paths.
+3. **Q2–Q3 / P2:** block interface, NVMe, ATCFS, mount/unmount and crash recovery.
+4. **Q3 / P3:** processes, versioned syscall ABI, capability enforcement, network stack and IPC E2E.
+5. **Q4 / P4:** display/GPU, compositor/input, package/update/installer and Secure Boot/TPM.
+
+Do not start a downstream qualification gate while its prerequisite is merely specified. Record BLOCKED with the missing prerequisite.
+
+### 13.3 Current baseline reconciliation
+
+- The front-matter baseline commit has been refreshed to the current main SHA above; the previous `4c62f28fe28fbd4de6053e99a4622406d1c33626` is historical and must not be used as current evidence.
+- PR and workflow states are mutable. Record the observed PR head and workflow run in a dated evidence record rather than hard-coding a moving PR status as a permanent matrix fact.
+- PR #164 is merged into the baseline. This does not imply physical PCI capability qualification.
+- Open PRs and their work are not part of this main baseline until merged; they must be assessed against their exact head and evidence before inclusion.
+
+
+## 14. Architecture-specific qualification status
+
+| Track | Required scope | Initial qualification status | Promotion rule |
+|---|---|---|---|
+| x86_64 | BIOS/UEFI as declared, ACPI, CPUID, APIC/IOAPIC, paging, AP startup, PCIe, DMA/IOMMU, storage, USB, GPU, network, audio | Existing QEMU/source evidence only where bound to exact SHA; physical support remains profile-specific and unproven unless separately recorded | No family-level claim from one QEMU profile or one physical machine |
+| ARM64 / AArch64 | UEFI, ACPI/Device Tree, ID-register discovery, GIC, architected timers, AArch64 MMU, PSCI/SMP, PCIe/platform buses, SMMU/IOMMU, storage, USB, GPU, network and audio | TARGET / NOT_QUALIFIED; no x86_64 evidence may be reused | Requires its own native implementation inventory, test matrix, emulator evidence and physical board/SoC qualification |
+
+The ARM64 row is a mandatory long-term platform target, not a claim of current implementation. Each qualified profile must identify its exact SoC/CPU, board revision, firmware, boot artifact, source SHA, toolchain, device inventory, commands, logs and reviewer. Unknown or absent evidence remains NOT_TESTED or BLOCKED; it MUST NOT be promoted to VERIFIED.
+
+Shared kernel interfaces may be reused, but architecture-specific boot, interrupt-controller, MMU, cache/TLB, SMP and platform discovery implementations must remain explicit and independently tested.
