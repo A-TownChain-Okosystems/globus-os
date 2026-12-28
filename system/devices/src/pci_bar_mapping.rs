@@ -109,7 +109,7 @@ impl PciBarMappingRegistry {
 
     fn from_resources(resources: PciResourceManager) -> Result<Self, PciBarMappingError> {
         let registry_id = NEXT_REGISTRY_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| PciBarMappingError::RegistryIdExhausted)?;
         Ok(Self {
             resources,
