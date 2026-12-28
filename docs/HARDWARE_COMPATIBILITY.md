@@ -181,7 +181,7 @@ These are **minimum targets**, not current achievements:
 | Reproducible release build | 100% | Independent rebuilds match the declared reproducibility policy |
 | P0 release blockers | 0 | No open P0 blocker in the declared release scope |
 | Unaudited unsafe blocks in release scope | 0 | Every unsafe block is documented, invariant-reviewed and covered by tests |
-| Physical E2E configurations | at least 3 | Distinct, fully identified physical profiles; QEMU does not count |
+| Physical E2E configurations | at least 3; at least one x86_64 and one ARM64 for a dual-architecture release claim | Distinct, fully identified physical profiles; QEMU does not count |
 | DMA negative tests | 100% pass | All defined unauthorized, stale, out-of-range and teardown cases pass |
 | Storage recovery tests | 100% pass | All defined crash/fault/recovery cases pass |
 | Release E2E paths | 100% verified | Every declared release path has exact-SHA evidence and reviewer acceptance |
