@@ -256,10 +256,11 @@ fn parse_address_descriptor(
         maximum,
         translation_offset,
         length,
-        Some(general_flags),
-        Some(type_specific_flags),
-        None,
-        None,
+        ResourceRangeFlags {
+            general_flags: Some(general_flags),
+            type_specific_flags: Some(type_specific_flags),
+            ..ResourceRangeFlags::default()
+        },
     )
 }
 
@@ -295,10 +296,12 @@ fn parse_extended_address_descriptor(
         maximum,
         translation_offset,
         length,
-        Some(general_flags),
-        Some(payload[2]),
-        Some(general_flags & 1 == 0),
-        Some(type_specific_attributes),
+        ResourceRangeFlags {
+            general_flags: Some(general_flags),
+            type_specific_flags: Some(payload[2]),
+            producer: Some(general_flags & 1 == 0),
+            type_specific_attributes: Some(type_specific_attributes),
+        },
     )
 }
 
@@ -317,11 +320,16 @@ fn push_range(
         maximum,
         translation_offset,
         length,
-        None,
-        None,
-        None,
-        None,
+        ResourceRangeFlags::default(),
     )
+}
+
+#[derive(Default)]
+struct ResourceRangeFlags {
+    general_flags: Option<u8>,
+    type_specific_flags: Option<u8>,
+    producer: Option<bool>,
+    type_specific_attributes: Option<u64>,
 }
 
 fn push_range_with_flags(
@@ -331,10 +339,7 @@ fn push_range_with_flags(
     maximum: u64,
     translation_offset: u64,
     length: u64,
-    general_flags: Option<u8>,
-    type_specific_flags: Option<u8>,
-    producer: Option<bool>,
-    type_specific_attributes: Option<u64>,
+    flags: ResourceRangeFlags,
 ) -> Result<(), ResourceError> {
     if length == 0 || maximum < minimum {
         return Err(ResourceError::InvalidRange);
@@ -351,10 +356,10 @@ fn push_range_with_flags(
         maximum,
         translation_offset,
         length,
-        general_flags,
-        type_specific_flags,
-        producer,
-        type_specific_attributes,
+        general_flags: flags.general_flags,
+        type_specific_flags: flags.type_specific_flags,
+        producer: flags.producer,
+        type_specific_attributes: flags.type_specific_attributes,
     };
     // Validate the translated aperture now, not later during MMIO mapping.
     range.translated_end()?;
