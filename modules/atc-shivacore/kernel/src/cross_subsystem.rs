@@ -66,6 +66,7 @@ mod tests {
     #[test]
     fn flow_full_process_lifecycle() {
         let mut h = TestHarness::new();
+        assert!(Arc::ptr_eq(&h.authority, h.mem.authority()));
 
         // 1. Spawn a process (returns capability::Pid)
         let p1 = h.proc_mgr.spawn(crate::process::ProcessType::Service, 128).expect("process capability available");
