@@ -589,6 +589,26 @@ mod tests {
     }
 }
 
+    #[test]
+    fn capability_id_exhaustion_fails_closed_without_mutating_table() {
+        let mut table = CapabilityTable::new();
+        table.next_id = u64::MAX;
+
+        assert_eq!(
+            table.create(Pid(7), ResourceType::Memory, 0xCAFE, Rights::READ),
+            Err(CapabilityError::IdExhausted)
+        );
+        assert_eq!(
+            table.create_typed(Pid(7), ResourceType::Memory, 0xCAFE, Rights::READ),
+            Err(CapabilityError::IdExhausted)
+        );
+        assert_eq!(table.delegate(Pid(7), CapId(1), Pid(8), Rights::READ), Err(CapabilityError::NotFound));
+        assert_eq!(table.count(), 0);
+        assert_eq!(table.count_for(Pid(7)), 0);
+        assert_eq!(table.next_id, u64::MAX);
+    }
+}
+
 #[cfg(test)]
 mod sc006_types {
     use super::*;
