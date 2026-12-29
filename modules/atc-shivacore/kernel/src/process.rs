@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn test_spawn_creates_process_and_memory_cap() {
         let mut pm = ProcessManager::new();
-        let pid1 = pm.spawn(ProcessType::Agent, 128).unwrap().unwrap();
+        let pid1 = pm.spawn(ProcessType::Agent, 128).unwrap();
         assert!(pid1.0 > 0);
 
         // Prozess ist Ready
@@ -308,9 +308,9 @@ mod tests {
     #[test]
     fn test_spawn_multiple_processes() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::Agent, 100).unwrap().unwrap();
-        let p2 = pm.spawn(ProcessType::Service, 200).unwrap().unwrap();
-        let p3 = pm.spawn(ProcessType::Validator, 255).unwrap().unwrap();
+        let p1 = pm.spawn(ProcessType::Agent, 100).unwrap();
+        let p2 = pm.spawn(ProcessType::Service, 200).unwrap();
+        let p3 = pm.spawn(ProcessType::Validator, 255).unwrap();
         assert_ne!(p1, p2);
         assert_ne!(p2, p3);
         assert_eq!(pm.list_processes().len(), 3);
@@ -357,7 +357,7 @@ mod tests {
     #[test]
     fn test_spawn_child_linking() {
         let mut pm = ProcessManager::new();
-        let parent = pm.spawn(ProcessType::System, 255).unwrap().unwrap();
+        let parent = pm.spawn(ProcessType::System, 255).unwrap();
         let child = pm.spawn_child(parent, ProcessType::Agent, 100).unwrap();
 
         let child_pcb = pm.get(child).unwrap();
@@ -419,8 +419,8 @@ mod tests {
     fn test_priority_preserved() {
         let mut pm = ProcessManager::new();
         let p1 = pm.spawn(ProcessType::System, 255).unwrap();
-        let p2 = pm.spawn(ProcessType::Agent, 0).unwrap().unwrap();
-        let p3 = pm.spawn(ProcessType::Validator, 128).unwrap().unwrap();
+        let p2 = pm.spawn(ProcessType::Agent, 0).unwrap();
+        let p3 = pm.spawn(ProcessType::Validator, 128).unwrap();
 
         assert_eq!(pm.get(p1).unwrap().priority, 255);
         assert_eq!(pm.get(p2).unwrap().priority, 0);
