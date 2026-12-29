@@ -85,15 +85,15 @@ mod tests {
         // Der eigentliche Grund fuer die Eigentuemerwahl: nur lesen, nicht
         // einspeisen. Sonst koennte ein Prozess seine eigene Eingabe faelschen.
         let (_authority, mut ipc, channel, subscriber) = setup(8);
-        let attempt = ipc.send(&caps, subscriber, channel, alloc::vec![0x41]);
+        let attempt = ipc.send( subscriber, channel, alloc::vec![0x41]);
         assert_eq!(attempt, Err(IpcError::NoWriteCapability));
     }
 
     #[test]
     fn the_kernel_does_not_need_a_second_channel() {
         let (_authority, mut ipc, channel, _) = setup(8);
-        deliver_key(&mut ipc, &caps, channel, 0x30).expect("erste");
-        deliver_key(&mut ipc, &caps, channel, 0x31).expect("zweite");
+        deliver_key(&mut ipc, channel, 0x30).expect("erste");
+        deliver_key(&mut ipc, channel, 0x31).expect("zweite");
         assert_eq!(ipc.channel_count(), 1);
         assert_eq!(ipc.pending_messages(channel), Some(2));
     }
@@ -102,7 +102,7 @@ mod tests {
     fn scancodes_keep_their_order() {
         let (_authority, mut ipc, channel, subscriber) = setup(8);
         for scancode in [0x1E, 0x9E, 0x1F, 0x9F] {
-            deliver_key(&mut ipc, &caps, channel, scancode).expect("Zustellung");
+            deliver_key(&mut ipc, channel, scancode).expect("Zustellung");
         }
         let mut seen = alloc::vec::Vec::new();
         while let Ok(Some(scancode)) = read_key(&mut ipc, subscriber, channel) {
@@ -115,11 +115,11 @@ mod tests {
     fn a_full_queue_refuses_instead_of_blocking_the_handler() {
         // Im Interrupt-Pfad darf nichts warten. Ein voller Puffer ist deshalb
         // ein Fehler, den der Handler zaehlt, und kein Wartezeitpunkt.
-        let (caps, mut ipc, channel, _) = setup(2);
-        deliver_key(&mut ipc, &caps, channel, 0x1E).expect("erste");
-        deliver_key(&mut ipc, &caps, channel, 0x1F).expect("zweite");
+        let (_authority, mut ipc, channel, _) = setup(2);
+        deliver_key(&mut ipc, channel, 0x1E).expect("erste");
+        deliver_key(&mut ipc, channel, 0x1F).expect("zweite");
         assert_eq!(
-            deliver_key(&mut ipc, &caps, channel, 0x20),
+            deliver_key(&mut ipc, channel, 0x20),
             Err(IpcError::ChannelFull)
         );
     }
@@ -127,14 +127,14 @@ mod tests {
     #[test]
     fn an_empty_queue_reports_nothing_waiting() {
         let (_authority, mut ipc, channel, subscriber) = setup(4);
-        assert_eq!(read_key(&mut ipc, &caps, subscriber, channel), Ok(None));
+        assert_eq!(read_key(&mut ipc, subscriber, channel), Ok(None));
     }
 
     #[test]
     fn a_foreign_process_cannot_read_the_queue() {
         let (_authority, mut ipc, channel, _) = setup(4);
         let intruder = Pid(7);
-        deliver_key(&mut ipc, &caps, channel, 0x1E).expect("Zustellung");
+        deliver_key(&mut ipc, channel, 0x1E).expect("Zustellung");
         assert_eq!(
             ipc.recv(intruder, channel),
             Err(IpcError::NoReadCapability)
@@ -146,11 +146,11 @@ mod tests {
         let (_authority, mut ipc, channel, subscriber) = setup(4);
         ipc.close_channel(KERNEL, channel);
         assert_eq!(
-            deliver_key(&mut ipc, &caps, channel, 0x1E),
+            deliver_key(&mut ipc, channel, 0x1E),
             Err(IpcError::ChannelClosed)
         );
         assert_eq!(
-            read_key(&mut ipc, &caps, subscriber, channel),
+            read_key(&mut ipc, subscriber, channel),
             Err(IpcError::ChannelClosed)
         );
     }
