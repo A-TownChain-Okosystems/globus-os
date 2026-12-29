@@ -382,7 +382,7 @@ impl KnowledgeGraph {
 
         // Capabilities widerrufen
         let cap_ids: Vec<CapId> = caps
-            .list_for(caller)
+            .capabilities_for(caller)
             .iter()
             .filter(|c| c.resource_type == ResourceType::Memory && c.resource_id == entity.0)
             .map(|c| c.id)
@@ -420,7 +420,7 @@ impl KnowledgeGraph {
             return Err(KgError::EntityNotFound);
         }
         let owner_caps: Vec<CapId> = caps
-            .list_for(owner)
+            .capabilities_for(owner)
             .iter()
             .filter(|c| {
                 c.resource_type == ResourceType::Memory
