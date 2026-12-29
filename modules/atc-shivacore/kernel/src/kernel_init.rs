@@ -296,6 +296,7 @@ mod tests {
         let state = KernelState::boot().unwrap();
         // Belege, dass alle TCB-Subsysteme dieselbe Arc-Instanz verwenden.
         assert!(Arc::ptr_eq(&state.authority, &state.memory.authority));
+        assert!(Arc::ptr_eq(&state.authority, state.memory.manager.authority()));
         assert!(Arc::ptr_eq(&state.authority, &state.processes.authority));
         let authority_id = state.authority.identity();
         assert_eq!(state.ipc.authority_identity(), authority_id);
