@@ -226,15 +226,19 @@ mod tests {
         crate::ipc_lifecycle::reset_channels_for_tests();
         let mut gate = SyscallGate::new();
         let before = crate::security::recorded_events();
-        let cap = gate.grant_channel_read(pid(11), 0x1234);
-        assert!(crate::security::recorded_events() > before);
+        let result = gate.grant_channel_read(pid(11), 0x1234);
+        assert_eq!(
+            result,
+            Err(crate::capability::CapabilityError::NotFound),
+            "missing channel must reject and roll back the capability"
+        );
         let revoked = gate.revoke_all_for(pid(11));
-        assert_eq!(revoked, 1);
+        assert_eq!(revoked, 0, "rolled-back capability must not remain");
         assert!(crate::security::recorded_events() >= before + 2);
         let entries = crate::security::KERNEL_AUDIT.entries();
         let actions: alloc::vec::Vec<&str> = entries.iter().map(|e| e.action.as_str()).collect();
         assert!(actions.contains(&"capability.create"));
-        assert!(actions.contains(&"capability.revoke_all"));
+        assert!(actions.contains(&"capability.revoke"));
         assert!(crate::security::audit_chain_intact());
         assert!(
             entries
