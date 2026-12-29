@@ -61,9 +61,7 @@ impl SyscallGate {
         // einzigen Zeitquelle des Kernels (Timer-Ticks).
         set_audit_clock(self.dispatcher.ticks());
         let syscall_id = request.syscall_id;
-        let response = self
-            .dispatcher
-            .dispatch(pid, request, &self.authority);
+        let response = self.dispatcher.dispatch(pid, request, &self.authority);
         // Autorisierungsfehler sind sicherheitsrelevant: ein Prozess hat ein
         // Recht beansprucht, das ihm nicht gehoert.
         if matches!(
@@ -119,7 +117,6 @@ impl SyscallGate {
     pub fn ticks(&self) -> u64 {
         self.dispatcher.ticks()
     }
-
 }
 
 #[cfg(test)]
@@ -156,10 +153,10 @@ mod tests {
         let _kanal = crate::ipc_lifecycle::CHANNELS_TEST_LOCK.lock();
         crate::ipc_lifecycle::reset_channels_for_tests();
         let mut gate = SyscallGate::new();
-        let cap =
-            gate.capabilities_mut()
-                .create(pid(1), ResourceType::IpcChannel, 5, Rights::WRITE)
-                .expect("test capability creation");
+        let cap = gate
+            .capabilities_mut()
+            .create(pid(1), ResourceType::IpcChannel, 5, Rights::WRITE)
+            .expect("test capability creation");
         // Der Kanal muss in der Registry existieren: das Recht oeffnet ihn nicht.
         crate::ipc_lifecycle::CHANNELS.lock().open(5, pid(1));
         let req = SyscallRequest {
@@ -177,10 +174,10 @@ mod tests {
     #[test]
     fn gate_close_revokes_through_the_table() {
         let mut gate = SyscallGate::new();
-        let cap =
-            gate.capabilities_mut()
-                .create(pid(1), ResourceType::Memory, 0x1000, Rights::READ)
-                .expect("test capability creation");
+        let cap = gate
+            .capabilities_mut()
+            .create(pid(1), ResourceType::Memory, 0x1000, Rights::READ)
+            .expect("test capability creation");
         let req = SyscallRequest {
             capability: Some(CapabilityHandle(cap.0)),
             ..request(Syscall::HandleClose)
@@ -242,10 +239,10 @@ mod tests {
     #[test]
     fn gate_records_authorization_denials() {
         let mut gate = SyscallGate::new();
-        let cap =
-            gate.capabilities_mut()
-                .create(pid(12), ResourceType::IpcChannel, 3, Rights::READ)
-                .expect("test capability creation");
+        let cap = gate
+            .capabilities_mut()
+            .create(pid(12), ResourceType::IpcChannel, 3, Rights::READ)
+            .expect("test capability creation");
         let req = SyscallRequest {
             capability: Some(CapabilityHandle(cap.0)),
             arg0: 3,

@@ -10,8 +10,8 @@
 extern crate alloc;
 
 use alloc::format;
-use alloc::sync::Arc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::atcfs::{AtcFileSystem, FsError, atc_content_id};
@@ -69,7 +69,10 @@ mod tests {
         assert!(Arc::ptr_eq(&h.authority, h.mem.authority()));
 
         // 1. Spawn a process (returns capability::Pid)
-        let p1 = h.proc_mgr.spawn(crate::process::ProcessType::Service, 128).expect("process capability available");
+        let p1 = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 128)
+            .expect("process capability available");
         assert!(p1.0 > 0);
         assert_eq!(h.proc_mgr.active_count(), 1);
 
@@ -92,12 +95,16 @@ mod tests {
             .unwrap();
 
         // 5. Read it back
-        let (cid, node) = h.fs.read_file(&h.authority, "/tmp/process1.dat", p1).unwrap();
+        let (cid, node) =
+            h.fs.read_file(&h.authority, "/tmp/process1.dat", p1)
+                .unwrap();
         assert_eq!(node.size, 12);
         assert_eq!(h.fs.get_content(&cid).unwrap(), b"process data");
 
         // 6. Free memory (takes ats1000::Pid = u32)
-        h.mem.deallocate(&h.authority, p1, region.region_id).unwrap();
+        h.mem
+            .deallocate(&h.authority, p1, region.region_id)
+            .unwrap();
         assert_eq!(h.mem.region_count(), 0);
 
         // 7. Kill process
@@ -111,28 +118,37 @@ mod tests {
     fn flow_ipc_between_processes() {
         let mut h = TestHarness::new();
 
-        let sender = h.proc_mgr.spawn(crate::process::ProcessType::Agent, 100).expect("process capability available");
-        let receiver = h.proc_mgr.spawn(crate::process::ProcessType::Agent, 100).expect("process capability available");
+        let sender = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Agent, 100)
+            .expect("process capability available");
+        let receiver = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Agent, 100)
+            .expect("process capability available");
 
         // Allocate memory for each (uses ats1000::Pid = u32)
         let mem_s = h.mem.allocate(&h.authority, sender, 2048).unwrap();
         let mem_r = h.mem.allocate(&h.authority, receiver, 2048).unwrap();
 
         // Create IPC channel (uses capability::Pid)
-        let ch = h.ipc.create_channel( receiver, 1024).expect("channel creation");
+        let ch = h
+            .ipc
+            .create_channel(receiver, 1024)
+            .expect("channel creation");
 
         // Grant send access to sender
         h.ipc
-            .grant_access( receiver, ch, sender, Rights::WRITE)
+            .grant_access(receiver, ch, sender, Rights::WRITE)
             .unwrap();
 
         // Sender sends a message (data: Vec<u8>, not Message struct)
         h.ipc
-            .send( sender, ch, b"hello from sender".to_vec())
+            .send(sender, ch, b"hello from sender".to_vec())
             .unwrap();
 
         // Receiver reads the message
-        let received = h.ipc.recv( receiver, ch).unwrap();
+        let received = h.ipc.recv(receiver, ch).unwrap();
         assert_eq!(received.data, b"hello from sender");
         assert_eq!(received.sender, sender);
 
@@ -156,8 +172,14 @@ mod tests {
     fn flow_capability_isolation() {
         let mut h = TestHarness::new();
 
-        let alice = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
-        let bob = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
+        let alice = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 100)
+            .expect("process capability available");
+        let bob = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 100)
+            .expect("process capability available");
 
         // Alice allocates memory (u32 Pid)
         let alice_mem = h.mem.allocate(&h.authority, alice, 4096).unwrap();
@@ -187,7 +209,9 @@ mod tests {
         // But Bob can read public files
         h.fs.write_file(&h.authority, "/atc/public.txt", b"public", alice)
             .unwrap();
-        let (_, node) = h.fs.read_file(&h.authority, "/atc/public.txt", bob).unwrap();
+        let (_, node) =
+            h.fs.read_file(&h.authority, "/atc/public.txt", bob)
+                .unwrap();
         assert_eq!(node.size, 6);
     }
 
@@ -197,7 +221,10 @@ mod tests {
     fn flow_parent_child_delegation() {
         let mut h = TestHarness::new();
 
-        let parent = h.proc_mgr.spawn(crate::process::ProcessType::Service, 200).expect("process capability available");
+        let parent = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 200)
+            .expect("process capability available");
         let parent_mem = h.mem.allocate(&h.authority, parent, 8192).unwrap();
 
         let child = h
@@ -245,28 +272,33 @@ mod tests {
     fn flow_broadcast_channel() {
         let mut h = TestHarness::new();
 
-        let p1 = h.proc_mgr.spawn(crate::process::ProcessType::Agent, 100).expect("process capability available");
-        let p2 = h.proc_mgr.spawn(crate::process::ProcessType::Agent, 100).expect("process capability available");
-        let p3 = h.proc_mgr.spawn(crate::process::ProcessType::Agent, 100).expect("process capability available");
+        let p1 = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Agent, 100)
+            .expect("process capability available");
+        let p2 = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Agent, 100)
+            .expect("process capability available");
+        let p3 = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Agent, 100)
+            .expect("process capability available");
 
         // p1 creates a channel
-        let ch = h.ipc.create_channel( p1, 4096).expect("channel creation");
+        let ch = h.ipc.create_channel(p1, 4096).expect("channel creation");
 
         // p1 grants send to p2 and p3
-        h.ipc
-            .grant_access( p1, ch, p2, Rights::WRITE)
-            .unwrap();
-        h.ipc
-            .grant_access( p1, ch, p3, Rights::WRITE)
-            .unwrap();
+        h.ipc.grant_access(p1, ch, p2, Rights::WRITE).unwrap();
+        h.ipc.grant_access(p1, ch, p3, Rights::WRITE).unwrap();
 
         // p2 and p3 send messages
-        h.ipc.send( p2, ch, b"from p2".to_vec()).unwrap();
-        h.ipc.send( p3, ch, b"from p3".to_vec()).unwrap();
+        h.ipc.send(p2, ch, b"from p2".to_vec()).unwrap();
+        h.ipc.send(p3, ch, b"from p3".to_vec()).unwrap();
 
         // p1 reads both
-        let m1 = h.ipc.recv( p1, ch).unwrap();
-        let m2 = h.ipc.recv( p1, ch).unwrap();
+        let m1 = h.ipc.recv(p1, ch).unwrap();
+        let m2 = h.ipc.recv(p1, ch).unwrap();
 
         assert_eq!(m1.data, b"from p2");
         assert_eq!(m2.data, b"from p3");
@@ -278,15 +310,25 @@ mod tests {
     fn flow_content_addressed_sharing() {
         let mut h = TestHarness::new();
 
-        let writer = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
-        let reader = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
+        let writer = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 100)
+            .expect("process capability available");
+        let reader = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 100)
+            .expect("process capability available");
 
         let data = b"shared content for verification";
         h.fs.write_file(&h.authority, "/atc/shared.bin", data, writer)
             .unwrap();
 
-        let (cid_w, node_w) = h.fs.read_file(&h.authority, "/atc/shared.bin", writer).unwrap();
-        let (cid_r, node_r) = h.fs.read_file(&h.authority, "/atc/shared.bin", reader).unwrap();
+        let (cid_w, node_w) =
+            h.fs.read_file(&h.authority, "/atc/shared.bin", writer)
+                .unwrap();
+        let (cid_r, node_r) =
+            h.fs.read_file(&h.authority, "/atc/shared.bin", reader)
+                .unwrap();
 
         assert_eq!(cid_w, cid_r);
         assert_eq!(node_w.size, node_r.size);
@@ -304,9 +346,18 @@ mod tests {
     fn flow_memory_stats_multi_process() {
         let mut h = TestHarness::new();
 
-        let p1 = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
-        let p2 = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
-        let p3 = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
+        let p1 = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 100)
+            .expect("process capability available");
+        let p2 = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 100)
+            .expect("process capability available");
+        let p3 = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 100)
+            .expect("process capability available");
 
         h.mem.allocate(&h.authority, p1, 256).unwrap();
         h.mem.allocate(&h.authority, p1, 8192).unwrap();
@@ -337,9 +388,18 @@ mod tests {
     fn flow_process_priorities() {
         let mut h = TestHarness::new();
 
-        let low = h.proc_mgr.spawn(crate::process::ProcessType::Agent, 10).expect("process capability available");
-        let high = h.proc_mgr.spawn(crate::process::ProcessType::Agent, 250).expect("process capability available");
-        let system = h.proc_mgr.spawn(crate::process::ProcessType::System, 255).expect("process capability available");
+        let low = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Agent, 10)
+            .expect("process capability available");
+        let high = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Agent, 250)
+            .expect("process capability available");
+        let system = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::System, 255)
+            .expect("process capability available");
 
         let low_pcb = h.proc_mgr.get(low).unwrap();
         let high_pcb = h.proc_mgr.get(high).unwrap();
@@ -355,7 +415,10 @@ mod tests {
     fn flow_process_state_transitions() {
         let mut h = TestHarness::new();
 
-        let p = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
+        let p = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 100)
+            .expect("process capability available");
 
         assert_eq!(h.proc_mgr.get(p).unwrap().state, ProcessState::Ready);
 
@@ -395,21 +458,27 @@ mod tests {
     fn flow_ipc_cleanup_on_kill() {
         let mut h = TestHarness::new();
 
-        let owner = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
-        let _user = h.proc_mgr.spawn(crate::process::ProcessType::Agent, 100).expect("process capability available");
+        let owner = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 100)
+            .expect("process capability available");
+        let _user = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Agent, 100)
+            .expect("process capability available");
 
-        let ch1 = h.ipc.create_channel( owner, 1024).expect("channel creation");
-        let ch2 = h.ipc.create_channel( owner, 1024).expect("channel creation");
-        let ch3 = h.ipc.create_channel( owner, 2048).expect("channel creation");
+        let ch1 = h.ipc.create_channel(owner, 1024).expect("channel creation");
+        let ch2 = h.ipc.create_channel(owner, 1024).expect("channel creation");
+        let ch3 = h.ipc.create_channel(owner, 2048).expect("channel creation");
 
         assert_eq!(h.ipc.channel_count(), 3);
 
         h.ipc
-            .grant_access( owner, ch1, _user, Rights::WRITE)
+            .grant_access(owner, ch1, _user, Rights::WRITE)
             .unwrap();
 
         // close_all_for closes capabilities and channels owned by this PID
-        let cleaned = h.ipc.close_all_for( owner);
+        let cleaned = h.ipc.close_all_for(owner);
         assert_eq!(cleaned, 3);
     }
 
@@ -419,8 +488,14 @@ mod tests {
     fn flow_mixed_allocations() {
         let mut h = TestHarness::new();
 
-        let p1 = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
-        let p2 = h.proc_mgr.spawn(crate::process::ProcessType::Contract, 200).expect("process capability available");
+        let p1 = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 100)
+            .expect("process capability available");
+        let p2 = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Contract, 200)
+            .expect("process capability available");
 
         let small1 = h.mem.allocate(&h.authority, p1, 512).unwrap();
         let large1 = h.mem.allocate(&h.authority, p1, 65536).unwrap();
@@ -432,10 +507,18 @@ mod tests {
         assert_eq!(small2.source, AllocSource::KernelHeap);
         assert_eq!(large2.source, AllocSource::UserspaceBump);
 
-        h.mem.deallocate(&h.authority, p1, large1.region_id).unwrap();
-        h.mem.deallocate(&h.authority, p2, small2.region_id).unwrap();
-        h.mem.deallocate(&h.authority, p1, small1.region_id).unwrap();
-        h.mem.deallocate(&h.authority, p2, large2.region_id).unwrap();
+        h.mem
+            .deallocate(&h.authority, p1, large1.region_id)
+            .unwrap();
+        h.mem
+            .deallocate(&h.authority, p2, small2.region_id)
+            .unwrap();
+        h.mem
+            .deallocate(&h.authority, p1, small1.region_id)
+            .unwrap();
+        h.mem
+            .deallocate(&h.authority, p2, large2.region_id)
+            .unwrap();
 
         assert_eq!(h.mem.region_count(), 0);
         assert_eq!(h.mem.stats().total_allocated, 0);
@@ -489,8 +572,14 @@ mod tests {
     fn flow_fs_manifest_multi_process() {
         let mut h = TestHarness::new();
 
-        let p1 = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
-        let p2 = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
+        let p1 = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 100)
+            .expect("process capability available");
+        let p2 = h
+            .proc_mgr
+            .spawn(crate::process::ProcessType::Service, 100)
+            .expect("process capability available");
 
         h.fs.write_file(&h.authority, "/atc/file1.txt", b"file1 from p1", p1)
             .unwrap();
@@ -523,7 +612,8 @@ mod tests {
         for i in 0..50u32 {
             let p = h
                 .proc_mgr
-                .spawn(crate::process::ProcessType::Agent, ((i % 200) + 1) as u8).expect("process capability available");
+                .spawn(crate::process::ProcessType::Agent, ((i % 200) + 1) as u8)
+                .expect("process capability available");
             pids.push(p);
 
             let r = h.mem.allocate(&h.authority, p, 128).unwrap();
@@ -531,7 +621,8 @@ mod tests {
 
             let path = format!("/tmp/p_{}.dat", i);
             let data = format!("data for process iteration {}", i);
-            h.fs.write_file(&h.authority, &path, data.as_bytes(), p).unwrap();
+            h.fs.write_file(&h.authority, &path, data.as_bytes(), p)
+                .unwrap();
         }
 
         assert_eq!(h.proc_mgr.active_count(), 50);

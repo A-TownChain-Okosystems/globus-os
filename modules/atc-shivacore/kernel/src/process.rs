@@ -64,7 +64,6 @@ pub enum ProcessError {
     ParentNotFound,
 }
 
-
 /// Prozess-Kontrollblock (PCB)
 #[derive(Debug, Clone)]
 pub struct ProcessControlBlock {
@@ -116,20 +115,25 @@ impl ProcessManager {
     /// Erzeugt einen neuen Prozess und gibt ihm automatisch eine
     /// Memory-Capability fuer seinen eigenen Adressraum.
     pub fn spawn(&mut self, ptype: ProcessType, priority: u8) -> Result<Pid, ProcessError> {
-        let raw_pid = self.next_pid.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
-            next.checked_add(1)
-        }).map_err(|_| ProcessError::PidExhausted)?;
+        let raw_pid = self
+            .next_pid
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+                next.checked_add(1)
+            })
+            .map_err(|_| ProcessError::PidExhausted)?;
         let pid = Pid(raw_pid);
 
         // Capability zuerst erzeugen. Bei ID-Erschoepfung bleibt die
         // Prozess-Map unveraendert; eine vergebene PID darf als Luecke bleiben.
         let addr_space = pid.0 as u64;
-        self.authority.create(
-            pid,
-            ResourceType::Memory,
-            addr_space,
-            Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
-        ).map_err(ProcessError::Capability)?;
+        self.authority
+            .create(
+                pid,
+                ResourceType::Memory,
+                addr_space,
+                Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
+            )
+            .map_err(ProcessError::Capability)?;
 
         let pcb = ProcessControlBlock {
             pid,
@@ -144,14 +148,26 @@ impl ProcessManager {
     }
 
     /// Erzeugt einen Kind-Prozess unter einem Elterprozess.
-    pub fn spawn_child(&mut self, parent: Pid, ptype: ProcessType, priority: u8) -> Result<Pid, ProcessError> {
+    pub fn spawn_child(
+        &mut self,
+        parent: Pid,
+        ptype: ProcessType,
+        priority: u8,
+    ) -> Result<Pid, ProcessError> {
         if !self.processes.contains_key(&parent) {
             return Err(ProcessError::ParentNotFound);
         }
         let child_pid = self.spawn(ptype, priority)?;
         // Nach erfolgreichem Spawn sind beide PCB-Eintraege vorhanden.
-        self.processes.get_mut(&child_pid).expect("spawn committed").parent = Some(parent);
-        self.processes.get_mut(&parent).expect("parent checked").children.push(child_pid);
+        self.processes
+            .get_mut(&child_pid)
+            .expect("spawn committed")
+            .parent = Some(parent);
+        self.processes
+            .get_mut(&parent)
+            .expect("parent checked")
+            .children
+            .push(child_pid);
         Ok(child_pid)
     }
 

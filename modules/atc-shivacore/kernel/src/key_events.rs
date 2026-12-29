@@ -85,7 +85,7 @@ mod tests {
         // Der eigentliche Grund fuer die Eigentuemerwahl: nur lesen, nicht
         // einspeisen. Sonst koennte ein Prozess seine eigene Eingabe faelschen.
         let (_authority, mut ipc, channel, subscriber) = setup(8);
-        let attempt = ipc.send( subscriber, channel, alloc::vec![0x41]);
+        let attempt = ipc.send(subscriber, channel, alloc::vec![0x41]);
         assert_eq!(attempt, Err(IpcError::NoWriteCapability));
     }
 
@@ -135,10 +135,7 @@ mod tests {
         let (_authority, mut ipc, channel, _) = setup(4);
         let intruder = Pid(7);
         deliver_key(&mut ipc, channel, 0x1E).expect("Zustellung");
-        assert_eq!(
-            ipc.recv(intruder, channel),
-            Err(IpcError::NoReadCapability)
-        );
+        assert_eq!(ipc.recv(intruder, channel), Err(IpcError::NoReadCapability));
     }
 
     #[test]

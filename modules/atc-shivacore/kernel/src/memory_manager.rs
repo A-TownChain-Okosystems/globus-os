@@ -173,12 +173,16 @@ impl KernelMemoryManager {
         if caps.identity() != self.authority.identity() {
             return Err(MemError::AuthorityMismatch);
         }
-        let new_total = self.total_allocated.checked_add(size).ok_or(MemError::OutOfMemory)?;
-        let region_id = self.next_region_id.fetch_update(
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-            |next| next.checked_add(1),
-        ).map_err(|_| MemError::RegionIdExhausted)?;
+        let new_total = self
+            .total_allocated
+            .checked_add(size)
+            .ok_or(MemError::OutOfMemory)?;
+        let region_id = self
+            .next_region_id
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+                next.checked_add(1)
+            })
+            .map_err(|_| MemError::RegionIdExhausted)?;
 
         let (addr, source) = if size <= self.heap_threshold {
             // Kernel-Heap: echte Allokation
@@ -196,10 +200,7 @@ impl KernelMemoryManager {
         } else {
             // Userspace-Bump
             let current = self.next_addr.load(Ordering::SeqCst);
-            let aligned_addr = current
-                .checked_add(0xFFF)
-                .ok_or(MemError::OutOfMemory)?
-                & !0xFFF;
+            let aligned_addr = current.checked_add(0xFFF).ok_or(MemError::OutOfMemory)? & !0xFFF;
             let next_addr = aligned_addr
                 .checked_add(size)
                 .ok_or(MemError::OutOfMemory)?;
@@ -494,11 +495,12 @@ impl MemoryManager for KernelMemoryManager {
             return None;
         }
         let new_total = self.total_allocated.checked_add(size)?;
-        let region_id = self.next_region_id.fetch_update(
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-            |next| next.checked_add(1),
-        ).ok()?;
+        let region_id = self
+            .next_region_id
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+                next.checked_add(1)
+            })
+            .ok()?;
 
         let (addr, source) = if size <= self.heap_threshold {
             let layout = Layout::from_size_align(size as usize, 4096).ok()?;
@@ -506,7 +508,8 @@ impl MemoryManager for KernelMemoryManager {
             if ptr.is_null() {
                 return None;
             }
-            self.heap_allocations.insert(region_id, (size as usize, layout));
+            self.heap_allocations
+                .insert(region_id, (size as usize, layout));
             (ptr as u64, AllocSource::KernelHeap)
         } else {
             let current = self.next_addr.load(Ordering::SeqCst);
@@ -525,21 +528,33 @@ impl MemoryManager for KernelMemoryManager {
 
         // Auch der ats1000-Adapter muss vor dem Region-Commit eine Capability
         // vergeben. Bei Fehlern wird eine echte Heap-Allokation zurueckgerollt.
-        if self.authority.create(
-            pid,
-            ResourceType::Memory,
-            region_id,
-            Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
-        ).is_err() {
+        if self
+            .authority
+            .create(
+                pid,
+                ResourceType::Memory,
+                region_id,
+                Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
+            )
+            .is_err()
+        {
             if source == AllocSource::KernelHeap
                 && let Some((_, layout)) = self.heap_allocations.remove(&region_id)
             {
-                unsafe { dealloc(addr as *mut u8, layout); }
+                unsafe {
+                    dealloc(addr as *mut u8, layout);
+                }
             }
             return None;
         }
 
-        let region = AllocatedRegion { addr, size, owner_pid: pid, region_id, source };
+        let region = AllocatedRegion {
+            addr,
+            size,
+            owner_pid: pid,
+            region_id,
+            source,
+        };
         self.total_allocated = new_total;
         self.peak_allocated = self.peak_allocated.max(self.total_allocated);
         self.regions.insert(region_id, region);
@@ -547,26 +562,29 @@ impl MemoryManager for KernelMemoryManager {
     }
 
     fn free(&mut self, region: MemRegion) -> bool {
-        let region_id = self.regions
+        let region_id = self
+            .regions
             .iter()
             .find(|(_, r)| r.addr == region.addr && r.owner_pid == region.pid)
             .map(|(id, _)| *id);
         let Some(id) = region_id else { return false };
 
-        let Some(existing) = self.regions.get(&id).copied() else { return false };
-        if !self.authority.check(
-            region.pid,
-            ResourceType::Memory,
-            id,
-            Rights::WRITE,
-        ) {
+        let Some(existing) = self.regions.get(&id).copied() else {
+            return false;
+        };
+        if !self
+            .authority
+            .check(region.pid, ResourceType::Memory, id, Rights::WRITE)
+        {
             return false;
         }
 
         if existing.source == AllocSource::KernelHeap
             && let Some((_, layout)) = self.heap_allocations.remove(&id)
         {
-            unsafe { dealloc(existing.addr as *mut u8, layout); }
+            unsafe {
+                dealloc(existing.addr as *mut u8, layout);
+            }
         }
         self.total_allocated = self.total_allocated.saturating_sub(existing.size);
         self.regions.remove(&id);
@@ -822,19 +840,15 @@ mod tests {
         let r = mm.alloc(256, pid(1)).unwrap();
         assert_eq!(r.size, 256);
         let region_id = mm.regions_for(pid(1))[0].region_id;
-        assert!(mm.authority().check(
-            pid(1),
-            ResourceType::Memory,
-            region_id,
-            Rights::WRITE,
-        ));
+        assert!(
+            mm.authority()
+                .check(pid(1), ResourceType::Memory, region_id, Rights::WRITE,)
+        );
         assert!(mm.free(r));
-        assert!(!mm.authority().check(
-            pid(1),
-            ResourceType::Memory,
-            region_id,
-            Rights::WRITE,
-        ));
+        assert!(
+            !mm.authority()
+                .check(pid(1), ResourceType::Memory, region_id, Rights::WRITE,)
+        );
         assert!(!mm.free(r)); // Double-free
     }
 

@@ -92,7 +92,9 @@ impl IpcSubsystem {
     ) -> Result<ChannelId, CapabilityError> {
         let raw_id = self
             .next_channel_id
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| next.checked_add(1))
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+                next.checked_add(1)
+            })
             .map_err(|_| CapabilityError::IdExhausted)?;
         let id = ChannelId(raw_id);
         let resource_id = id.0;
@@ -174,11 +176,7 @@ impl IpcSubsystem {
     /// Empfaengt eine Message von einem Channel (FIFO).
     /// Prueft: Channel existiert, nicht leer,
     /// Empfaenger hat READ-Capability fuer diesen Channel.
-    pub fn recv(
-        &mut self,
-        receiver: Pid,
-        channel_id: ChannelId,
-    ) -> Result<Message, IpcError> {
+    pub fn recv(&mut self, receiver: Pid, channel_id: ChannelId) -> Result<Message, IpcError> {
         let channel = self
             .channels
             .get_mut(&channel_id)
@@ -206,11 +204,7 @@ impl IpcSubsystem {
     }
 
     /// Schliesst einen Channel und widerruft alle Capabilities.
-    pub fn close_channel(
-        &mut self,
-        owner: Pid,
-        channel_id: ChannelId,
-    ) -> bool {
+    pub fn close_channel(&mut self, owner: Pid, channel_id: ChannelId) -> bool {
         let channel = match self.channels.get_mut(&channel_id) {
             Some(c) => c,
             None => return false,
@@ -222,7 +216,8 @@ impl IpcSubsystem {
         channel.closed = true;
 
         // Alle Capabilities fuer diese Resource einschliesslich Delegationen widerrufen.
-        self.authority.revoke_resource(ResourceType::IpcChannel, channel_id.0);
+        self.authority
+            .revoke_resource(ResourceType::IpcChannel, channel_id.0);
         true
     }
 
@@ -315,12 +310,14 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel(pid(1), 16).expect("channel capabilities available");
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
         assert!(ch.0 > 0);
 
         // Owner kann senden und empfangen
         ipc.send(pid(1), ch, b"hello".to_vec()).unwrap();
-        let msg = ipc.recv( pid(1), ch).unwrap();
+        let msg = ipc.recv(pid(1), ch).unwrap();
         assert_eq!(msg.data, b"hello");
         assert_eq!(msg.sender, pid(1));
     }
@@ -330,9 +327,11 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
         // pid(2) hat keine Cap fuer diesen Channel
-        let result = ipc.send( pid(2), ch, b"hack".to_vec());
+        let result = ipc.send(pid(2), ch, b"hack".to_vec());
         assert_eq!(result, Err(IpcError::NoWriteCapability));
     }
 
@@ -341,11 +340,13 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
-        ipc.send( pid(1), ch, b"data".to_vec()).unwrap();
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
+        ipc.send(pid(1), ch, b"data".to_vec()).unwrap();
 
         // pid(2) hat keine READ-Cap
-        let result = ipc.recv( pid(2), ch);
+        let result = ipc.recv(pid(2), ch);
         assert_eq!(result, Err(IpcError::NoReadCapability));
     }
 
@@ -354,22 +355,18 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
 
         // pid(1) delegiert WRITE an pid(2), pid(2) kann senden
-        ipc.grant_access(
-                        pid(1),
-            ch,
-            pid(2),
-            Rights::WRITE | Rights::DELEGATE,
-        )
-        .unwrap();
-        ipc.send( pid(2), ch, b"from p2".to_vec()).unwrap();
+        ipc.grant_access(pid(1), ch, pid(2), Rights::WRITE | Rights::DELEGATE)
+            .unwrap();
+        ipc.send(pid(2), ch, b"from p2".to_vec()).unwrap();
 
         // pid(1) delegiert READ an pid(3), pid(3) kann empfangen
-        ipc.grant_access( pid(1), ch, pid(3), Rights::READ)
-            .unwrap();
-        let msg = ipc.recv( pid(3), ch).unwrap();
+        ipc.grant_access(pid(1), ch, pid(3), Rights::READ).unwrap();
+        let msg = ipc.recv(pid(3), ch).unwrap();
         assert_eq!(msg.data, b"from p2");
         assert_eq!(msg.sender, pid(2));
     }
@@ -379,11 +376,13 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 2).expect("channel capabilities available");
-        ipc.send( pid(1), ch, b"a".to_vec()).unwrap();
-        ipc.send( pid(1), ch, b"b".to_vec()).unwrap();
+        let ch = ipc
+            .create_channel(pid(1), 2)
+            .expect("channel capabilities available");
+        ipc.send(pid(1), ch, b"a".to_vec()).unwrap();
+        ipc.send(pid(1), ch, b"b".to_vec()).unwrap();
         // Dritte Message: Channel voll
-        let result = ipc.send( pid(1), ch, b"c".to_vec());
+        let result = ipc.send(pid(1), ch, b"c".to_vec());
         assert_eq!(result, Err(IpcError::ChannelFull));
     }
 
@@ -392,8 +391,10 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
-        let result = ipc.recv( pid(1), ch);
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
+        let result = ipc.recv(pid(1), ch);
         assert_eq!(result, Err(IpcError::ChannelEmpty));
     }
 
@@ -402,11 +403,13 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
-        assert!(ipc.close_channel( pid(1), ch));
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
+        assert!(ipc.close_channel(pid(1), ch));
 
         // Channel ist geschlossen
-        let result = ipc.send( pid(1), ch, b"x".to_vec());
+        let result = ipc.send(pid(1), ch, b"x".to_vec());
         assert_eq!(result, Err(IpcError::ChannelClosed));
     }
 
@@ -415,9 +418,11 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
         // pid(2) versucht, pid(1)s Channel zu schliessen
-        assert!(!ipc.close_channel( pid(2), ch));
+        assert!(!ipc.close_channel(pid(2), ch));
     }
 
     #[test]
@@ -425,24 +430,30 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch1 = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
-        let ch2 = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
-        let ch3 = ipc.create_channel( pid(2), 16).expect("channel capabilities available");
+        let ch1 = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
+        let ch2 = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
+        let ch3 = ipc
+            .create_channel(pid(2), 16)
+            .expect("channel capabilities available");
 
-        let closed = ipc.close_all_for( pid(1));
+        let closed = ipc.close_all_for(pid(1));
         assert_eq!(closed, 2);
 
         // pid(1)s Channels sind zu
         assert_eq!(
-            ipc.send( pid(1), ch1, b"x".to_vec()),
+            ipc.send(pid(1), ch1, b"x".to_vec()),
             Err(IpcError::ChannelClosed)
         );
         assert_eq!(
-            ipc.send( pid(1), ch2, b"x".to_vec()),
+            ipc.send(pid(1), ch2, b"x".to_vec()),
             Err(IpcError::ChannelClosed)
         );
         // pid(2)s Channel ist noch offen
-        assert!(ipc.send( pid(2), ch3, b"x".to_vec()).is_ok());
+        assert!(ipc.send(pid(2), ch3, b"x".to_vec()).is_ok());
     }
 
     #[test]
@@ -450,9 +461,11 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
         // pid(2) versucht, Zugang zu gewaehren, ist aber nicht Owner
-        let result = ipc.grant_access( pid(2), ch, pid(3), Rights::WRITE);
+        let result = ipc.grant_access(pid(2), ch, pid(3), Rights::WRITE);
         assert_eq!(result, Err(CapabilityError::NotOwner));
     }
 
@@ -461,14 +474,16 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
-        ipc.send( pid(1), ch, b"first".to_vec()).unwrap();
-        ipc.send( pid(1), ch, b"second".to_vec()).unwrap();
-        ipc.send( pid(1), ch, b"third".to_vec()).unwrap();
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
+        ipc.send(pid(1), ch, b"first".to_vec()).unwrap();
+        ipc.send(pid(1), ch, b"second".to_vec()).unwrap();
+        ipc.send(pid(1), ch, b"third".to_vec()).unwrap();
 
-        let m1 = ipc.recv( pid(1), ch).unwrap();
-        let m2 = ipc.recv( pid(1), ch).unwrap();
-        let m3 = ipc.recv( pid(1), ch).unwrap();
+        let m1 = ipc.recv(pid(1), ch).unwrap();
+        let m2 = ipc.recv(pid(1), ch).unwrap();
+        let m3 = ipc.recv(pid(1), ch).unwrap();
         assert_eq!(m1.data, b"first");
         assert_eq!(m2.data, b"second");
         assert_eq!(m3.data, b"third");
@@ -479,11 +494,13 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
         assert_eq!(ipc.pending_messages(ch), Some(0));
-        ipc.send( pid(1), ch, b"a".to_vec()).unwrap();
+        ipc.send(pid(1), ch, b"a".to_vec()).unwrap();
         assert_eq!(ipc.pending_messages(ch), Some(1));
-        ipc.recv( pid(1), ch).unwrap();
+        ipc.recv(pid(1), ch).unwrap();
         assert_eq!(ipc.pending_messages(ch), Some(0));
     }
 
@@ -495,17 +512,14 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
-        ipc.grant_access(
-                        pid(1),
-            ch,
-            pid(2),
-            Rights::WRITE | Rights::DELEGATE,
-        )
-        .unwrap();
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
+        ipc.grant_access(pid(1), ch, pid(2), Rights::WRITE | Rights::DELEGATE)
+            .unwrap();
 
         // pid(2) kann zunaechst senden
-        assert!(ipc.send( pid(2), ch, b"first".to_vec()).is_ok());
+        assert!(ipc.send(pid(2), ch, b"first".to_vec()).is_ok());
 
         // Widerrufe pid(2)s WRITE-Cap
         let p2_caps: Vec<CapId> = authority
@@ -519,7 +533,7 @@ mod tests {
         }
 
         // pid(2) kann nicht mehr senden
-        let result = ipc.send( pid(2), ch, b"blocked".to_vec());
+        let result = ipc.send(pid(2), ch, b"blocked".to_vec());
         assert_eq!(result, Err(IpcError::NoWriteCapability));
     }
 
@@ -529,18 +543,19 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
-        ipc.grant_access( pid(1), ch, pid(3), Rights::READ)
-            .unwrap();
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
+        ipc.grant_access(pid(1), ch, pid(3), Rights::READ).unwrap();
 
         // Message ablegen
-        ipc.send( pid(1), ch, b"msg".to_vec()).unwrap();
+        ipc.send(pid(1), ch, b"msg".to_vec()).unwrap();
 
         // pid(3) kann empfangen
-        assert!(ipc.recv( pid(3), ch).is_ok());
+        assert!(ipc.recv(pid(3), ch).is_ok());
 
         // Weitere Message + READ-Cap widerrufen
-        ipc.send( pid(1), ch, b"msg2".to_vec()).unwrap();
+        ipc.send(pid(1), ch, b"msg2".to_vec()).unwrap();
         let p3_caps: Vec<CapId> = authority
             .capabilities_for(pid(3))
             .into_iter()
@@ -552,7 +567,7 @@ mod tests {
         }
 
         // pid(3) kann nicht mehr empfangen
-        let result = ipc.recv( pid(3), ch);
+        let result = ipc.recv(pid(3), ch);
         assert_eq!(result, Err(IpcError::NoReadCapability));
     }
 
@@ -562,17 +577,18 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
 
         // pid(1) delegiert nur READ an pid(2)
-        ipc.grant_access( pid(1), ch, pid(2), Rights::READ)
-            .unwrap();
+        ipc.grant_access(pid(1), ch, pid(2), Rights::READ).unwrap();
 
         // pid(2) kann empfangen aber nicht senden
-        ipc.send( pid(1), ch, b"data".to_vec()).unwrap();
-        assert!(ipc.recv( pid(2), ch).is_ok());
+        ipc.send(pid(1), ch, b"data".to_vec()).unwrap();
+        assert!(ipc.recv(pid(2), ch).is_ok());
         assert_eq!(
-            ipc.send( pid(2), ch, b"hack".to_vec()),
+            ipc.send(pid(2), ch, b"hack".to_vec()),
             Err(IpcError::NoWriteCapability)
         );
     }
@@ -584,16 +600,13 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available"); // Alice
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available"); // Alice
 
         // Alice delegiert WRITE+DELEGATE an Bob
         let bob_cap = ipc
-            .grant_access(
-                                pid(1),
-                ch,
-                pid(2),
-                Rights::WRITE | Rights::DELEGATE,
-            )
+            .grant_access(pid(1), ch, pid(2), Rights::WRITE | Rights::DELEGATE)
             .unwrap();
 
         // Bob delegiert nur WRITE an Charlie (Attenuation)
@@ -602,10 +615,7 @@ mod tests {
             .unwrap();
 
         // Charlie kann senden
-        assert!(
-            ipc.send( pid(3), ch, b"from charlie".to_vec())
-                .is_ok()
-        );
+        assert!(ipc.send(pid(3), ch, b"from charlie".to_vec()).is_ok());
 
         // Charlie kann aber nicht weiter delegieren (kein DELEGATE-Recht)
         let result = authority.delegate(pid(3), charlie_cap, pid(4), Rights::WRITE);
@@ -618,16 +628,12 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
-        ipc.grant_access(
-                        pid(1),
-            ch,
-            pid(2),
-            Rights::WRITE | Rights::DELEGATE,
-        )
-        .unwrap();
-        ipc.grant_access( pid(1), ch, pid(3), Rights::READ)
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
+        ipc.grant_access(pid(1), ch, pid(2), Rights::WRITE | Rights::DELEGATE)
             .unwrap();
+        ipc.grant_access(pid(1), ch, pid(3), Rights::READ).unwrap();
 
         // Bevor schliessen: alle koennen zugreifen
         assert!(authority.check(pid(1), ResourceType::IpcChannel, ch.0, Rights::WRITE));
@@ -635,7 +641,7 @@ mod tests {
         assert!(authority.check(pid(3), ResourceType::IpcChannel, ch.0, Rights::READ));
 
         // Channel schliessen
-        ipc.close_channel( pid(1), ch);
+        ipc.close_channel(pid(1), ch);
 
         // Nach schliessen: niemand hat noch Caps fuer diesen Channel
         assert!(!authority.check(pid(1), ResourceType::IpcChannel, ch.0, Rights::WRITE));
@@ -649,20 +655,24 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch1 = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
-        let ch2 = ipc.create_channel( pid(2), 16).expect("channel capabilities available");
+        let ch1 = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
+        let ch2 = ipc
+            .create_channel(pid(2), 16)
+            .expect("channel capabilities available");
 
         // pid(1) kann auf ch1 senden aber nicht auf ch2
-        assert!(ipc.send( pid(1), ch1, b"ok".to_vec()).is_ok());
+        assert!(ipc.send(pid(1), ch1, b"ok".to_vec()).is_ok());
         assert_eq!(
-            ipc.send( pid(1), ch2, b"no".to_vec()),
+            ipc.send(pid(1), ch2, b"no".to_vec()),
             Err(IpcError::NoWriteCapability)
         );
 
         // pid(2) kann auf ch2 senden aber nicht auf ch1
-        assert!(ipc.send( pid(2), ch2, b"ok".to_vec()).is_ok());
+        assert!(ipc.send(pid(2), ch2, b"ok".to_vec()).is_ok());
         assert_eq!(
-            ipc.send( pid(2), ch1, b"no".to_vec()),
+            ipc.send(pid(2), ch1, b"no".to_vec()),
             Err(IpcError::NoWriteCapability)
         );
     }
@@ -673,18 +683,18 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
+        let ch = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
 
         // Grant WRITE an pid(2)
-        let cap = ipc
-            .grant_access( pid(1), ch, pid(2), Rights::WRITE)
-            .unwrap();
-        assert!(ipc.send( pid(2), ch, b"ok".to_vec()).is_ok());
+        let cap = ipc.grant_access(pid(1), ch, pid(2), Rights::WRITE).unwrap();
+        assert!(ipc.send(pid(2), ch, b"ok".to_vec()).is_ok());
 
         // Widerrufe die spezifische Cap
         authority.revoke(cap);
         assert_eq!(
-            ipc.send( pid(2), ch, b"blocked".to_vec()),
+            ipc.send(pid(2), ch, b"blocked".to_vec()),
             Err(IpcError::NoWriteCapability)
         );
     }
@@ -695,27 +705,28 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch_a = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
-        let ch_b = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
+        let ch_a = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
+        let ch_b = ipc
+            .create_channel(pid(1), 16)
+            .expect("channel capabilities available");
 
         // Grant WRITE auf ch_a an pid(2)
-        ipc.grant_access( pid(1), ch_a, pid(2), Rights::WRITE)
+        ipc.grant_access(pid(1), ch_a, pid(2), Rights::WRITE)
             .unwrap();
 
         // pid(2) kann auf ch_a senden
-        assert!(ipc.send( pid(2), ch_a, b"a".to_vec()).is_ok());
+        assert!(ipc.send(pid(2), ch_a, b"a".to_vec()).is_ok());
 
         // pid(2) kann NICHT auf ch_b senden (keine Cap)
         assert_eq!(
-            ipc.send( pid(2), ch_b, b"b".to_vec()),
+            ipc.send(pid(2), ch_b, b"b".to_vec()),
             Err(IpcError::NoWriteCapability)
         );
 
         // pid(2) kann auch nicht von ch_b empfangen
-        assert_eq!(
-            ipc.recv( pid(2), ch_b),
-            Err(IpcError::NoReadCapability)
-        );
+        assert_eq!(ipc.recv(pid(2), ch_b), Err(IpcError::NoReadCapability));
     }
 
     #[test]
@@ -723,7 +734,7 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let result = ipc.send( pid(1), ChannelId(999), b"x".to_vec());
+        let result = ipc.send(pid(1), ChannelId(999), b"x".to_vec());
         assert_eq!(result, Err(IpcError::ChannelNotFound));
     }
 
@@ -732,7 +743,7 @@ mod tests {
         let authority = CapabilityAuthority::new_shared();
         let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let result = ipc.recv( pid(1), ChannelId(999));
+        let result = ipc.recv(pid(1), ChannelId(999));
         assert_eq!(result, Err(IpcError::ChannelNotFound));
     }
 }

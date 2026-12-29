@@ -190,7 +190,10 @@ impl CapabilityTable {
     /// Reserviert eine eindeutige ID. MAX wird bewusst nicht vergeben,
     /// weil der Zaehler danach nicht mehr monoton fortschreiten koennte.
     fn allocate_id(&mut self) -> Result<CapId, CapabilityError> {
-        let next = self.next_id.checked_add(1).ok_or(CapabilityError::IdExhausted)?;
+        let next = self
+            .next_id
+            .checked_add(1)
+            .ok_or(CapabilityError::IdExhausted)?;
         let id = CapId(self.next_id);
         self.next_id = next;
         Ok(id)
@@ -431,12 +434,14 @@ mod tests {
     #[test]
     fn test_create_and_check() {
         let mut table = CapabilityTable::new();
-        let cap = table.create(
-            pid(1),
-            ResourceType::Memory,
-            0x1000,
-            Rights::READ | Rights::WRITE,
-        ).expect("Capability-ID available");
+        let cap = table
+            .create(
+                pid(1),
+                ResourceType::Memory,
+                0x1000,
+                Rights::READ | Rights::WRITE,
+            )
+            .expect("Capability-ID available");
         assert!(cap.0 > 0);
         assert!(table.check(pid(1), ResourceType::Memory, 0x1000, Rights::READ));
         assert!(table.check(pid(1), ResourceType::Memory, 0x1000, Rights::WRITE));
@@ -447,12 +452,14 @@ mod tests {
     #[test]
     fn test_delegate_attenuation() {
         let mut table = CapabilityTable::new();
-        let parent = table.create(
-            pid(1),
-            ResourceType::IpcChannel,
-            42,
-            Rights::READ | Rights::WRITE | Rights::DELEGATE,
-        ).expect("Capability-ID available");
+        let parent = table
+            .create(
+                pid(1),
+                ResourceType::IpcChannel,
+                42,
+                Rights::READ | Rights::WRITE | Rights::DELEGATE,
+            )
+            .expect("Capability-ID available");
         let child = table
             .delegate(pid(1), parent, pid(2), Rights::READ)
             .unwrap();
@@ -463,12 +470,14 @@ mod tests {
     #[test]
     fn test_delegate_rejects_rights_expansion() {
         let mut table = CapabilityTable::new();
-        let parent = table.create(
-            pid(1),
-            ResourceType::Memory,
-            0,
-            Rights::READ | Rights::DELEGATE,
-        ).expect("Capability-ID available");
+        let parent = table
+            .create(
+                pid(1),
+                ResourceType::Memory,
+                0,
+                Rights::READ | Rights::DELEGATE,
+            )
+            .expect("Capability-ID available");
         let result = table.delegate(pid(1), parent, pid(2), Rights::READ | Rights::WRITE);
         assert_eq!(result, Err(CapabilityError::RightsExceeded));
     }
@@ -476,12 +485,14 @@ mod tests {
     #[test]
     fn test_delegate_requires_delegate_right() {
         let mut table = CapabilityTable::new();
-        let parent = table.create(
-            pid(1),
-            ResourceType::Memory,
-            0,
-            Rights::READ | Rights::WRITE,
-        ).expect("Capability-ID available");
+        let parent = table
+            .create(
+                pid(1),
+                ResourceType::Memory,
+                0,
+                Rights::READ | Rights::WRITE,
+            )
+            .expect("Capability-ID available");
         let result = table.delegate(pid(1), parent, pid(2), Rights::READ);
         assert_eq!(result, Err(CapabilityError::NoDelegateRight));
     }
@@ -489,7 +500,9 @@ mod tests {
     #[test]
     fn test_delegate_wrong_owner() {
         let mut table = CapabilityTable::new();
-        let parent = table.create(pid(1), ResourceType::Memory, 0, Rights::ALL).expect("Capability-ID available");
+        let parent = table
+            .create(pid(1), ResourceType::Memory, 0, Rights::ALL)
+            .expect("Capability-ID available");
         let result = table.delegate(pid(2), parent, pid(3), Rights::READ);
         assert_eq!(result, Err(CapabilityError::NotOwner));
     }
@@ -497,7 +510,9 @@ mod tests {
     #[test]
     fn test_revoke_cascade() {
         let mut table = CapabilityTable::new();
-        let root = table.create(pid(1), ResourceType::Memory, 0, Rights::ALL).expect("Capability-ID available");
+        let root = table
+            .create(pid(1), ResourceType::Memory, 0, Rights::ALL)
+            .expect("Capability-ID available");
         let child = table
             .delegate(pid(1), root, pid(2), Rights::READ | Rights::DELEGATE)
             .unwrap();
@@ -515,14 +530,19 @@ mod tests {
     #[test]
     fn test_revoke_resource_removes_all_owners_and_delegated_descendants() {
         let mut table = CapabilityTable::new();
-        let root = table.create(
-            pid(1),
-            ResourceType::IpcChannel,
-            42,
-            Rights::READ | Rights::DELEGATE,
-        ).expect("root capability");
-        let child = table.delegate(pid(1), root, pid(2), Rights::READ).expect("delegated capability");
-        let unrelated = table.create(pid(3), ResourceType::IpcChannel, 43, Rights::READ)
+        let root = table
+            .create(
+                pid(1),
+                ResourceType::IpcChannel,
+                42,
+                Rights::READ | Rights::DELEGATE,
+            )
+            .expect("root capability");
+        let child = table
+            .delegate(pid(1), root, pid(2), Rights::READ)
+            .expect("delegated capability");
+        let unrelated = table
+            .create(pid(3), ResourceType::IpcChannel, 43, Rights::READ)
             .expect("unrelated resource");
 
         assert_eq!(table.revoke_resource(ResourceType::IpcChannel, 42), 2);
@@ -537,9 +557,15 @@ mod tests {
     #[test]
     fn test_list_for_process() {
         let mut table = CapabilityTable::new();
-        table.create(pid(1), ResourceType::Memory, 0, Rights::READ).expect("Capability-ID available");
-        table.create(pid(1), ResourceType::IpcChannel, 5, Rights::WRITE).expect("Capability-ID available");
-        table.create(pid(2), ResourceType::Memory, 1, Rights::READ).expect("Capability-ID available");
+        table
+            .create(pid(1), ResourceType::Memory, 0, Rights::READ)
+            .expect("Capability-ID available");
+        table
+            .create(pid(1), ResourceType::IpcChannel, 5, Rights::WRITE)
+            .expect("Capability-ID available");
+        table
+            .create(pid(2), ResourceType::Memory, 1, Rights::READ)
+            .expect("Capability-ID available");
         let pid1_caps = table.list_for(pid(1));
         assert_eq!(pid1_caps.len(), 2);
         let pid2_caps = table.list_for(pid(2));
@@ -592,7 +618,12 @@ mod tests {
     fn capability_id_exhaustion_fails_closed_without_mutating_table() {
         let mut table = CapabilityTable::new();
         let parent = table
-            .create(Pid(7), ResourceType::Memory, 0xCAFE, Rights::READ | Rights::DELEGATE)
+            .create(
+                Pid(7),
+                ResourceType::Memory,
+                0xCAFE,
+                Rights::READ | Rights::DELEGATE,
+            )
             .expect("initial capability");
         table.next_id = u64::MAX;
 
@@ -694,13 +725,17 @@ mod sc006_types {
     #[test]
     fn revoke_all_for_removes_owner_and_descendants() {
         let mut t = CapabilityTable::new();
-        let a = t.create(
-            Pid(1),
-            ResourceType::IpcChannel,
-            7,
-            Rights::READ | Rights::DELEGATE,
-        ).expect("Capability-ID available");
-        let b = t.create(Pid(1), ResourceType::IpcChannel, 8, Rights::READ).expect("Capability-ID available");
+        let a = t
+            .create(
+                Pid(1),
+                ResourceType::IpcChannel,
+                7,
+                Rights::READ | Rights::DELEGATE,
+            )
+            .expect("Capability-ID available");
+        let b = t
+            .create(Pid(1), ResourceType::IpcChannel, 8, Rights::READ)
+            .expect("Capability-ID available");
         let child = t
             .delegate(Pid(1), a, Pid(2), Rights::READ)
             .expect("delegate an PID 2");
@@ -719,8 +754,12 @@ mod sc006_types {
     #[test]
     fn revoke_all_for_leaves_other_pids_untouched() {
         let mut t = CapabilityTable::new();
-        let own = t.create(Pid(3), ResourceType::IpcChannel, 9, Rights::READ).expect("Capability-ID available");
-        let foreign = t.create(Pid(4), ResourceType::IpcChannel, 9, Rights::READ).expect("Capability-ID available");
+        let own = t
+            .create(Pid(3), ResourceType::IpcChannel, 9, Rights::READ)
+            .expect("Capability-ID available");
+        let foreign = t
+            .create(Pid(4), ResourceType::IpcChannel, 9, Rights::READ)
+            .expect("Capability-ID available");
         assert_eq!(t.revoke_all_for(Pid(3)), 1);
         assert!(t.get(own).is_none());
         assert!(t.get(foreign).is_some());
@@ -730,7 +769,9 @@ mod sc006_types {
     #[test]
     fn revoke_all_for_unknown_pid_is_noop() {
         let mut t = CapabilityTable::new();
-        let _ = t.create(Pid(5), ResourceType::IpcChannel, 1, Rights::READ).expect("Capability-ID available");
+        let _ = t
+            .create(Pid(5), ResourceType::IpcChannel, 1, Rights::READ)
+            .expect("Capability-ID available");
         assert_eq!(t.revoke_all_for(Pid(6)), 0);
         assert_eq!(t.count_for(Pid(5)), 1);
     }

@@ -446,7 +446,9 @@ mod tests {
         let _kanal = crate::ipc_lifecycle::CHANNELS_TEST_LOCK.lock();
         crate::ipc_lifecycle::reset_channels_for_tests();
         let table = CapabilityAuthority::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 42, Rights::WRITE).expect("test capability creation");
+        let cap = table
+            .create(pid(1), ResourceType::IpcChannel, 42, Rights::WRITE)
+            .expect("test capability creation");
         crate::ipc_lifecycle::CHANNELS.lock().open(42, pid(1));
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
@@ -474,7 +476,9 @@ mod tests {
     #[test]
     fn ipc_receive_does_not_claim_bytes_it_cannot_deliver() {
         let table = CapabilityAuthority::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 7, Rights::READ).expect("test capability creation");
+        let cap = table
+            .create(pid(1), ResourceType::IpcChannel, 7, Rights::READ)
+            .expect("test capability creation");
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
             pid(1),
@@ -494,7 +498,9 @@ mod tests {
     #[test]
     fn ipc_send_with_payload_reports_the_missing_transport() {
         let table = CapabilityAuthority::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 8, Rights::WRITE).expect("test capability creation");
+        let cap = table
+            .create(pid(1), ResourceType::IpcChannel, 8, Rights::WRITE)
+            .expect("test capability creation");
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
             pid(1),
@@ -516,7 +522,9 @@ mod tests {
         let _kanal = crate::ipc_lifecycle::CHANNELS_TEST_LOCK.lock();
         crate::ipc_lifecycle::reset_channels_for_tests();
         let table = CapabilityAuthority::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 9, Rights::WRITE).expect("test capability creation");
+        let cap = table
+            .create(pid(1), ResourceType::IpcChannel, 9, Rights::WRITE)
+            .expect("test capability creation");
         crate::ipc_lifecycle::CHANNELS.lock().open(9, pid(1));
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
@@ -539,7 +547,9 @@ mod tests {
         // nicht, dass es keinen Transport gibt. Die Rechtepruefung bleibt
         // zuerst.
         let table = CapabilityAuthority::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 10, Rights::READ).expect("test capability creation");
+        let cap = table
+            .create(pid(1), ResourceType::IpcChannel, 10, Rights::READ)
+            .expect("test capability creation");
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
             pid(2),
@@ -593,12 +603,14 @@ mod tests {
         use crate::input_queue::InputEvent;
         let mut d = SyscallDispatcher::new();
         let table = CapabilityAuthority::new();
-        let cap = table.create(
-            pid(1),
-            ResourceType::IpcChannel,
-            KERNEL_INPUT_CHANNEL,
-            Rights::READ,
-        ).expect("test capability creation");
+        let cap = table
+            .create(
+                pid(1),
+                ResourceType::IpcChannel,
+                KERNEL_INPUT_CHANNEL,
+                Rights::READ,
+            )
+            .expect("test capability creation");
         crate::ipc_lifecycle::CHANNELS
             .lock()
             .open_with(KERNEL_INPUT_CHANNEL, pid(1), 8);
@@ -638,12 +650,14 @@ mod tests {
         crate::ipc_lifecycle::reset_channels_for_tests();
         let mut d = SyscallDispatcher::new();
         let table = CapabilityAuthority::new();
-        let cap = table.create(
-            pid(1),
-            ResourceType::IpcChannel,
-            KERNEL_INPUT_CHANNEL,
-            Rights::READ,
-        ).expect("test capability creation");
+        let cap = table
+            .create(
+                pid(1),
+                ResourceType::IpcChannel,
+                KERNEL_INPUT_CHANNEL,
+                Rights::READ,
+            )
+            .expect("test capability creation");
         crate::ipc_lifecycle::CHANNELS
             .lock()
             .open_with(KERNEL_INPUT_CHANNEL, pid(1), 4);
@@ -671,12 +685,14 @@ mod tests {
         let mut d = SyscallDispatcher::new();
         let table = CapabilityAuthority::new();
         // Kanal 1 gibt es, aber der Prozess hat kein Recht darauf.
-        let cap = table.create(
-            pid(2),
-            ResourceType::IpcChannel,
-            KERNEL_INPUT_CHANNEL,
-            Rights::READ,
-        ).expect("test capability creation");
+        let cap = table
+            .create(
+                pid(2),
+                ResourceType::IpcChannel,
+                KERNEL_INPUT_CHANNEL,
+                Rights::READ,
+            )
+            .expect("test capability creation");
         crate::ipc_lifecycle::CHANNELS
             .lock()
             .open_with(KERNEL_INPUT_CHANNEL, pid(1), 8);
@@ -717,7 +733,9 @@ mod tests {
         crate::ipc_lifecycle::reset_channels_for_tests();
         let mut d = SyscallDispatcher::new();
         let table = CapabilityAuthority::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 42, Rights::READ).expect("test capability creation");
+        let cap = table
+            .create(pid(1), ResourceType::IpcChannel, 42, Rights::READ)
+            .expect("test capability creation");
         let r = d.dispatch(
             pid(1),
             SyscallRequest {
@@ -745,7 +763,9 @@ mod tests {
     #[test]
     fn handle_close_revokes_the_capability() {
         let table = CapabilityAuthority::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 42, Rights::WRITE).expect("test capability creation");
+        let cap = table
+            .create(pid(1), ResourceType::IpcChannel, 42, Rights::WRITE)
+            .expect("test capability creation");
         assert_eq!(table.count(), 1);
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
@@ -764,7 +784,9 @@ mod tests {
     #[test]
     fn handle_close_denies_foreign_owner() {
         let table = CapabilityAuthority::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 42, Rights::WRITE).expect("test capability creation");
+        let cap = table
+            .create(pid(1), ResourceType::IpcChannel, 42, Rights::WRITE)
+            .expect("test capability creation");
         let mut d = SyscallDispatcher::new();
         let denied = d.dispatch(
             pid(2),
@@ -796,12 +818,14 @@ mod tests {
     #[test]
     fn capability_query_returns_rights_mask() {
         let table = CapabilityAuthority::new();
-        let cap = table.create(
-            pid(1),
-            ResourceType::IpcChannel,
-            7,
-            Rights::READ | Rights::INSPECT,
-        ).expect("test capability creation");
+        let cap = table
+            .create(
+                pid(1),
+                ResourceType::IpcChannel,
+                7,
+                Rights::READ | Rights::INSPECT,
+            )
+            .expect("test capability creation");
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
             pid(1),
@@ -818,7 +842,9 @@ mod tests {
     #[test]
     fn capability_query_requires_inspect_right() {
         let table = CapabilityAuthority::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 7, Rights::READ).expect("test capability creation");
+        let cap = table
+            .create(pid(1), ResourceType::IpcChannel, 7, Rights::READ)
+            .expect("test capability creation");
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
             pid(1),
