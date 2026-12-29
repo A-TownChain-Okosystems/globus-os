@@ -173,6 +173,7 @@ impl KernelMemoryManager {
         if caps.identity() != self.authority.identity() {
             return Err(MemError::AuthorityMismatch);
         }
+        let new_total = self.total_allocated.checked_add(size).ok_or(MemError::OutOfMemory)?;
         let region_id = self.next_region_id.fetch_update(
             Ordering::SeqCst,
             Ordering::SeqCst,
@@ -195,15 +196,20 @@ impl KernelMemoryManager {
         } else {
             // Userspace-Bump
             let current = self.next_addr.load(Ordering::SeqCst);
-            if current + size > USERSPACE_BASE + USERSPACE_MAX {
+            let aligned_addr = current
+                .checked_add(0xFFF)
+                .ok_or(MemError::OutOfMemory)?
+                & !0xFFF;
+            let next_addr = aligned_addr
+                .checked_add(size)
+                .ok_or(MemError::OutOfMemory)?;
+            let userspace_end = USERSPACE_BASE
+                .checked_add(USERSPACE_MAX)
+                .ok_or(MemError::OutOfMemory)?;
+            if next_addr > userspace_end {
                 return Err(MemError::OutOfMemory);
             }
-
-            let addr = self.next_addr.fetch_add(size, Ordering::SeqCst);
-            let aligned_addr = (addr + 0xFFF) & !0xFFF;
-            if aligned_addr != addr {
-                self.next_addr.store(aligned_addr + size, Ordering::SeqCst);
-            }
+            self.next_addr.store(next_addr, Ordering::SeqCst);
             (aligned_addr, AllocSource::UserspaceBump)
         };
 
@@ -234,7 +240,7 @@ impl KernelMemoryManager {
             return Err(MemError::Capability(error));
         }
 
-        self.total_allocated += size;
+        self.total_allocated = new_total;
         if self.total_allocated > self.peak_allocated {
             self.peak_allocated = self.total_allocated;
         }
@@ -487,6 +493,7 @@ impl MemoryManager for KernelMemoryManager {
         if size == 0 {
             return None;
         }
+        let new_total = self.total_allocated.checked_add(size)?;
         let region_id = self.next_region_id.fetch_update(
             Ordering::SeqCst,
             Ordering::SeqCst,
@@ -509,6 +516,9 @@ impl MemoryManager for KernelMemoryManager {
             }
             let aligned = current.checked_add(0xFFF)? & !0xFFF;
             let next = aligned.checked_add(size)?;
+            if next > USERSPACE_BASE.checked_add(USERSPACE_MAX)? {
+                return None;
+            }
             self.next_addr.store(next, Ordering::SeqCst);
             (aligned, AllocSource::UserspaceBump)
         };
@@ -530,7 +540,7 @@ impl MemoryManager for KernelMemoryManager {
         }
 
         let region = AllocatedRegion { addr, size, owner_pid: pid, region_id, source };
-        self.total_allocated = self.total_allocated.checked_add(size)?;
+        self.total_allocated = new_total;
         self.peak_allocated = self.peak_allocated.max(self.total_allocated);
         self.regions.insert(region_id, region);
         Some(MemRegion { addr, size, pid })
