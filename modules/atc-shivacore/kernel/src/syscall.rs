@@ -19,7 +19,8 @@ pub const KERNEL_INPUT_CHANNEL: u64 = libshivacore::KERNEL_INPUT_CHANNEL;
 /// Kennung der Systemkonsole. Es gibt genau eine; die Kennung unterscheidet
 /// die Console-Cap von jeder anderen Ressource desselben Typs.
 pub const CONSOLE_RESOURCE_ID: u64 = 1;
-use crate::capability::{CapId, CapabilityTable, ResourceType, Rights};
+use crate::cap_authority::CapabilityAuthority;
+use crate::capability::{CapId, ResourceType, Rights};
 use libshivacore::{
     AbiError, CapabilityHandle, MAX_SYSCALL_PAYLOAD, Syscall, validate_abi_version,
 };
@@ -159,7 +160,7 @@ impl SyscallDispatcher {
         &mut self,
         pid: Pid,
         request: SyscallRequest,
-        capabilities: &mut CapabilityTable,
+        capabilities: &CapabilityAuthority,
     ) -> SyscallResponse {
         if !validate_abi_version(request.abi_version) {
             return SyscallResponse::err(AbiError::AbiVersionMismatch);
@@ -364,21 +365,13 @@ impl SyscallDispatcher {
         &self,
         pid: Pid,
         handle: Option<CapabilityHandle>,
-        capabilities: &CapabilityTable,
+        capabilities: &CapabilityAuthority,
         resource_type: ResourceType,
         resource_id: u64,
         rights: Rights,
     ) -> bool {
         let Some(handle) = handle else { return false };
-        capabilities
-            .get(CapId(handle.0))
-            .map(|cap| {
-                cap.owner == pid
-                    && cap.resource_type == resource_type
-                    && cap.resource_id == resource_id
-                    && cap.rights.has(rights)
-            })
-            .unwrap_or(false)
+        capabilities.check_handle(pid, CapId(handle.0), resource_type, resource_id, rights)
     }
 }
 
@@ -415,7 +408,7 @@ mod tests {
                 syscall_id: 0xffff,
                 ..request(Syscall::Yield)
             },
-            &mut CapabilityTable::new(),
+            &CapabilityAuthority::new(),
         );
         assert_eq!(r.error, Some(AbiError::InvalidSyscall));
     }
@@ -429,7 +422,7 @@ mod tests {
                 abi_version: 0x0003_0000,
                 ..request(Syscall::Yield)
             },
-            &mut CapabilityTable::new(),
+            &CapabilityAuthority::new(),
         );
         assert_eq!(r.error, Some(AbiError::AbiVersionMismatch));
     }
@@ -443,7 +436,7 @@ mod tests {
                 buffer_len: MAX_SYSCALL_PAYLOAD + 1,
                 ..request(Syscall::Yield)
             },
-            &mut CapabilityTable::new(),
+            &CapabilityAuthority::new(),
         );
         assert_eq!(r.error, Some(AbiError::InvalidPayload));
     }
@@ -452,8 +445,8 @@ mod tests {
     fn ipc_requires_matching_capability_and_right() {
         let _kanal = crate::ipc_lifecycle::CHANNELS_TEST_LOCK.lock();
         crate::ipc_lifecycle::reset_channels_for_tests();
-        let mut table = CapabilityTable::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 42, Rights::WRITE);
+        let table = CapabilityAuthority::new();
+        let cap = table.create(pid(1), ResourceType::IpcChannel, 42, Rights::WRITE).expect("test capability creation");
         crate::ipc_lifecycle::CHANNELS.lock().open(42, pid(1));
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
@@ -463,7 +456,7 @@ mod tests {
                 arg0: 42,
                 ..request(Syscall::IpcSend)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(r.error, None);
         let denied = d.dispatch(
@@ -473,15 +466,15 @@ mod tests {
                 arg0: 42,
                 ..request(Syscall::IpcSend)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(denied.error, Some(AbiError::PermissionDenied));
     }
 
     #[test]
     fn ipc_receive_does_not_claim_bytes_it_cannot_deliver() {
-        let mut table = CapabilityTable::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 7, Rights::READ);
+        let table = CapabilityAuthority::new();
+        let cap = table.create(pid(1), ResourceType::IpcChannel, 7, Rights::READ).expect("test capability creation");
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
             pid(1),
@@ -491,7 +484,7 @@ mod tests {
                 buffer_len: 64,
                 ..request(Syscall::IpcReceive)
             },
-            &mut table,
+            &table,
         );
         // Kein Erfolg, kein Wert: ohne Pufferzeiger kann nichts angekommen sein.
         assert_eq!(r.error, Some(AbiError::EndpointUnavailable));
@@ -500,8 +493,8 @@ mod tests {
 
     #[test]
     fn ipc_send_with_payload_reports_the_missing_transport() {
-        let mut table = CapabilityTable::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 8, Rights::WRITE);
+        let table = CapabilityAuthority::new();
+        let cap = table.create(pid(1), ResourceType::IpcChannel, 8, Rights::WRITE).expect("test capability creation");
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
             pid(1),
@@ -512,7 +505,7 @@ mod tests {
                 buffer_ptr: 0x400000,
                 ..request(Syscall::IpcSend)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(r.error, Some(AbiError::EndpointUnavailable));
         assert_eq!(r.value, 0, "kein Byte darf als gesendet gelten");
@@ -522,8 +515,8 @@ mod tests {
     fn ipc_send_without_payload_is_a_truthful_signal() {
         let _kanal = crate::ipc_lifecycle::CHANNELS_TEST_LOCK.lock();
         crate::ipc_lifecycle::reset_channels_for_tests();
-        let mut table = CapabilityTable::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 9, Rights::WRITE);
+        let table = CapabilityAuthority::new();
+        let cap = table.create(pid(1), ResourceType::IpcChannel, 9, Rights::WRITE).expect("test capability creation");
         crate::ipc_lifecycle::CHANNELS.lock().open(9, pid(1));
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
@@ -533,7 +526,7 @@ mod tests {
                 arg0: 9,
                 ..request(Syscall::IpcSend)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(r.error, None, "ein Signal ohne Nutzdaten ist zulaessig");
         // Das Signal ist jetzt eine echte Nachricht im Kanal, kein stilles ok.
@@ -545,8 +538,8 @@ mod tests {
         // Ein Unbefugter darf nichts ueber den Kanalzustand erfahren — auch
         // nicht, dass es keinen Transport gibt. Die Rechtepruefung bleibt
         // zuerst.
-        let mut table = CapabilityTable::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 10, Rights::READ);
+        let table = CapabilityAuthority::new();
+        let cap = table.create(pid(1), ResourceType::IpcChannel, 10, Rights::READ).expect("test capability creation");
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
             pid(2),
@@ -556,7 +549,7 @@ mod tests {
                 arg1: 32,
                 ..request(Syscall::IpcReceive)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(r.error, Some(AbiError::PermissionDenied));
     }
@@ -599,13 +592,13 @@ mod tests {
         crate::ipc_lifecycle::reset_channels_for_tests();
         use crate::input_queue::InputEvent;
         let mut d = SyscallDispatcher::new();
-        let mut table = CapabilityTable::new();
+        let table = CapabilityAuthority::new();
         let cap = table.create(
             pid(1),
             ResourceType::IpcChannel,
             KERNEL_INPUT_CHANNEL,
             Rights::READ,
-        );
+        ).expect("test capability creation");
         crate::ipc_lifecycle::CHANNELS
             .lock()
             .open_with(KERNEL_INPUT_CHANNEL, pid(1), 8);
@@ -623,7 +616,7 @@ mod tests {
                 arg0: KERNEL_INPUT_CHANNEL,
                 ..request(Syscall::IpcReceive)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(r.error, None);
         assert_eq!(
@@ -644,13 +637,13 @@ mod tests {
         let _serial = KANAL_EINS.lock();
         crate::ipc_lifecycle::reset_channels_for_tests();
         let mut d = SyscallDispatcher::new();
-        let mut table = CapabilityTable::new();
+        let table = CapabilityAuthority::new();
         let cap = table.create(
             pid(1),
             ResourceType::IpcChannel,
             KERNEL_INPUT_CHANNEL,
             Rights::READ,
-        );
+        ).expect("test capability creation");
         crate::ipc_lifecycle::CHANNELS
             .lock()
             .open_with(KERNEL_INPUT_CHANNEL, pid(1), 4);
@@ -661,7 +654,7 @@ mod tests {
                 arg0: KERNEL_INPUT_CHANNEL,
                 ..request(Syscall::IpcReceive)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(r.error, None);
         assert_eq!(
@@ -676,14 +669,14 @@ mod tests {
         crate::ipc_lifecycle::reset_channels_for_tests();
         use crate::input_queue::InputEvent;
         let mut d = SyscallDispatcher::new();
-        let mut table = CapabilityTable::new();
+        let table = CapabilityAuthority::new();
         // Kanal 1 gibt es, aber der Prozess hat kein Recht darauf.
         let cap = table.create(
             pid(2),
             ResourceType::IpcChannel,
             KERNEL_INPUT_CHANNEL,
             Rights::READ,
-        );
+        ).expect("test capability creation");
         crate::ipc_lifecycle::CHANNELS
             .lock()
             .open_with(KERNEL_INPUT_CHANNEL, pid(1), 8);
@@ -701,7 +694,7 @@ mod tests {
                 arg0: KERNEL_INPUT_CHANNEL,
                 ..request(Syscall::IpcReceive)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(r.error, Some(AbiError::PermissionDenied));
         assert_eq!(
@@ -723,8 +716,8 @@ mod tests {
         let _serial = KANAL_EINS.lock();
         crate::ipc_lifecycle::reset_channels_for_tests();
         let mut d = SyscallDispatcher::new();
-        let mut table = CapabilityTable::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 42, Rights::READ);
+        let table = CapabilityAuthority::new();
+        let cap = table.create(pid(1), ResourceType::IpcChannel, 42, Rights::READ).expect("test capability creation");
         let r = d.dispatch(
             pid(1),
             SyscallRequest {
@@ -732,7 +725,7 @@ mod tests {
                 arg0: 42,
                 ..request(Syscall::IpcReceive)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(r.error, Some(AbiError::InvalidHandle));
     }
@@ -740,19 +733,19 @@ mod tests {
     #[test]
     fn monotonic_time_only_advances_on_tick() {
         let mut d = SyscallDispatcher::new();
-        let mut table = CapabilityTable::new();
-        let a = d.dispatch(pid(1), request(Syscall::MonotonicTime), &mut table);
-        let b = d.dispatch(pid(1), request(Syscall::MonotonicTime), &mut table);
+        let table = CapabilityAuthority::new();
+        let a = d.dispatch(pid(1), request(Syscall::MonotonicTime), &table);
+        let b = d.dispatch(pid(1), request(Syscall::MonotonicTime), &table);
         assert_eq!(a.value, b.value, "Lesen darf die Zeit nicht veraendern");
         advance_monotonic_tick();
-        let c = d.dispatch(pid(1), request(Syscall::MonotonicTime), &mut table);
+        let c = d.dispatch(pid(1), request(Syscall::MonotonicTime), &table);
         assert_eq!(c.value, a.value + 1, "genau ein Tick pro Hardware-IRQ");
     }
 
     #[test]
     fn handle_close_revokes_the_capability() {
-        let mut table = CapabilityTable::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 42, Rights::WRITE);
+        let table = CapabilityAuthority::new();
+        let cap = table.create(pid(1), ResourceType::IpcChannel, 42, Rights::WRITE).expect("test capability creation");
         assert_eq!(table.count(), 1);
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
@@ -761,7 +754,7 @@ mod tests {
                 capability: Some(CapabilityHandle(cap.0)),
                 ..request(Syscall::HandleClose)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(r.error, None);
         assert_eq!(r.value, 1);
@@ -770,8 +763,8 @@ mod tests {
 
     #[test]
     fn handle_close_denies_foreign_owner() {
-        let mut table = CapabilityTable::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 42, Rights::WRITE);
+        let table = CapabilityAuthority::new();
+        let cap = table.create(pid(1), ResourceType::IpcChannel, 42, Rights::WRITE).expect("test capability creation");
         let mut d = SyscallDispatcher::new();
         let denied = d.dispatch(
             pid(2),
@@ -779,7 +772,7 @@ mod tests {
                 capability: Some(CapabilityHandle(cap.0)),
                 ..request(Syscall::HandleClose)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(denied.error, Some(AbiError::PermissionDenied));
         assert_eq!(table.count(), 1, "fremdes Handle bleibt bestehen");
@@ -787,7 +780,7 @@ mod tests {
 
     #[test]
     fn handle_close_rejects_unknown_handle() {
-        let mut table = CapabilityTable::new();
+        let table = CapabilityAuthority::new();
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
             pid(1),
@@ -795,20 +788,20 @@ mod tests {
                 capability: Some(CapabilityHandle(9999)),
                 ..request(Syscall::HandleClose)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(r.error, Some(AbiError::InvalidHandle));
     }
 
     #[test]
     fn capability_query_returns_rights_mask() {
-        let mut table = CapabilityTable::new();
+        let table = CapabilityAuthority::new();
         let cap = table.create(
             pid(1),
             ResourceType::IpcChannel,
             7,
             Rights::READ | Rights::INSPECT,
-        );
+        ).expect("test capability creation");
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
             pid(1),
@@ -816,7 +809,7 @@ mod tests {
                 capability: Some(CapabilityHandle(cap.0)),
                 ..request(Syscall::CapabilityQuery)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(r.error, None);
         assert_eq!(r.value, (Rights::READ | Rights::INSPECT).bits() as u64);
@@ -824,8 +817,8 @@ mod tests {
 
     #[test]
     fn capability_query_requires_inspect_right() {
-        let mut table = CapabilityTable::new();
-        let cap = table.create(pid(1), ResourceType::IpcChannel, 7, Rights::READ);
+        let table = CapabilityAuthority::new();
+        let cap = table.create(pid(1), ResourceType::IpcChannel, 7, Rights::READ).expect("test capability creation");
         let mut d = SyscallDispatcher::new();
         let r = d.dispatch(
             pid(1),
@@ -833,7 +826,7 @@ mod tests {
                 capability: Some(CapabilityHandle(cap.0)),
                 ..request(Syscall::CapabilityQuery)
             },
-            &mut table,
+            &table,
         );
         assert_eq!(r.error, Some(AbiError::PermissionDenied));
     }
