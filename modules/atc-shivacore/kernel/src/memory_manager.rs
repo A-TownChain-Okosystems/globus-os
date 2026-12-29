@@ -179,7 +179,7 @@ impl KernelMemoryManager {
             .ok_or(MemError::OutOfMemory)?;
         let region_id = self
             .next_region_id
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
                 next.checked_add(1)
             })
             .map_err(|_| MemError::RegionIdExhausted)?;
@@ -497,7 +497,7 @@ impl MemoryManager for KernelMemoryManager {
         let new_total = self.total_allocated.checked_add(size)?;
         let region_id = self
             .next_region_id
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
                 next.checked_add(1)
             })
             .ok()?;
