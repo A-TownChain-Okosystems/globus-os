@@ -25,8 +25,9 @@ use crate::process::{ProcessManager, ProcessState};
 
 /// Test-Harness: erzeugt ein frisches Set aller Subsysteme
 pub struct TestHarness {
-    /// Capability-Tabelle des Harness; jede Rechtepruefung laeuft gegen dieses eine Exemplar.
-    pub caps: CapabilityTable,
+    /// Legacy-Capability-Tabelle ausschliesslich fuer das noch tabellenbasierte ATCFS-Test-Interface.
+    /// Kernel-Memory, ProcessManager und IPC verwenden ausschliesslich `authority`.
+    pub fs_caps: CapabilityTable,
     /// Gemeinsame Authority fuer Prozess- und Speicherrechte.
     pub authority: Arc<CapabilityAuthority>,
     /// Speicherverwaltung des Harness.
@@ -50,7 +51,7 @@ impl TestHarness {
     pub fn new() -> Self {
         let authority = CapabilityAuthority::new_shared();
         Self {
-            caps: CapabilityTable::new(),
+            fs_caps: CapabilityTable::new(),
             mem: KernelMemoryManager::new(),
             fs: AtcFileSystem::new(),
             proc_mgr: ProcessManager::with_authority(authority.clone()),
@@ -90,11 +91,11 @@ mod tests {
         );
 
         // 4. Write a file on behalf of the process (takes capability::Pid)
-        h.fs.write_file(&h.caps, "/tmp/process1.dat", b"process data", p1)
+        h.fs.write_file(&h.fs_caps, "/tmp/process1.dat", b"process data", p1)
             .unwrap();
 
         // 5. Read it back
-        let (cid, node) = h.fs.read_file(&h.caps, "/tmp/process1.dat", p1).unwrap();
+        let (cid, node) = h.fs.read_file(&h.fs_caps, "/tmp/process1.dat", p1).unwrap();
         assert_eq!(node.size, 12);
         assert_eq!(h.fs.get_content(&cid).unwrap(), b"process data");
 
@@ -177,19 +178,19 @@ mod tests {
         );
 
         // Alice writes a private file (capability::Pid)
-        h.fs.write_file(&h.caps, "/home/alice/secret.txt", b"secret", alice)
+        h.fs.write_file(&h.fs_caps, "/home/alice/secret.txt", b"secret", alice)
             .unwrap();
 
         // Bob cannot read Alice's private file
         assert_eq!(
-            h.fs.read_file(&h.caps, "/home/alice/secret.txt", bob),
+            h.fs.read_file(&h.fs_caps, "/home/alice/secret.txt", bob),
             Err(FsError::PermissionDenied)
         );
 
         // But Bob can read public files
-        h.fs.write_file(&h.caps, "/atc/public.txt", b"public", alice)
+        h.fs.write_file(&h.fs_caps, "/atc/public.txt", b"public", alice)
             .unwrap();
-        let (_, node) = h.fs.read_file(&h.caps, "/atc/public.txt", bob).unwrap();
+        let (_, node) = h.fs.read_file(&h.fs_caps, "/atc/public.txt", bob).unwrap();
         assert_eq!(node.size, 6);
     }
 
@@ -213,10 +214,10 @@ mod tests {
             Err(MemError::NoCapability)
         );
 
-        // Parent delegates READ capability to child (use shared caps table)
+        // Parent delegates READ capability to child through the shared kernel authority.
         let cap_id = h
-            .caps
-            .list_for(parent)
+            .authority
+            .capabilities_for(parent)
             .iter()
             .find(|c| {
                 c.resource_type == ResourceType::Memory && c.resource_id == parent_mem.region_id
@@ -284,11 +285,11 @@ mod tests {
         let reader = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
 
         let data = b"shared content for verification";
-        h.fs.write_file(&h.caps, "/atc/shared.bin", data, writer)
+        h.fs.write_file(&h.fs_caps, "/atc/shared.bin", data, writer)
             .unwrap();
 
-        let (cid_w, node_w) = h.fs.read_file(&h.caps, "/atc/shared.bin", writer).unwrap();
-        let (cid_r, node_r) = h.fs.read_file(&h.caps, "/atc/shared.bin", reader).unwrap();
+        let (cid_w, node_w) = h.fs.read_file(&h.fs_caps, "/atc/shared.bin", writer).unwrap();
+        let (cid_r, node_r) = h.fs.read_file(&h.fs_caps, "/atc/shared.bin", reader).unwrap();
 
         assert_eq!(cid_w, cid_r);
         assert_eq!(node_w.size, node_r.size);
@@ -494,11 +495,11 @@ mod tests {
         let p1 = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
         let p2 = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
 
-        h.fs.write_file(&h.caps, "/atc/file1.txt", b"file1 from p1", p1)
+        h.fs.write_file(&h.fs_caps, "/atc/file1.txt", b"file1 from p1", p1)
             .unwrap();
-        h.fs.write_file(&h.caps, "/atc/file2.txt", b"file2 from p1", p1)
+        h.fs.write_file(&h.fs_caps, "/atc/file2.txt", b"file2 from p1", p1)
             .unwrap();
-        h.fs.write_file(&h.caps, "/atc/file3.txt", b"file3 from p2", p2)
+        h.fs.write_file(&h.fs_caps, "/atc/file3.txt", b"file3 from p2", p2)
             .unwrap();
 
         let manifest = h.fs.export_manifest();
@@ -506,7 +507,7 @@ mod tests {
         assert_eq!(manifest.total_size, 39);
         assert!(!manifest.root_hash.is_empty());
 
-        h.fs.write_file(&h.caps, "/atc/file4.txt", b"file4", p2)
+        h.fs.write_file(&h.fs_caps, "/atc/file4.txt", b"file4", p2)
             .unwrap();
         let manifest2 = h.fs.export_manifest();
         assert_ne!(manifest.root_hash, manifest2.root_hash);
@@ -533,7 +534,7 @@ mod tests {
 
             let path = format!("/tmp/p_{}.dat", i);
             let data = format!("data for process iteration {}", i);
-            h.fs.write_file(&h.caps, &path, data.as_bytes(), p).unwrap();
+            h.fs.write_file(&h.fs_caps, &path, data.as_bytes(), p).unwrap();
         }
 
         assert_eq!(h.proc_mgr.active_count(), 50);
