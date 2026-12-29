@@ -273,12 +273,8 @@ impl Vfs {
     // ── Capability-Check ───────────────────────────────────────────────────
 
     fn check_cap(&self, pid: u64, cap_handle: u64, required: Rights) -> bool {
-        let table = self.caps.lock();
-        if let Some(cap) = table.get(crate::capability::CapId(cap_handle)) {
-            cap.owner == crate::ats1000::Pid(pid as u32) && cap.rights.has(required)
-        } else {
-            false
-        }
+        self.caps
+            .check_any(crate::ats1000::Pid(pid as u32), cap_handle, required)
     }
 
     // ── Verzeichnis-Operationen ────────────────────────────────────────────
@@ -749,32 +745,26 @@ mod tests {
     fn setup_vfs() -> Vfs {
         let caps = CapabilityAuthority::new_shared();
         // Grant full rights to process 1
-        {
-            let mut table = caps.lock();
-            let cap = table
-                .create(
-                    Pid(1),
-                    ResourceType::FileSystem,
-                    1,
-                    Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
-                )
-                .0;
-            // cap handle = 1 (first cap)
-        }
-        // We need the cap handle. Let's use a simpler approach:
-        // Create caps manually with known handle
+        let _cap = caps
+            .create(
+                Pid(1),
+                ResourceType::FileSystem,
+                1,
+                Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
+            )
+            .expect("test capability creation");
         Vfs::new(caps)
     }
 
     fn grant_full_caps(caps: &Arc<CapabilityAuthority>, pid: u64) -> u64 {
-        let mut table = caps.lock();
-        let cap_id = table.create(
+        caps.create(
             Pid(pid as u32),
             ResourceType::FileSystem,
             1,
             Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
-        );
-        cap_id.0
+        )
+        .expect("test capability creation")
+        .0
     }
 
     // ── Verzeichnis-Tests ──────────────────────────────────────────────────
@@ -1139,9 +1129,8 @@ mod tests {
 
         // Prozess 2 bekommt nur READ (kein WRITE)
         let cap_read = {
-            let mut table = caps.lock();
-            table
-                .create(Pid(2), ResourceType::FileSystem, 2, Rights::READ)
+            caps.create(Pid(2), ResourceType::FileSystem, 2, Rights::READ)
+                .expect("test capability creation")
                 .0
         };
 
@@ -1156,9 +1145,8 @@ mod tests {
 
         // Prozess 2 bekommt nur WRITE (kein READ)
         let cap_write = {
-            let mut table = caps.lock();
-            table
-                .create(Pid(2), ResourceType::FileSystem, 2, Rights::WRITE)
+            caps.create(Pid(2), ResourceType::FileSystem, 2, Rights::WRITE)
+                .expect("test capability creation")
                 .0
         };
 
