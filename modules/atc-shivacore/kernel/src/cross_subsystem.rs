@@ -125,12 +125,12 @@ mod tests {
 
         // Grant send access to sender
         h.ipc
-            .grant_access(&mut h.caps, receiver, ch, sender, Rights::WRITE)
+            .grant_access( receiver, ch, sender, Rights::WRITE)
             .unwrap();
 
         // Sender sends a message (data: Vec<u8>, not Message struct)
         h.ipc
-            .send(&h.caps, sender, ch, b"hello from sender".to_vec())
+            .send( sender, ch, b"hello from sender".to_vec())
             .unwrap();
 
         // Receiver reads the message
@@ -143,10 +143,10 @@ mod tests {
 
         // Cleanup
         h.mem
-            .deallocate(&mut h.caps, sender, mem_s.region_id)
+            .deallocate(&h.authority, sender, mem_s.region_id)
             .unwrap();
         h.mem
-            .deallocate(&mut h.caps, receiver, mem_r.region_id)
+            .deallocate(&h.authority, receiver, mem_r.region_id)
             .unwrap();
         h.proc_mgr.kill(sender, 0);
         h.proc_mgr.kill(receiver, 0);
@@ -256,10 +256,10 @@ mod tests {
 
         // p1 grants send to p2 and p3
         h.ipc
-            .grant_access(&mut h.caps, p1, ch, p2, Rights::WRITE)
+            .grant_access( p1, ch, p2, Rights::WRITE)
             .unwrap();
         h.ipc
-            .grant_access(&mut h.caps, p1, ch, p3, Rights::WRITE)
+            .grant_access( p1, ch, p3, Rights::WRITE)
             .unwrap();
 
         // p2 and p3 send messages
@@ -325,7 +325,7 @@ mod tests {
 
         let p1_regions = h.mem.regions_for(p1);
         h.mem
-            .deallocate(&mut h.caps, p1, p1_regions[0].region_id)
+            .deallocate(&h.authority, p1, p1_regions[0].region_id)
             .unwrap();
 
         let stats2 = h.mem.stats();
@@ -407,7 +407,7 @@ mod tests {
         assert_eq!(h.ipc.channel_count(), 3);
 
         h.ipc
-            .grant_access(&mut h.caps, owner, ch1, _user, Rights::WRITE)
+            .grant_access( owner, ch1, _user, Rights::WRITE)
             .unwrap();
 
         // close_all_for closes capabilities and channels owned by this PID
@@ -543,7 +543,7 @@ mod tests {
 
         for r in &regions {
             h.mem
-                .deallocate(&mut h.caps, r.owner_pid, r.region_id)
+                .deallocate(&h.authority, r.owner_pid, r.region_id)
                 .unwrap();
         }
         assert_eq!(h.mem.region_count(), 0);
