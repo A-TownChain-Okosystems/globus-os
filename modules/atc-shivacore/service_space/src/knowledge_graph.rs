@@ -22,7 +22,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use shivacore::capability::{CapId, CapabilityTable, Pid, ResourceType, Rights};
+use shivacore::cap_authority::CapabilityAuthority;
+use shivacore::capability::{CapId, Pid, ResourceType, Rights};
 
 /// Eindeutige Entity-ID im Knowledge Graph
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -136,7 +137,7 @@ impl KnowledgeGraph {
     /// Erzeugt eine neue Entity und gibt dem Ersteller WRITE-Capability.
     pub fn create_entity(
         &mut self,
-        caps: &mut CapabilityTable,
+        caps: &CapabilityAuthority,
         creator: Pid,
         label: &str,
         entity_type: &str,
@@ -167,7 +168,7 @@ impl KnowledgeGraph {
     /// Fuegt ein Triple hinzu. Prueft WRITE-Capability fuer das Subject.
     pub fn add_triple(
         &mut self,
-        caps: &CapabilityTable,
+        caps: &CapabilityAuthority,
         caller: Pid,
         subject: EntityId,
         predicate: Predicate,
@@ -216,7 +217,7 @@ impl KnowledgeGraph {
     /// Prueft READ-Capability fuer jedes zurueckgegebene Subject.
     pub fn query(
         &self,
-        caps: &CapabilityTable,
+        caps: &CapabilityAuthority,
         caller: Pid,
         pattern: &QueryPattern,
     ) -> Vec<Triple> {
@@ -254,7 +255,7 @@ impl KnowledgeGraph {
     }
 
     /// Holt alle ausgehenden Tripel einer Entity (Subject-Lookup).
-    pub fn outgoing(&self, caps: &CapabilityTable, caller: Pid, entity: EntityId) -> Vec<Triple> {
+    pub fn outgoing(&self, caps: &CapabilityAuthority, caller: Pid, entity: EntityId) -> Vec<Triple> {
         self.query(
             caps,
             caller,
@@ -268,7 +269,7 @@ impl KnowledgeGraph {
 
     /// Holt alle eingehenden Tripel einer Entity (Object-Lookup).
     /// "Wer referenziert mich?"
-    pub fn incoming(&self, caps: &CapabilityTable, caller: Pid, entity: EntityId) -> Vec<Triple> {
+    pub fn incoming(&self, caps: &CapabilityAuthority, caller: Pid, entity: EntityId) -> Vec<Triple> {
         let mut results = Vec::new();
 
         if let Some(indices) = self.osp_index.get(&entity) {
@@ -288,7 +289,7 @@ impl KnowledgeGraph {
     /// Bsp: "depends_on" transitiv — A depends_on B depends_on C -> [A->B, B->C]
     pub fn transitive_closure(
         &self,
-        caps: &CapabilityTable,
+        caps: &CapabilityAuthority,
         caller: Pid,
         start: EntityId,
         predicate: &str,
@@ -330,7 +331,7 @@ impl KnowledgeGraph {
     /// Loescht ein Triple. Prueft WRITE-Capability.
     pub fn remove_triple(
         &mut self,
-        caps: &CapabilityTable,
+        caps: &CapabilityAuthority,
         caller: Pid,
         subject: EntityId,
         predicate: &str,
@@ -362,7 +363,7 @@ impl KnowledgeGraph {
     /// Loescht eine Entity und alle ihre Tripel. Prueft WRITE-Capability.
     pub fn delete_entity(
         &mut self,
-        caps: &mut CapabilityTable,
+        caps: &CapabilityAuthority,
         caller: Pid,
         entity: EntityId,
     ) -> Result<(), KgError> {
@@ -386,9 +387,7 @@ impl KnowledgeGraph {
             .filter(|c| c.resource_type == ResourceType::Memory && c.resource_id == entity.0)
             .map(|c| c.id)
             .collect();
-        for cap_id in cap_ids {
-            caps.revoke(cap_id);
-        }
+        caps.revoke_resource(ResourceType::Memory, entity.0);
 
         self.entities.remove(&entity);
         Ok(())
@@ -412,7 +411,7 @@ impl KnowledgeGraph {
     /// Grant: delegiert READ an einen anderen Prozess
     pub fn grant_read(
         &self,
-        caps: &mut CapabilityTable,
+        caps: &CapabilityAuthority,
         owner: Pid,
         entity: EntityId,
         target: Pid,
@@ -463,8 +462,8 @@ mod tests {
         Pid(n)
     }
 
-    fn setup() -> (CapabilityTable, KnowledgeGraph) {
-        (CapabilityTable::new(), KnowledgeGraph::new())
+    fn setup() -> (CapabilityAuthority, KnowledgeGraph) {
+        (CapabilityAuthority::new(), KnowledgeGraph::new())
     }
 
     #[test]
