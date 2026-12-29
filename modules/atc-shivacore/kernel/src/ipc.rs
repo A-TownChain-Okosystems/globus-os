@@ -15,10 +15,12 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::capability::{CapId, CapabilityError, CapabilityTable, Pid, ResourceType, Rights};
+use crate::cap_authority::CapabilityAuthority;
+use crate::capability::{CapId, CapabilityError, Pid, ResourceType, Rights};
 
 /// Eindeutige Channel-ID
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -57,6 +59,7 @@ pub struct Channel {
 pub struct IpcSubsystem {
     channels: BTreeMap<ChannelId, Channel>,
     next_channel_id: AtomicU64,
+    authority: Arc<CapabilityAuthority>,
 }
 
 impl Default for IpcSubsystem {
@@ -67,10 +70,11 @@ impl Default for IpcSubsystem {
 
 impl IpcSubsystem {
     /// Leeres Subsystem; Kanaele beginnen bei Kennung 1.
-    pub fn new() -> Self {
+    pub fn new(authority: Arc<CapabilityAuthority>) -> Self {
         Self {
             channels: BTreeMap::new(),
             next_channel_id: AtomicU64::new(1),
+            authority,
         }
     }
 
@@ -78,7 +82,6 @@ impl IpcSubsystem {
     /// Der Owner (Empfaenger) bekommt automatisch READ+WRITE+DELEGATE Capabilities.
     pub fn create_channel(
         &mut self,
-        caps: &mut CapabilityTable,
         owner: Pid,
         capacity: usize,
     ) -> Result<ChannelId, CapabilityError> {
@@ -91,13 +94,13 @@ impl IpcSubsystem {
 
         // Beide Capabilities muessen vor dem Channel-Commit existieren.
         // Schlaegt die zweite Vergabe fehl, wird die erste vollstaendig widerrufen.
-        let send_cap = caps.create(
+        let send_cap = self.authority.create(
             owner,
             ResourceType::IpcChannel,
             resource_id,
             Rights::WRITE | Rights::DELEGATE,
         )?;
-        let recv_cap = match caps.create(
+        let recv_cap = match self.authority.create(
             owner,
             ResourceType::IpcChannel,
             resource_id,
@@ -105,7 +108,7 @@ impl IpcSubsystem {
         ) {
             Ok(cap) => cap,
             Err(error) => {
-                caps.revoke(send_cap);
+                self.authority.revoke(send_cap);
                 return Err(error);
             }
         };
@@ -128,7 +131,6 @@ impl IpcSubsystem {
     /// Sender hat WRITE-Capability fuer diesen Channel.
     pub fn send(
         &mut self,
-        caps: &CapabilityTable,
         sender: Pid,
         channel_id: ChannelId,
         data: Vec<u8>,
@@ -146,7 +148,7 @@ impl IpcSubsystem {
         }
 
         // Capability-Check: Sender muss WRITE haben
-        if !caps.check(
+        if !self.authority.check(
             sender,
             ResourceType::IpcChannel,
             channel_id.0,
@@ -169,7 +171,6 @@ impl IpcSubsystem {
     /// Empfaenger hat READ-Capability fuer diesen Channel.
     pub fn recv(
         &mut self,
-        caps: &CapabilityTable,
         receiver: Pid,
         channel_id: ChannelId,
     ) -> Result<Message, IpcError> {
@@ -202,7 +203,6 @@ impl IpcSubsystem {
     /// Schliesst einen Channel und widerruft alle Capabilities.
     pub fn close_channel(
         &mut self,
-        caps: &mut CapabilityTable,
         owner: Pid,
         channel_id: ChannelId,
     ) -> bool {
@@ -216,23 +216,13 @@ impl IpcSubsystem {
 
         channel.closed = true;
 
-        // Alle Caps fuer diese Resource widerrufen (kaskadierend)
-        let cap_ids: Vec<CapId> = caps
-            .list_for(owner)
-            .iter()
-            .filter(|c| {
-                c.resource_type == ResourceType::IpcChannel && c.resource_id == channel_id.0
-            })
-            .map(|c| c.id)
-            .collect();
-        for cap_id in cap_ids {
-            caps.revoke(cap_id);
-        }
+        // Alle Capabilities fuer diese Resource einschliesslich Delegationen widerrufen.
+        self.authority.revoke_resource(ResourceType::IpcChannel, channel_id.0);
         true
     }
 
     /// Schliesst alle Channels eines Prozesses (wird von kill() aufgerufen)
-    pub fn close_all_for(&mut self, caps: &mut CapabilityTable, pid: Pid) -> usize {
+    pub fn close_all_for(&mut self, pid: Pid) -> usize {
         let to_close: Vec<ChannelId> = self
             .channels
             .values()
@@ -241,7 +231,7 @@ impl IpcSubsystem {
             .collect();
         let count = to_close.len();
         for ch_id in to_close {
-            self.close_channel(caps, pid, ch_id);
+            self.close_channel(pid, ch_id);
         }
         count
     }
@@ -250,7 +240,6 @@ impl IpcSubsystem {
     /// durch Delegation der entsprechenden Capability.
     pub fn grant_access(
         &mut self,
-        caps: &mut CapabilityTable,
         owner: Pid,
         channel_id: ChannelId,
         target: Pid,
@@ -265,8 +254,8 @@ impl IpcSubsystem {
         }
 
         // Finde die entsprechende Cap des Owners
-        let owner_caps: Vec<CapId> = caps
-            .list_for(owner)
+        let owner_caps = self.authority.capabilities_for(owner);
+        let owner_caps: Vec<CapId> = owner_caps
             .iter()
             .filter(|c| {
                 c.resource_type == ResourceType::IpcChannel
@@ -278,7 +267,7 @@ impl IpcSubsystem {
 
         let source_cap = owner_caps.first().ok_or(CapabilityError::NoDelegateRight)?;
 
-        caps.delegate(owner, *source_cap, target, rights)
+        self.authority.delegate(owner, *source_cap, target, rights)
     }
 
     /// Anzahl der vorhandenen Kanaele.
@@ -318,15 +307,15 @@ mod tests {
 
     #[test]
     fn test_create_channel_and_send_recv() {
-        let mut caps = CapabilityTable::new();
-        let mut ipc = IpcSubsystem::new();
+        let authority = CapabilityAuthority::new_shared();
+        let mut ipc = IpcSubsystem::new(authority.clone());
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
+        let ch = ipc.create_channel(pid(1), 16).expect("channel capabilities available");
         assert!(ch.0 > 0);
 
         // Owner kann senden und empfangen
-        ipc.send(&caps, pid(1), ch, b"hello".to_vec()).unwrap();
-        let msg = ipc.recv(&caps, pid(1), ch).unwrap();
+        ipc.send(pid(1), ch, b"hello".to_vec()).unwrap();
+        let msg = ipc.recv( pid(1), ch).unwrap();
         assert_eq!(msg.data, b"hello");
         assert_eq!(msg.sender, pid(1));
     }
@@ -336,9 +325,9 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
+        let ch = ipc.create_channel( pid(1), 16).expect("channel capabilities available");
         // pid(2) hat keine Cap fuer diesen Channel
-        let result = ipc.send(&caps, pid(2), ch, b"hack".to_vec());
+        let result = ipc.send( pid(2), ch, b"hack".to_vec());
         assert_eq!(result, Err(IpcError::NoWriteCapability));
     }
 
@@ -364,8 +353,7 @@ mod tests {
 
         // pid(1) delegiert WRITE an pid(2), pid(2) kann senden
         ipc.grant_access(
-            &mut caps,
-            pid(1),
+                        pid(1),
             ch,
             pid(2),
             Rights::WRITE | Rights::DELEGATE,
@@ -374,7 +362,7 @@ mod tests {
         ipc.send(&caps, pid(2), ch, b"from p2".to_vec()).unwrap();
 
         // pid(1) delegiert READ an pid(3), pid(3) kann empfangen
-        ipc.grant_access(&mut caps, pid(1), ch, pid(3), Rights::READ)
+        ipc.grant_access( pid(1), ch, pid(3), Rights::READ)
             .unwrap();
         let msg = ipc.recv(&caps, pid(3), ch).unwrap();
         assert_eq!(msg.data, b"from p2");
@@ -410,7 +398,7 @@ mod tests {
         let mut ipc = IpcSubsystem::new();
 
         let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
-        assert!(ipc.close_channel(&mut caps, pid(1), ch));
+        assert!(ipc.close_channel( pid(1), ch));
 
         // Channel ist geschlossen
         let result = ipc.send(&caps, pid(1), ch, b"x".to_vec());
@@ -436,7 +424,7 @@ mod tests {
         let ch2 = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
         let ch3 = ipc.create_channel(&mut caps, pid(2), 16).expect("channel capabilities available");
 
-        let closed = ipc.close_all_for(&mut caps, pid(1));
+        let closed = ipc.close_all_for( pid(1));
         assert_eq!(closed, 2);
 
         // pid(1)s Channels sind zu
