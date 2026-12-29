@@ -13,7 +13,10 @@
 //! Eingabe waere dann nicht mehr die Eingabe.
 
 use crate::ats1000::Pid;
-use crate::capability::{CapabilityError, CapabilityTable, Rights};
+use alloc::sync::Arc;
+
+use crate::cap_authority::CapabilityAuthority;
+use crate::capability::{CapabilityError, Rights};
 use crate::ipc::{ChannelId, IpcError, IpcSubsystem};
 
 /// Der Kernel als Absender.
@@ -21,13 +24,12 @@ pub const KERNEL: Pid = Pid(0);
 
 /// Oeffnet den Tastenkanal: der Kernel besitzt ihn, der Prozess darf lesen.
 pub fn open_key_channel(
-    caps: &mut CapabilityTable,
     ipc: &mut IpcSubsystem,
     subscriber: Pid,
     capacity: usize,
 ) -> Result<ChannelId, CapabilityError> {
-    let channel = ipc.create_channel(caps, KERNEL, capacity)?;
-    ipc.grant_access(caps, KERNEL, channel, subscriber, Rights::READ)?;
+    let channel = ipc.create_channel(KERNEL, capacity)?;
+    ipc.grant_access(KERNEL, channel, subscriber, Rights::READ)?;
     Ok(channel)
 }
 
@@ -60,19 +62,19 @@ pub fn read_key(
 mod tests {
     use super::*;
 
-    fn setup(capacity: usize) -> (CapabilityTable, IpcSubsystem, ChannelId, Pid) {
-        let mut caps = CapabilityTable::new();
-        let mut ipc = IpcSubsystem::new();
+    fn setup(capacity: usize) -> (Arc<CapabilityAuthority>, IpcSubsystem, ChannelId, Pid) {
+        let authority = CapabilityAuthority::new_shared();
+        let mut ipc = IpcSubsystem::new(authority.clone());
         let subscriber = Pid(1);
-        let channel = open_key_channel(&mut caps, &mut ipc, subscriber, capacity).expect("Kanal");
-        (caps, ipc, channel, subscriber)
+        let channel = open_key_channel(&mut ipc, subscriber, capacity).expect("Kanal");
+        (authority, ipc, channel, subscriber)
     }
 
     #[test]
     fn a_key_reaches_the_subscriber_with_the_kernel_as_sender() {
-        let (caps, mut ipc, channel, subscriber) = setup(8);
+        let (_authority, mut ipc, channel, subscriber) = setup(8);
         deliver_key(&mut ipc, &caps, channel, 0x1E).expect("Zustellung");
-        let message = ipc.recv(&caps, subscriber, channel).expect("Empfang");
+        let message = ipc.recv(subscriber, channel).expect("Empfang");
         assert_eq!(message.data, alloc::vec![0x1E]);
         assert_eq!(
             message.sender, KERNEL,
