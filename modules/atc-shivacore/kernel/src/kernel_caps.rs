@@ -90,6 +90,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn injected_kernel_authority_owns_and_revokes_irq_capabilities() {
+        let authority = CapabilityAuthority::new_shared();
+        let mut caps = KernelCaps::with_authority(authority.clone());
+        let cap = caps.grant(12).expect("IRQ capability");
+        assert_eq!(caps.authority_identity(), authority.identity());
+        assert!(authority.check(
+            Pid(0),
+            ResourceType::Irq,
+            12,
+            Rights::SUBSCRIBE | Rights::ACK,
+        ));
+        assert!(caps.revoke_subscription());
+        assert!(!authority.check(
+            Pid(0),
+            ResourceType::Irq,
+            12,
+            Rights::SUBSCRIBE | Rights::ACK,
+        ));
+        assert_eq!(authority.get(cap.id), None);
+    }
+
+    #[test]
     fn the_capability_carries_the_rights_of_its_resource_type() {
         let mut caps = KernelCaps::new();
         let cap = caps.grant(1).expect("IRQ-Capability");
