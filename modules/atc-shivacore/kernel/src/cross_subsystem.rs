@@ -67,6 +67,8 @@ mod tests {
     fn flow_full_process_lifecycle() {
         let mut h = TestHarness::new();
         assert!(Arc::ptr_eq(&h.authority, h.mem.authority()));
+        assert!(Arc::ptr_eq(&h.authority, &h.proc_mgr.authority));
+        assert_eq!(h.ipc.authority_identity(), h.authority.identity());
 
         // 1. Spawn a process (returns capability::Pid)
         let p1 = h
