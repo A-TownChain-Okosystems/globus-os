@@ -84,15 +84,21 @@ impl SyscallGate {
     /// Gibt einem Prozess das Leserecht auf einen Kanal. Fuer den
     /// Kernel-Eingabekanal ist das der einzige Weg, an Tastenereignisse zu
     /// kommen; ohne Cap beantwortet der Syscall nur "kein Transport".
-    pub fn grant_channel_read(&mut self, pid: Pid, channel: u64) -> CapId {
-        // P1-3D: Wer ein Kanalrecht bekommt, wird Teilnehmer des Kanals. Ohne
-        // diesen Schritt wuerde die Registry beim Exit eines Rechteinhabers
-        // nichts von ihm wissen und der Kanal nie durch den letzten Teilnehmer
-        // sterben.
-        crate::ipc_lifecycle::CHANNELS.lock().attach(channel, pid);
-        // Audit kommt aus der Authority, damit es genau eine Aufzeichnung gibt.
-        self.authority
-            .create(pid, ResourceType::IpcChannel, channel, Rights::READ)
+    pub fn grant_channel_read(
+        &mut self,
+        pid: Pid,
+        channel: u64,
+    ) -> Result<CapId, crate::capability::CapabilityError> {
+        // Capability zuerst vergeben. Schlaegt die Registry-Anbindung fehl,
+        // wird das Recht widerrufen, damit kein verwaistes Cap verbleibt.
+        let cap = self
+            .authority
+            .create(pid, ResourceType::IpcChannel, channel, Rights::READ)?;
+        if !crate::ipc_lifecycle::CHANNELS.lock().attach(channel, pid) {
+            self.authority.revoke(cap);
+            return Err(crate::capability::CapabilityError::NotFound);
+        }
+        Ok(cap)
     }
 
     /// Widerruft alle Capabilities eines Prozesses am Gate.
