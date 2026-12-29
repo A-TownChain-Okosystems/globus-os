@@ -230,7 +230,7 @@ mod tests {
         // Now child can read parent's memory
         assert!(
             h.mem
-                .read_check(&h.caps, child, parent_mem.region_id)
+                .read_check(&h.authority, child, parent_mem.region_id)
                 .is_ok()
         );
 
