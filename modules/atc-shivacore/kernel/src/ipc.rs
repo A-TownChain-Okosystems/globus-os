@@ -81,23 +81,34 @@ impl IpcSubsystem {
         caps: &mut CapabilityTable,
         owner: Pid,
         capacity: usize,
-    ) -> ChannelId {
-        let id = ChannelId(self.next_channel_id.fetch_add(1, Ordering::SeqCst));
+    ) -> Result<ChannelId, CapabilityError> {
+        let raw_id = self
+            .next_channel_id
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| next.checked_add(1))
+            .map_err(|_| CapabilityError::IdExhausted)?;
+        let id = ChannelId(raw_id);
         let resource_id = id.0;
 
-        // Owner bekommt WRITE (senden) und READ (empfangen) + DELEGATE
+        // Beide Capabilities muessen vor dem Channel-Commit existieren.
+        // Schlaegt die zweite Vergabe fehl, wird die erste vollstaendig widerrufen.
         let send_cap = caps.create(
             owner,
             ResourceType::IpcChannel,
             resource_id,
             Rights::WRITE | Rights::DELEGATE,
-        );
-        let recv_cap = caps.create(
+        )?;
+        let recv_cap = match caps.create(
             owner,
             ResourceType::IpcChannel,
             resource_id,
             Rights::READ | Rights::DELEGATE,
-        );
+        ) {
+            Ok(cap) => cap,
+            Err(error) => {
+                caps.revoke(send_cap);
+                return Err(error);
+            }
+        };
 
         let channel = Channel {
             id,
@@ -109,7 +120,7 @@ impl IpcSubsystem {
             closed: false,
         };
         self.channels.insert(id, channel);
-        id
+        Ok(id)
     }
 
     /// Sendet eine Message ueber einen Channel.
@@ -310,7 +321,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
         assert!(ch.0 > 0);
 
         // Owner kann senden und empfangen
@@ -325,7 +336,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
         // pid(2) hat keine Cap fuer diesen Channel
         let result = ipc.send(&caps, pid(2), ch, b"hack".to_vec());
         assert_eq!(result, Err(IpcError::NoWriteCapability));
@@ -336,7 +347,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
         ipc.send(&caps, pid(1), ch, b"data".to_vec()).unwrap();
 
         // pid(2) hat keine READ-Cap
@@ -349,7 +360,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
 
         // pid(1) delegiert WRITE an pid(2), pid(2) kann senden
         ipc.grant_access(
@@ -375,7 +386,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 2);
+        let ch = ipc.create_channel(&mut caps, pid(1), 2).expect("channel capabilities available");
         ipc.send(&caps, pid(1), ch, b"a".to_vec()).unwrap();
         ipc.send(&caps, pid(1), ch, b"b".to_vec()).unwrap();
         // Dritte Message: Channel voll
@@ -388,7 +399,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
         let result = ipc.recv(&caps, pid(1), ch);
         assert_eq!(result, Err(IpcError::ChannelEmpty));
     }
@@ -398,7 +409,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
         assert!(ipc.close_channel(&mut caps, pid(1), ch));
 
         // Channel ist geschlossen
@@ -411,7 +422,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
         // pid(2) versucht, pid(1)s Channel zu schliessen
         assert!(!ipc.close_channel(&mut caps, pid(2), ch));
     }
@@ -421,9 +432,9 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch1 = ipc.create_channel(&mut caps, pid(1), 16);
-        let ch2 = ipc.create_channel(&mut caps, pid(1), 16);
-        let ch3 = ipc.create_channel(&mut caps, pid(2), 16);
+        let ch1 = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
+        let ch2 = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
+        let ch3 = ipc.create_channel(&mut caps, pid(2), 16).expect("channel capabilities available");
 
         let closed = ipc.close_all_for(&mut caps, pid(1));
         assert_eq!(closed, 2);
@@ -446,7 +457,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
         // pid(2) versucht, Zugang zu gewaehren, ist aber nicht Owner
         let result = ipc.grant_access(&mut caps, pid(2), ch, pid(3), Rights::WRITE);
         assert_eq!(result, Err(CapabilityError::NotOwner));
@@ -457,7 +468,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
         ipc.send(&caps, pid(1), ch, b"first".to_vec()).unwrap();
         ipc.send(&caps, pid(1), ch, b"second".to_vec()).unwrap();
         ipc.send(&caps, pid(1), ch, b"third".to_vec()).unwrap();
@@ -475,7 +486,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
         assert_eq!(ipc.pending_messages(ch), Some(0));
         ipc.send(&caps, pid(1), ch, b"a".to_vec()).unwrap();
         assert_eq!(ipc.pending_messages(ch), Some(1));
@@ -491,7 +502,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
         ipc.grant_access(
             &mut caps,
             pid(1),
@@ -526,7 +537,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
         ipc.grant_access(&mut caps, pid(1), ch, pid(3), Rights::READ)
             .unwrap();
 
@@ -559,7 +570,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
 
         // pid(1) delegiert nur READ an pid(2)
         ipc.grant_access(&mut caps, pid(1), ch, pid(2), Rights::READ)
@@ -581,7 +592,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16); // Alice
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available"); // Alice
 
         // Alice delegiert WRITE+DELEGATE an Bob
         let bob_cap = ipc
@@ -616,7 +627,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
         ipc.grant_access(
             &mut caps,
             pid(1),
@@ -648,8 +659,8 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch1 = ipc.create_channel(&mut caps, pid(1), 16);
-        let ch2 = ipc.create_channel(&mut caps, pid(2), 16);
+        let ch1 = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
+        let ch2 = ipc.create_channel(&mut caps, pid(2), 16).expect("channel capabilities available");
 
         // pid(1) kann auf ch1 senden aber nicht auf ch2
         assert!(ipc.send(&caps, pid(1), ch1, b"ok".to_vec()).is_ok());
@@ -672,7 +683,7 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
 
         // Grant WRITE an pid(2)
         let cap = ipc
@@ -694,8 +705,8 @@ mod tests {
         let mut caps = CapabilityTable::new();
         let mut ipc = IpcSubsystem::new();
 
-        let ch_a = ipc.create_channel(&mut caps, pid(1), 16);
-        let ch_b = ipc.create_channel(&mut caps, pid(1), 16);
+        let ch_a = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
+        let ch_b = ipc.create_channel(&mut caps, pid(1), 16).expect("channel capabilities available");
 
         // Grant WRITE auf ch_a an pid(2)
         ipc.grant_access(&mut caps, pid(1), ch_a, pid(2), Rights::WRITE)
