@@ -231,7 +231,7 @@ impl KernelState {
             .map_err(|_| BootError::SmokeTestFailed)?;
 
         // 2. FS write
-        let caps = &self.memory.caps;
+        let caps = &self.authority;
         self.fs
             .write_file(
                 caps,
