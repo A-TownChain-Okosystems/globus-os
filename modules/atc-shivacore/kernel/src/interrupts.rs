@@ -687,7 +687,7 @@ pub fn grant_console(pid: Pid) -> Option<u64> {
         shivacore::syscall::CONSOLE_RESOURCE_ID,
         shivacore::capability::Rights::WRITE,
     );
-    Some(cap.0)
+    Some(cap.ok()?.0)
 }
 
 /// Behandelt den Console-Syscall: Rechte, Kopie aus dem Prozessspeicher, Ausgabe.
@@ -707,15 +707,13 @@ fn handle_console(pid: Pid, request: SyscallRequest) -> shivacore::syscall::Sysc
     let permitted = {
         let mut guard = SYSCALL_GATE.lock();
         let gate = guard.get_or_insert_with(SyscallGate::new);
-        let capabilities = gate.capabilities();
-        capabilities
-            .get(CapId(handle.0))
-            .map(|cap| {
-                cap.owner == pid
-                    && cap.resource_type == ResourceType::Console
-                    && cap.rights.has(Rights::WRITE)
-            })
-            .unwrap_or(false)
+        gate.authority().check_handle(
+            pid,
+            CapId(handle.0),
+            ResourceType::Console,
+            shivacore::syscall::CONSOLE_RESOURCE_ID,
+            Rights::WRITE,
+        )
     };
     if !permitted {
         shivacore::security::record(
@@ -789,15 +787,13 @@ fn handle_identity_check(pid: Pid, request: SyscallRequest) -> shivacore::syscal
     let permitted = {
         let mut guard = SYSCALL_GATE.lock();
         let gate = guard.get_or_insert_with(SyscallGate::new);
-        let capabilities = gate.capabilities();
-        capabilities
-            .get(CapId(handle.0))
-            .map(|cap| {
-                cap.owner == pid
-                    && cap.resource_type == ResourceType::Console
-                    && cap.rights.has(Rights::WRITE)
-            })
-            .unwrap_or(false)
+        gate.authority().check_handle(
+            pid,
+            CapId(handle.0),
+            ResourceType::Console,
+            shivacore::syscall::CONSOLE_RESOURCE_ID,
+            Rights::WRITE,
+        )
     };
     if !permitted {
         shivacore::security::record(
