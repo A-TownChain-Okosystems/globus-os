@@ -150,7 +150,8 @@ impl KnowledgeGraph {
             ResourceType::Memory,
             resource_id,
             Rights::READ | Rights::WRITE | Rights::DELEGATE,
-        );
+        )
+        .map_err(|_| KgError::CapabilityRevoked)?;
 
         let entity = Entity {
             id,
