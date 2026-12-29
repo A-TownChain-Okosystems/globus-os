@@ -84,6 +84,10 @@ pub enum MemError {
     HeapOverflow,
     /// Die Capability fuer eine neue Region konnte nicht angelegt werden.
     Capability(CapabilityError),
+    /// Der Aufrufer hat eine andere Authority als die injizierte Instanz uebergeben.
+    AuthorityMismatch,
+    /// Der Region-ID-Zaehler ist erschoepft.
+    RegionIdExhausted,
 }
 
 /// Kernel Memory Manager — verwaltet Speicherregionen pro Prozess.
@@ -93,6 +97,8 @@ pub enum MemError {
 ///   1. Kernel-Heap (alloc/dealloc): fuer kleine, echte Allokationen
 ///   2. Userspace-Bump: fuer simulierte Prozess-Regionen
 pub struct KernelMemoryManager {
+    /// Einzige Capability-Authority fuer alle Pfade dieses MemoryManagers.
+    authority: Arc<CapabilityAuthority>,
     /// Naechste virtuelle Adresse fuer Userspace-Bump
     next_addr: AtomicU64,
     /// Alle aktiven Regionen: region_id -> AllocatedRegion
@@ -120,7 +126,13 @@ impl Default for KernelMemoryManager {
 impl KernelMemoryManager {
     /// Leerer Verwalter; Regionen beginnen bei Kennung 1, der Bump am Anfang des Bereichs.
     pub fn new() -> Self {
+        Self::with_authority(CapabilityAuthority::new_shared())
+    }
+
+    /// Erzeugt den MemoryManager mit der kernelweit gemeinsamen Authority.
+    pub fn with_authority(authority: Arc<CapabilityAuthority>) -> Self {
         Self {
+            authority,
             next_addr: AtomicU64::new(USERSPACE_BASE),
             regions: BTreeMap::new(),
             next_region_id: AtomicU64::new(1),
@@ -129,6 +141,11 @@ impl KernelMemoryManager {
             heap_allocations: BTreeMap::new(),
             heap_threshold: 4096, // <= 4KB -> Kernel-Heap, > 4KB -> Userspace
         }
+    }
+
+    /// Referenz auf die injizierte Authority; nur fuer Identitaetsnachweise und Adapter.
+    pub fn authority(&self) -> &Arc<CapabilityAuthority> {
+        &self.authority
     }
 
     /// Konfiguriert die Heap-Schwelle
@@ -153,7 +170,14 @@ impl KernelMemoryManager {
             return Err(MemError::InvalidAlignment);
         }
 
-        let region_id = self.next_region_id.fetch_add(1, Ordering::SeqCst);
+        if caps.identity() != self.authority.identity() {
+            return Err(MemError::AuthorityMismatch);
+        }
+        let region_id = self.next_region_id.fetch_update(
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+            |next| next.checked_add(1),
+        ).map_err(|_| MemError::RegionIdExhausted)?;
 
         let (addr, source) = if size <= self.heap_threshold {
             // Kernel-Heap: echte Allokation
@@ -228,7 +252,17 @@ impl KernelMemoryManager {
         pid: Pid,
         region_id: u64,
     ) -> Result<(), MemError> {
+        if caps.identity() != self.authority.identity() {
+            return Err(MemError::AuthorityMismatch);
+        }
+
         // Existiert die Region?
+        if caps.identity() != self.authority.identity() {
+            return Err(MemError::AuthorityMismatch);
+        }
+        if caps.identity() != self.authority.identity() {
+            return Err(MemError::AuthorityMismatch);
+        }
         let region = self
             .regions
             .get(&region_id)
@@ -393,7 +427,7 @@ impl MemorySubsystem {
     /// In Kernel-Mode: wird nach allocator::init_heap() aufgerufen.
     pub fn new(authority: Arc<CapabilityAuthority>) -> Self {
         Self {
-            manager: KernelMemoryManager::new(),
+            manager: KernelMemoryManager::with_authority(authority.clone()),
             authority,
         }
     }
@@ -453,79 +487,86 @@ impl MemoryManager for KernelMemoryManager {
         if size == 0 {
             return None;
         }
+        let region_id = self.next_region_id.fetch_update(
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+            |next| next.checked_add(1),
+        ).ok()?;
 
-        let region_id = self.next_region_id.fetch_add(1, Ordering::SeqCst);
-
-        // Route nach Groesse
         let (addr, source) = if size <= self.heap_threshold {
             let layout = Layout::from_size_align(size as usize, 4096).ok()?;
             let ptr = unsafe { alloc(layout) };
             if ptr.is_null() {
                 return None;
             }
-            self.heap_allocations
-                .insert(region_id, (size as usize, layout));
+            self.heap_allocations.insert(region_id, (size as usize, layout));
             (ptr as u64, AllocSource::KernelHeap)
         } else {
             let current = self.next_addr.load(Ordering::SeqCst);
-            if current + size > USERSPACE_BASE + USERSPACE_MAX {
+            let end = current.checked_add(size)?;
+            if end > USERSPACE_BASE.checked_add(USERSPACE_MAX)? {
                 return None;
             }
-            let addr = self.next_addr.fetch_add(size, Ordering::SeqCst);
-            let aligned = (addr + 0xFFF) & !0xFFF;
-            if aligned != addr {
-                self.next_addr.store(aligned + size, Ordering::SeqCst);
-            }
+            let aligned = current.checked_add(0xFFF)? & !0xFFF;
+            let next = aligned.checked_add(size)?;
+            self.next_addr.store(next, Ordering::SeqCst);
             (aligned, AllocSource::UserspaceBump)
         };
 
-        let region = AllocatedRegion {
-            addr,
-            size,
-            owner_pid: pid,
+        // Auch der ats1000-Adapter muss vor dem Region-Commit eine Capability
+        // vergeben. Bei Fehlern wird eine echte Heap-Allokation zurueckgerollt.
+        if self.authority.create(
+            pid,
+            ResourceType::Memory,
             region_id,
-            source,
-        };
-        self.total_allocated += size;
-        if self.total_allocated > self.peak_allocated {
-            self.peak_allocated = self.total_allocated;
+            Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
+        ).is_err() {
+            if source == AllocSource::KernelHeap
+                && let Some((_, layout)) = self.heap_allocations.remove(&region_id)
+            {
+                unsafe { dealloc(addr as *mut u8, layout); }
+            }
+            return None;
         }
+
+        let region = AllocatedRegion { addr, size, owner_pid: pid, region_id, source };
+        self.total_allocated = self.total_allocated.checked_add(size)?;
+        self.peak_allocated = self.peak_allocated.max(self.total_allocated);
         self.regions.insert(region_id, region);
         Some(MemRegion { addr, size, pid })
     }
 
     fn free(&mut self, region: MemRegion) -> bool {
-        let region_id = self
-            .regions
+        let region_id = self.regions
             .iter()
             .find(|(_, r)| r.addr == region.addr && r.owner_pid == region.pid)
             .map(|(id, _)| *id);
+        let Some(id) = region_id else { return false };
 
-        let id = match region_id {
-            Some(id) => id,
-            None => return false,
-        };
-
-        // Heap- dealloc
-        if let Some(r) = self.regions.get(&id)
-            && r.source == AllocSource::KernelHeap
-            && let Some((_, layout)) = self.heap_allocations.remove(&id)
-        {
-            let ptr = r.addr as *mut u8;
-            unsafe {
-                dealloc(ptr, layout);
-            }
+        let Some(existing) = self.regions.get(&id).copied() else { return false };
+        if !self.authority.check(
+            region.pid,
+            ResourceType::Memory,
+            id,
+            Rights::WRITE,
+        ) {
+            return false;
         }
 
-        let size = self.regions.get(&id).map(|r| r.size).unwrap_or(0);
-        self.total_allocated -= size;
+        if existing.source == AllocSource::KernelHeap
+            && let Some((_, layout)) = self.heap_allocations.remove(&id)
+        {
+            unsafe { dealloc(existing.addr as *mut u8, layout); }
+        }
+        self.total_allocated = self.total_allocated.saturating_sub(existing.size);
         self.regions.remove(&id);
+        self.authority.revoke_resource(ResourceType::Memory, id);
         true
     }
 
     fn mmap(&mut self, addr: u64, size: u64) -> Option<MemRegion> {
-        let _ = addr; // Hint wird ignoriert (Bump-Allocator)
-        self.alloc(size, Pid(0)) // PID 0 = Kernel
+        let _ = addr;
+        self.alloc(size, Pid(0))
     }
 }
 
@@ -585,7 +626,7 @@ mod tests {
     #[test]
     fn test_allocate_kernel_heap() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
         let r = mm.allocate(&caps, pid(1), 256).unwrap(); // <= 4096 -> Kernel-Heap
         assert_eq!(r.size, 256);
         assert_eq!(r.source, AllocSource::KernelHeap);
@@ -595,7 +636,7 @@ mod tests {
     #[test]
     fn test_allocate_userspace_bump() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
         let r = mm.allocate(&caps, pid(1), 8192).unwrap(); // > 4096 -> Userspace
         assert_eq!(r.source, AllocSource::UserspaceBump);
         assert!(r.addr >= USERSPACE_BASE);
@@ -604,7 +645,7 @@ mod tests {
     #[test]
     fn test_allocate_creates_capability() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
         let r = mm.allocate(&caps, pid(1), 4096).unwrap();
         assert!(caps.check(pid(1), ResourceType::Memory, r.region_id, Rights::READ));
         assert!(caps.check(pid(1), ResourceType::Memory, r.region_id, Rights::WRITE));
@@ -614,7 +655,7 @@ mod tests {
     #[test]
     fn test_deallocate_kernel_heap() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
         let r = mm.allocate(&caps, pid(1), 512).unwrap();
         assert_eq!(r.source, AllocSource::KernelHeap);
 
@@ -629,7 +670,7 @@ mod tests {
     #[test]
     fn test_deallocate_userspace() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
         let r = mm.allocate(&caps, pid(1), 8192).unwrap();
         assert_eq!(r.source, AllocSource::UserspaceBump);
 
@@ -640,7 +681,7 @@ mod tests {
     #[test]
     fn test_deallocate_without_cap_rejected() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
         let r = mm.allocate(&caps, pid(1), 4096).unwrap();
         assert_eq!(
             mm.deallocate(&caps, pid(2), r.region_id),
@@ -651,7 +692,7 @@ mod tests {
     #[test]
     fn test_deallocate_invalid_region() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
         assert_eq!(
             mm.deallocate(&caps, pid(1), 999),
             Err(MemError::InvalidRegion)
@@ -661,7 +702,7 @@ mod tests {
     #[test]
     fn test_multiple_allocations_unique() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
 
         let r1 = mm.allocate(&caps, pid(1), 4096).unwrap();
         let r2 = mm.allocate(&caps, pid(1), 4096).unwrap();
@@ -674,7 +715,7 @@ mod tests {
     #[test]
     fn test_read_check_without_cap_rejected() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
         let r = mm.allocate(&caps, pid(1), 4096).unwrap();
 
         assert!(mm.read_check(&caps, pid(1), r.region_id).is_ok());
@@ -687,7 +728,7 @@ mod tests {
     #[test]
     fn test_write_check_without_cap_rejected() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
         let r = mm.allocate(&caps, pid(1), 2048).unwrap();
 
         assert!(mm.write_check(&caps, pid(1), r.region_id).is_ok());
@@ -700,7 +741,7 @@ mod tests {
     #[test]
     fn test_stats_tracking() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
 
         mm.allocate(&caps, pid(1), 4096).unwrap();
         mm.allocate(&caps, pid(1), 8192).unwrap();
@@ -716,7 +757,7 @@ mod tests {
     #[test]
     fn test_stats_peak_after_free() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
 
         let r = mm.allocate(&caps, pid(1), 8192).unwrap();
         let s1 = mm.stats();
@@ -731,7 +772,7 @@ mod tests {
     #[test]
     fn test_regions_for_pid() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
 
         mm.allocate(&caps, pid(1), 4096).unwrap();
         mm.allocate(&caps, pid(1), 8192).unwrap();
@@ -744,7 +785,7 @@ mod tests {
     #[test]
     fn test_zero_size_rejected() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
         assert_eq!(
             mm.allocate(&caps, pid(1), 0),
             Err(MemError::InvalidAlignment)
@@ -781,7 +822,7 @@ mod tests {
     #[test]
     fn test_heap_allocation_is_real() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
 
         // Kleine Allokation -> Kernel-Heap (echte alloc::alloc)
         let r = mm.allocate(&caps, pid(1), 128).unwrap();
@@ -794,7 +835,7 @@ mod tests {
     #[test]
     fn test_heap_threshold_routing() {
         let mut mm = KernelMemoryManager::new().with_heap_threshold(2048);
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
 
         let r1 = mm.allocate(&caps, pid(1), 2048).unwrap();
         assert_eq!(r1.source, AllocSource::KernelHeap); // <= 2048
@@ -806,7 +847,7 @@ mod tests {
     #[test]
     fn test_heap_dealloc_frees_memory() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
 
         // Allokiere + deallokiere mehrfach — sollte nicht OOM gehen
         for _ in 0..100 {
@@ -822,7 +863,7 @@ mod tests {
     #[test]
     fn test_mixed_heap_and_userspace() {
         let mut mm = KernelMemoryManager::new();
-        let caps = CapabilityAuthority::new();
+        let caps = mm.authority().clone();
 
         let heap_r = mm.allocate(&caps, pid(1), 1024).unwrap(); // Heap
         let user_r = mm.allocate(&caps, pid(1), 65536).unwrap(); // Userspace
