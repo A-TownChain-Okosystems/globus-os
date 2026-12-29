@@ -11,7 +11,7 @@
 //!   L2:  CapabilityTable::new()      — System-Capability-Table
 //!   L3:  ProcessManager::new()       — Prozess-Verwaltung
 //!   L4:  Scheduler::new()            — DA-HEFT Scheduler
-//!   L5:  IpcSubsystem::new()        — IPC-Kanäle
+//!   L5:  IpcSubsystem::new(authority.clone())        — IPC-Kanäle
 //!   L6:  AtcFileSystem::new()       — Content-Addressed FS
 //!   L6b: Vfs::new(caps)             — Virtual File System
 //!   L7:  SecurityManager::new()     — MultiSig + AuditLog + Reputation
