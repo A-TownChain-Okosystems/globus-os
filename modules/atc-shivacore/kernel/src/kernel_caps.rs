@@ -107,7 +107,7 @@ mod tests {
             12,
             Rights::SUBSCRIBE | Rights::ACK,
         ));
-        assert_eq!(authority.get(cap.id), None);
+        assert!(authority.get(cap.id).is_none());
     }
 
     #[test]
