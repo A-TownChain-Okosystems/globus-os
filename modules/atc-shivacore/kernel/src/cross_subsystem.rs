@@ -48,7 +48,7 @@ impl TestHarness {
     pub fn new() -> Self {
         let authority = CapabilityAuthority::new_shared();
         Self {
-            mem: KernelMemoryManager::new(),
+            mem: KernelMemoryManager::with_authority(authority.clone()),
             fs: AtcFileSystem::new(),
             proc_mgr: ProcessManager::with_authority(authority.clone()),
             ipc: IpcSubsystem::new(authority.clone()),
