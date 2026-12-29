@@ -294,6 +294,12 @@ mod tests {
     #[test]
     fn test_kernel_boot() {
         let state = KernelState::boot().unwrap();
+        // Belege, dass alle TCB-Subsysteme dieselbe Arc-Instanz verwenden.
+        assert!(Arc::ptr_eq(&state.authority, &state.memory.authority));
+        assert!(Arc::ptr_eq(&state.authority, &state.processes.authority));
+        let authority_id = state.authority.identity();
+        assert_eq!(state.ipc.authority_identity(), authority_id);
+        assert_eq!(state.vfs.authority_identity(), authority_id);
         assert!(!state.init_log.is_empty());
         assert_eq!(state.init_log.last().unwrap().0, BootPhase::Done);
         assert_eq!(state.init_log.last().unwrap().1, InitStatus::Ready);
