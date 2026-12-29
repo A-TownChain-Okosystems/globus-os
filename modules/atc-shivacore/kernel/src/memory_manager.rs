@@ -224,7 +224,7 @@ impl KernelMemoryManager {
     /// Bei Kernel-Heap-Regionen: echte dealloc.
     pub fn deallocate(
         &mut self,
-        caps: &mut CapabilityTable,
+        caps: &CapabilityAuthority,
         pid: Pid,
         region_id: u64,
     ) -> Result<(), MemError> {
@@ -255,15 +255,7 @@ impl KernelMemoryManager {
         self.regions.remove(&region_id);
 
         // Capabilities widerrufen
-        let cap_ids: Vec<_> = caps
-            .list_for(pid)
-            .iter()
-            .filter(|c| c.resource_type == ResourceType::Memory && c.resource_id == region_id)
-            .map(|c| c.id)
-            .collect();
-        for cap_id in cap_ids {
-            caps.revoke(cap_id);
-        }
+        caps.revoke_resource(ResourceType::Memory, region_id);
 
         Ok(())
     }
@@ -290,7 +282,7 @@ impl KernelMemoryManager {
     /// Prueft WRITE-Capability.
     pub fn write_check(
         &self,
-        caps: &CapabilityTable,
+        caps: &CapabilityAuthority,
         pid: Pid,
         region_id: u64,
     ) -> Result<AllocatedRegion, MemError> {
@@ -307,7 +299,7 @@ impl KernelMemoryManager {
     /// Mappt eine physikalische Adresse (mmap — simuliert).
     pub fn mmap(
         &mut self,
-        caps: &mut CapabilityTable,
+        caps: &CapabilityAuthority,
         pid: Pid,
         size: u64,
     ) -> Result<AllocatedRegion, MemError> {
@@ -392,7 +384,7 @@ pub struct MemorySubsystem {
 
 impl Default for MemorySubsystem {
     fn default() -> Self {
-        Self::new()
+        Self::new(CapabilityAuthority::new_shared())
     }
 }
 
@@ -603,7 +595,7 @@ mod tests {
     #[test]
     fn test_allocate_userspace_bump() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let caps = CapabilityAuthority::new();
         let r = mm.allocate(&mut caps, pid(1), 8192).unwrap(); // > 4096 -> Userspace
         assert_eq!(r.source, AllocSource::UserspaceBump);
         assert!(r.addr >= USERSPACE_BASE);
@@ -612,7 +604,7 @@ mod tests {
     #[test]
     fn test_allocate_creates_capability() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let caps = CapabilityAuthority::new();
         let r = mm.allocate(&mut caps, pid(1), 4096).unwrap();
         assert!(caps.check(pid(1), ResourceType::Memory, r.region_id, Rights::READ));
         assert!(caps.check(pid(1), ResourceType::Memory, r.region_id, Rights::WRITE));
@@ -622,7 +614,7 @@ mod tests {
     #[test]
     fn test_deallocate_kernel_heap() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
         let r = mm.allocate(&mut caps, pid(1), 512).unwrap();
         assert_eq!(r.source, AllocSource::KernelHeap);
 
@@ -637,7 +629,7 @@ mod tests {
     #[test]
     fn test_deallocate_userspace() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
         let r = mm.allocate(&mut caps, pid(1), 8192).unwrap();
         assert_eq!(r.source, AllocSource::UserspaceBump);
 
@@ -648,7 +640,7 @@ mod tests {
     #[test]
     fn test_deallocate_without_cap_rejected() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
         let r = mm.allocate(&mut caps, pid(1), 4096).unwrap();
         assert_eq!(
             mm.deallocate(&mut caps, pid(2), r.region_id),
@@ -659,7 +651,7 @@ mod tests {
     #[test]
     fn test_deallocate_invalid_region() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
         assert_eq!(
             mm.deallocate(&mut caps, pid(1), 999),
             Err(MemError::InvalidRegion)
@@ -669,7 +661,7 @@ mod tests {
     #[test]
     fn test_multiple_allocations_unique() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
 
         let r1 = mm.allocate(&mut caps, pid(1), 4096).unwrap();
         let r2 = mm.allocate(&mut caps, pid(1), 4096).unwrap();
@@ -682,7 +674,7 @@ mod tests {
     #[test]
     fn test_read_check_without_cap_rejected() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
         let r = mm.allocate(&mut caps, pid(1), 4096).unwrap();
 
         assert!(mm.read_check(&caps, pid(1), r.region_id).is_ok());
@@ -695,7 +687,7 @@ mod tests {
     #[test]
     fn test_write_check_without_cap_rejected() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
         let r = mm.allocate(&mut caps, pid(1), 2048).unwrap();
 
         assert!(mm.write_check(&caps, pid(1), r.region_id).is_ok());
@@ -708,7 +700,7 @@ mod tests {
     #[test]
     fn test_stats_tracking() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
 
         mm.allocate(&mut caps, pid(1), 4096).unwrap();
         mm.allocate(&mut caps, pid(1), 8192).unwrap();
@@ -724,7 +716,7 @@ mod tests {
     #[test]
     fn test_stats_peak_after_free() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
 
         let r = mm.allocate(&mut caps, pid(1), 8192).unwrap();
         let s1 = mm.stats();
@@ -739,7 +731,7 @@ mod tests {
     #[test]
     fn test_regions_for_pid() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
 
         mm.allocate(&mut caps, pid(1), 4096).unwrap();
         mm.allocate(&mut caps, pid(1), 8192).unwrap();
@@ -752,7 +744,7 @@ mod tests {
     #[test]
     fn test_zero_size_rejected() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
         assert_eq!(
             mm.allocate(&mut caps, pid(1), 0),
             Err(MemError::InvalidAlignment)
@@ -789,7 +781,7 @@ mod tests {
     #[test]
     fn test_heap_allocation_is_real() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
 
         // Kleine Allokation -> Kernel-Heap (echte alloc::alloc)
         let r = mm.allocate(&mut caps, pid(1), 128).unwrap();
@@ -802,7 +794,7 @@ mod tests {
     #[test]
     fn test_heap_threshold_routing() {
         let mut mm = KernelMemoryManager::new().with_heap_threshold(2048);
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
 
         let r1 = mm.allocate(&mut caps, pid(1), 2048).unwrap();
         assert_eq!(r1.source, AllocSource::KernelHeap); // <= 2048
@@ -814,7 +806,7 @@ mod tests {
     #[test]
     fn test_heap_dealloc_frees_memory() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
 
         // Allokiere + deallokiere mehrfach — sollte nicht OOM gehen
         for _ in 0..100 {
@@ -830,7 +822,7 @@ mod tests {
     #[test]
     fn test_mixed_heap_and_userspace() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let mut caps = CapabilityAuthority::new();
 
         let heap_r = mm.allocate(&mut caps, pid(1), 1024).unwrap(); // Heap
         let user_r = mm.allocate(&mut caps, pid(1), 65536).unwrap(); // Userspace
