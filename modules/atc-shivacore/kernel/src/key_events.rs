@@ -26,7 +26,7 @@ pub fn open_key_channel(
     subscriber: Pid,
     capacity: usize,
 ) -> Result<ChannelId, CapabilityError> {
-    let channel = ipc.create_channel(caps, KERNEL, capacity);
+    let channel = ipc.create_channel(caps, KERNEL, capacity)?;
     ipc.grant_access(caps, KERNEL, channel, subscriber, Rights::READ)?;
     Ok(channel)
 }
