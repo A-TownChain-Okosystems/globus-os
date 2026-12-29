@@ -31,7 +31,6 @@ use alloc::vec::Vec;
 use crate::atcfs::AtcFileSystem;
 use crate::ats1000::{FileSystem, MemoryManager};
 use crate::cap_authority::CapabilityAuthority;
-use crate::capability::CapabilityTable;
 use crate::ipc::IpcSubsystem;
 use crate::memory_manager::{HEAP_END, HEAP_SIZE, HEAP_START, MemorySubsystem};
 use crate::process::ProcessManager;
@@ -166,7 +165,7 @@ impl KernelState {
 
         // ── L5: IPC Subsystem ──
         log.push((BootPhase::Ipc, InitStatus::Initializing));
-        let ipc = IpcSubsystem::new();
+        let ipc = IpcSubsystem::new(authority.clone());
         log.push((BootPhase::Ipc, InitStatus::Ready));
 
         // ── L6: ATCFS + VFS ──
