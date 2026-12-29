@@ -394,9 +394,9 @@ mod tests {
         let owner = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
         let _user = h.proc_mgr.spawn(crate::process::ProcessType::Agent, 100).expect("process capability available");
 
-        let ch1 = h.ipc.create_channel(&mut h.caps, owner, 1024);
-        let ch2 = h.ipc.create_channel(&mut h.caps, owner, 1024);
-        let ch3 = h.ipc.create_channel(&mut h.caps, owner, 2048);
+        let ch1 = h.ipc.create_channel(&mut h.caps, owner, 1024).expect("channel creation");
+        let ch2 = h.ipc.create_channel(&mut h.caps, owner, 1024).expect("channel creation");
+        let ch3 = h.ipc.create_channel(&mut h.caps, owner, 2048).expect("channel creation");
 
         assert_eq!(h.ipc.channel_count(), 3);
 
