@@ -78,6 +78,11 @@ impl IpcSubsystem {
         }
     }
 
+    /// Identitaet der injizierten Capability-Authority fuer Kernel-Integrationsnachweise.
+    pub fn authority_identity(&self) -> usize {
+        self.authority.identity()
+    }
+
     /// Erzeugt einen neuen IPC-Channel fuer einen Prozess.
     /// Der Owner (Empfaenger) bekommt automatisch READ+WRITE+DELEGATE Capabilities.
     pub fn create_channel(
