@@ -11,11 +11,10 @@
 //! testbar bleibt — die Bin haelt nur eine `Mutex<Option<SyscallGate>>`.
 
 use alloc::sync::Arc;
-use spin::MutexGuard;
 
 use crate::ats1000::Pid;
 use crate::cap_authority::CapabilityAuthority;
-use crate::capability::{CapId, CapabilityTable, ResourceType, Rights};
+use crate::capability::{CapId, ResourceType, Rights};
 use crate::input_queue::InputQueue;
 use crate::security::{AuditResult, record, set_audit_clock};
 use crate::syscall::{SyscallDispatcher, SyscallRequest, SyscallResponse};
@@ -64,7 +63,7 @@ impl SyscallGate {
         let syscall_id = request.syscall_id;
         let response = self
             .dispatcher
-            .dispatch(pid, request, &mut self.authority.lock());
+            .dispatch(pid, request, &self.authority);
         // Autorisierungsfehler sind sicherheitsrelevant: ein Prozess hat ein
         // Recht beansprucht, das ihm nicht gehoert.
         if matches!(
@@ -121,15 +120,6 @@ impl SyscallGate {
         self.dispatcher.ticks()
     }
 
-    /// Sperrt die zentrale Capability-Tabelle und gibt sie heraus.
-    pub fn capabilities(&self) -> MutexGuard<'_, CapabilityTable> {
-        self.authority.lock()
-    }
-
-    /// Nimmt dieselbe Sperre wie `capabilities`; der Name sagt nur, dass der Aufrufer schreiben will, zusaetzliche Rechte gibt er nicht.
-    pub fn capabilities_mut(&self) -> MutexGuard<'_, CapabilityTable> {
-        self.authority.lock()
-    }
 }
 
 #[cfg(test)]
@@ -168,7 +158,8 @@ mod tests {
         let mut gate = SyscallGate::new();
         let cap =
             gate.capabilities_mut()
-                .create(pid(1), ResourceType::IpcChannel, 5, Rights::WRITE);
+                .create(pid(1), ResourceType::IpcChannel, 5, Rights::WRITE)
+                .expect("test capability creation");
         // Der Kanal muss in der Registry existieren: das Recht oeffnet ihn nicht.
         crate::ipc_lifecycle::CHANNELS.lock().open(5, pid(1));
         let req = SyscallRequest {
@@ -188,13 +179,14 @@ mod tests {
         let mut gate = SyscallGate::new();
         let cap =
             gate.capabilities_mut()
-                .create(pid(1), ResourceType::Memory, 0x1000, Rights::READ);
+                .create(pid(1), ResourceType::Memory, 0x1000, Rights::READ)
+                .expect("test capability creation");
         let req = SyscallRequest {
             capability: Some(CapabilityHandle(cap.0)),
             ..request(Syscall::HandleClose)
         };
         assert_eq!(gate.handle(pid(1), req).value, 1);
-        assert_eq!(gate.capabilities().count(), 0);
+        assert_eq!(gate.cap_count_for(pid(1)), 0);
     }
 
     #[test]
@@ -252,7 +244,8 @@ mod tests {
         let mut gate = SyscallGate::new();
         let cap =
             gate.capabilities_mut()
-                .create(pid(12), ResourceType::IpcChannel, 3, Rights::READ);
+                .create(pid(12), ResourceType::IpcChannel, 3, Rights::READ)
+                .expect("test capability creation");
         let req = SyscallRequest {
             capability: Some(CapabilityHandle(cap.0)),
             arg0: 3,
