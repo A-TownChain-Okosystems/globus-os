@@ -255,7 +255,12 @@ impl KnowledgeGraph {
     }
 
     /// Holt alle ausgehenden Tripel einer Entity (Subject-Lookup).
-    pub fn outgoing(&self, caps: &CapabilityAuthority, caller: Pid, entity: EntityId) -> Vec<Triple> {
+    pub fn outgoing(
+        &self,
+        caps: &CapabilityAuthority,
+        caller: Pid,
+        entity: EntityId,
+    ) -> Vec<Triple> {
         self.query(
             caps,
             caller,
@@ -269,7 +274,12 @@ impl KnowledgeGraph {
 
     /// Holt alle eingehenden Tripel einer Entity (Object-Lookup).
     /// "Wer referenziert mich?"
-    pub fn incoming(&self, caps: &CapabilityAuthority, caller: Pid, entity: EntityId) -> Vec<Triple> {
+    pub fn incoming(
+        &self,
+        caps: &CapabilityAuthority,
+        caller: Pid,
+        entity: EntityId,
+    ) -> Vec<Triple> {
         let mut results = Vec::new();
 
         if let Some(indices) = self.osp_index.get(&entity) {
