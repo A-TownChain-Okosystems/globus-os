@@ -57,7 +57,6 @@ impl KernelCaps {
         let cap = self
             .authority
             .get(id)
-            .cloned()
             .ok_or(CapabilityError::RightsExceeded)?;
         self.subscriber = Some(id);
         Ok(cap)
