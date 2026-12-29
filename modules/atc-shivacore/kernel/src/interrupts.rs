@@ -870,9 +870,13 @@ pub fn grant_input_read(pid: Pid) -> Option<u64> {
     // Das Gate frueh anlegen: der Payload braucht die Cap-Nummer, bevor der
     // Scheduler laeuft. `init_user_scheduler` ersetzt es deshalb nicht mehr.
     let gate = gate.get_or_insert_with(SyscallGate::new);
-    let cap = gate.grant_channel_read(pid, shivacore::syscall::KERNEL_INPUT_CHANNEL);
-    INPUT_CONSUMER_USERSPACE.store(true, Ordering::Release);
-    Some(cap.0)
+    match gate.grant_channel_read(pid, shivacore::syscall::KERNEL_INPUT_CHANNEL) {
+        Ok(cap) => {
+            INPUT_CONSUMER_USERSPACE.store(true, Ordering::Release);
+            Some(cap.0)
+        }
+        Err(_) => None,
+    }
 }
 
 /// Feste Vektoren, die der Kernel selbst belegt.
