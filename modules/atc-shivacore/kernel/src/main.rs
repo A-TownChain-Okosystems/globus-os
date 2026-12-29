@@ -983,10 +983,10 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     {
         use shivacore::capability::{ResourceType, Rights};
         let probe = ats1000::Pid(0x0C0F);
-        let probe_cap =
-            kernel_state
-                .authority
-                .create(probe, ResourceType::Device, 0x77, Rights::READ);
+        let probe_cap = kernel_state
+            .authority
+            .create(probe, ResourceType::Device, 0x77, Rights::READ)
+            .expect("Authority-Crosscheck capability allocation failed");
         let seen_by_gate = interrupts::cap_count_for(probe);
         let granted_by_gate_authority =
             kernel_state
