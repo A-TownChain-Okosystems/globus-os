@@ -7,9 +7,9 @@
 //!
 //! Boot-Reihenfolge:
 //!   L0:  allocator::init_heap()      — Heap bereit (Box/Vec/String)
-//!   L1:  MemorySubsystem::new()      — Prozess-Regionen + Caps
-//!   L2:  CapabilityTable::new()      — System-Capability-Table
-//!   L3:  ProcessManager::new()       — Prozess-Verwaltung
+//!   L1:  CapabilityAuthority::new_shared() — einzige Capability-SSOT
+//!   L2:  MemorySubsystem::new(authority) — Prozess-Regionen
+//!   L3:  ProcessManager::with_authority(authority) — Prozess-Verwaltung
 //!   L4:  Scheduler::new()            — DA-HEFT Scheduler
 //!   L5:  IpcSubsystem::new(authority.clone())        — IPC-Kanäle
 //!   L6:  AtcFileSystem::new()       — Content-Addressed FS
@@ -60,7 +60,7 @@ pub enum BootPhase {
     /// L1: Speicher-Subsystem mit Heap-Bruecke und Regionen.
     Memory, // L1: MemorySubsystem
     /// L2: Capability-Tabelle, gefuehrt im Prozessverwalter.
-    Capabilities, // L2: CapabilityTable
+    Capabilities, // L2: CapabilityAuthority
     /// L3: Prozessverwaltung.
     Processes, // L3: ProcessManager
     /// L4: DA-HEFT-Planer.
@@ -81,7 +81,7 @@ impl BootPhase {
         match self {
             BootPhase::Heap => "L0 Heap (linked_list_allocator)",
             BootPhase::Memory => "L1 MemorySubsystem (Heap-Bridge)",
-            BootPhase::Capabilities => "L2 CapabilityTable",
+            BootPhase::Capabilities => "L2 CapabilityAuthority",
             BootPhase::Processes => "L3 ProcessManager",
             BootPhase::Scheduler => "L4 DA-HEFT Scheduler",
             BootPhase::Ipc => "L5 IPC Channels",
@@ -117,7 +117,7 @@ pub struct KernelState {
     /// Sicherheitsverwaltung (L7).
     pub security: SecurityManager,
     /// Die eine Capability Authority des Kernels. `processes` und `vfs` teilen
-    /// sich diese Instanz; die Live-Pfade bekommen denselben Arc.
+    /// sich diese Instanz; Memory, IPC, VFS und Syscall-Gate erhalten denselben Arc.
     pub authority: Arc<CapabilityAuthority>,
     // Boot log
     /// Protokoll je Phase: sie und ihr Ergebnis.
@@ -151,7 +151,7 @@ impl KernelState {
         }
         log.push((BootPhase::Memory, InitStatus::Ready));
 
-        // ── L2+L3: ProcessManager (enthält CapabilityTable) ──
+        // ── L2+L3: ProcessManager (verwendet gemeinsame CapabilityAuthority) ──
         log.push((BootPhase::Capabilities, InitStatus::Initializing));
         // Dieselbe Authority wird auch vom ProcessManager und VFS verwendet.
         let processes = ProcessManager::with_authority(authority.clone());
