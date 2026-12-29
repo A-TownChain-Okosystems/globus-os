@@ -672,7 +672,7 @@ mod tests {
 
         // Grant WRITE an pid(2)
         let cap = ipc
-            .grant_access(&mut caps, pid(1), ch, pid(2), Rights::WRITE)
+            .grant_access( pid(1), ch, pid(2), Rights::WRITE)
             .unwrap();
         assert!(ipc.send( pid(2), ch, b"ok".to_vec()).is_ok());
 
