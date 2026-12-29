@@ -8,14 +8,15 @@
 //! Hier lebt die Capability dort, wo sie hingehoert: in der Tabelle. Der
 //! Interrupt-Pfad holt sie bei jedem ACK ab, statt mit einer Kopie zu arbeiten.
 
-use crate::ats1000::Pid;
-use crate::capability::{
-    CapId, Capability, CapabilityError, CapabilityTable, ResourceType, Rights,
-};
+use alloc::sync::Arc;
 
-/// Capability-Tabelle des Kernels und die Line, die er abonniert hat.
+use crate::ats1000::Pid;
+use crate::cap_authority::CapabilityAuthority;
+use crate::capability::{CapId, Capability, CapabilityError, ResourceType, Rights};
+
+/// Kernel-IRQ-Abonnement auf der zentralen Capability-Authority.
 pub struct KernelCaps {
-    table: CapabilityTable,
+    authority: Arc<CapabilityAuthority>,
     subscriber: Option<CapId>,
 }
 
@@ -26,25 +27,35 @@ impl Default for KernelCaps {
 }
 
 impl KernelCaps {
-    /// Leere Verwaltung ohne Abonnement.
+    /// Isolierte Instanz fuer Unit-Tests.
     pub fn new() -> Self {
+        Self::with_authority(CapabilityAuthority::new_shared())
+    }
+
+    /// Produktive Instanz auf der zentralen Kernel-Authority.
+    pub fn with_authority(authority: Arc<CapabilityAuthority>) -> Self {
         Self {
-            table: CapabilityTable::new(),
+            authority,
             subscriber: None,
         }
+    }
+
+    /// Identitaet der verwendeten zentralen Authority.
+    pub fn authority_identity(&self) -> usize {
+        self.authority.identity()
     }
 
     /// Legt die Abo-Capability fuer eine Line an. Der Rechtesatz kommt aus
     /// `create_typed`, also aus SC-006, nicht aus diesem Aufruf.
     pub fn grant(&mut self, line: u32) -> Result<Capability, CapabilityError> {
-        let id = self.table.create_typed(
+        let id = self.authority.create_typed(
             Pid(0),
             ResourceType::Irq,
             u64::from(line),
             Rights(Rights::SUBSCRIBE.0 | Rights::ACK.0),
         )?;
         let cap = self
-            .table
+            .authority
             .get(id)
             .cloned()
             .ok_or(CapabilityError::RightsExceeded)?;
@@ -54,14 +65,14 @@ impl KernelCaps {
 
     /// Die Capability zum ACK, aus der Tabelle gelesen.
     pub fn subscriber_cap(&self) -> Option<Capability> {
-        self.subscriber.and_then(|id| self.table.get(id).cloned())
+        self.subscriber.and_then(|id| self.authority.get(id))
     }
 
     /// Beendet das Abonnement und widerruft die Capability.
     pub fn revoke_subscription(&mut self) -> bool {
         match self.subscriber.take() {
             Some(id) => {
-                self.table.revoke(id);
+                self.authority.revoke(id);
                 true
             }
             None => false,
