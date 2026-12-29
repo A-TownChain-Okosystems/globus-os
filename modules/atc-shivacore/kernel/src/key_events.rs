@@ -37,21 +37,19 @@ pub fn open_key_channel(
 /// gehoert zum Prozess: der Kernel kennt kein Tastaturlayout.
 pub fn deliver_key(
     ipc: &mut IpcSubsystem,
-    caps: &CapabilityTable,
     channel: ChannelId,
     scancode: u8,
 ) -> Result<(), IpcError> {
-    ipc.send(caps, KERNEL, channel, alloc::vec![scancode])
+    ipc.send(KERNEL, channel, alloc::vec![scancode])
 }
 
 /// Holt das aelteste Ereignis ab (`None`, wenn nichts wartet).
 pub fn read_key(
     ipc: &mut IpcSubsystem,
-    caps: &CapabilityTable,
     subscriber: Pid,
     channel: ChannelId,
 ) -> Result<Option<u8>, IpcError> {
-    match ipc.recv(caps, subscriber, channel) {
+    match ipc.recv(subscriber, channel) {
         Ok(message) => Ok(message.data.first().copied()),
         Err(IpcError::ChannelEmpty) => Ok(None),
         Err(other) => Err(other),
@@ -73,7 +71,7 @@ mod tests {
     #[test]
     fn a_key_reaches_the_subscriber_with_the_kernel_as_sender() {
         let (_authority, mut ipc, channel, subscriber) = setup(8);
-        deliver_key(&mut ipc, &caps, channel, 0x1E).expect("Zustellung");
+        deliver_key(&mut ipc, channel, 0x1E).expect("Zustellung");
         let message = ipc.recv(subscriber, channel).expect("Empfang");
         assert_eq!(message.data, alloc::vec![0x1E]);
         assert_eq!(
@@ -86,14 +84,14 @@ mod tests {
     fn the_subscriber_cannot_write_into_its_own_queue() {
         // Der eigentliche Grund fuer die Eigentuemerwahl: nur lesen, nicht
         // einspeisen. Sonst koennte ein Prozess seine eigene Eingabe faelschen.
-        let (caps, mut ipc, channel, subscriber) = setup(8);
+        let (_authority, mut ipc, channel, subscriber) = setup(8);
         let attempt = ipc.send(&caps, subscriber, channel, alloc::vec![0x41]);
         assert_eq!(attempt, Err(IpcError::NoWriteCapability));
     }
 
     #[test]
     fn the_kernel_does_not_need_a_second_channel() {
-        let (caps, mut ipc, channel, _) = setup(8);
+        let (_authority, mut ipc, channel, _) = setup(8);
         deliver_key(&mut ipc, &caps, channel, 0x30).expect("erste");
         deliver_key(&mut ipc, &caps, channel, 0x31).expect("zweite");
         assert_eq!(ipc.channel_count(), 1);
@@ -102,12 +100,12 @@ mod tests {
 
     #[test]
     fn scancodes_keep_their_order() {
-        let (caps, mut ipc, channel, subscriber) = setup(8);
+        let (_authority, mut ipc, channel, subscriber) = setup(8);
         for scancode in [0x1E, 0x9E, 0x1F, 0x9F] {
             deliver_key(&mut ipc, &caps, channel, scancode).expect("Zustellung");
         }
         let mut seen = alloc::vec::Vec::new();
-        while let Ok(Some(scancode)) = read_key(&mut ipc, &caps, subscriber, channel) {
+        while let Ok(Some(scancode)) = read_key(&mut ipc, subscriber, channel) {
             seen.push(scancode);
         }
         assert_eq!(seen, alloc::vec![0x1E, 0x9E, 0x1F, 0x9F]);
@@ -128,25 +126,25 @@ mod tests {
 
     #[test]
     fn an_empty_queue_reports_nothing_waiting() {
-        let (caps, mut ipc, channel, subscriber) = setup(4);
+        let (_authority, mut ipc, channel, subscriber) = setup(4);
         assert_eq!(read_key(&mut ipc, &caps, subscriber, channel), Ok(None));
     }
 
     #[test]
     fn a_foreign_process_cannot_read_the_queue() {
-        let (caps, mut ipc, channel, _) = setup(4);
+        let (_authority, mut ipc, channel, _) = setup(4);
         let intruder = Pid(7);
         deliver_key(&mut ipc, &caps, channel, 0x1E).expect("Zustellung");
         assert_eq!(
-            ipc.recv(&caps, intruder, channel),
+            ipc.recv(intruder, channel),
             Err(IpcError::NoReadCapability)
         );
     }
 
     #[test]
     fn closing_the_channel_ends_delivery() {
-        let (mut caps, mut ipc, channel, subscriber) = setup(4);
-        ipc.close_channel(&mut caps, KERNEL, channel);
+        let (_authority, mut ipc, channel, subscriber) = setup(4);
+        ipc.close_channel(KERNEL, channel);
         assert_eq!(
             deliver_key(&mut ipc, &caps, channel, 0x1E),
             Err(IpcError::ChannelClosed)
