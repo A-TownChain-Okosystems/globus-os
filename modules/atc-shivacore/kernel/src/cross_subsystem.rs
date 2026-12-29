@@ -115,7 +115,7 @@ mod tests {
         let mem_r = h.mem.allocate(&mut h.caps, receiver, 2048).unwrap();
 
         // Create IPC channel (uses capability::Pid)
-        let ch = h.ipc.create_channel(&mut h.caps, receiver, 1024);
+        let ch = h.ipc.create_channel(&mut h.caps, receiver, 1024).expect("channel creation");
 
         // Grant send access to sender
         h.ipc
@@ -246,7 +246,7 @@ mod tests {
         let p3 = h.proc_mgr.spawn(crate::process::ProcessType::Agent, 100);
 
         // p1 creates a channel
-        let ch = h.ipc.create_channel(&mut h.caps, p1, 4096);
+        let ch = h.ipc.create_channel(&mut h.caps, p1, 4096).expect("channel creation");
 
         // p1 grants send to p2 and p3
         h.ipc
