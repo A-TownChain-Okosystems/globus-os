@@ -10,11 +10,13 @@
 extern crate alloc;
 
 use alloc::format;
+use alloc::sync::Arc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::atcfs::{AtcFileSystem, FsError, atc_content_id};
 use crate::ats1000::{FileSystem, MemoryManager};
+use crate::cap_authority::CapabilityAuthority;
 use crate::capability::{CapabilityTable, ResourceType, Rights};
 use crate::ipc::{ChannelId, IpcError, IpcSubsystem, Message};
 use crate::kernel_init::KernelState;
@@ -25,6 +27,8 @@ use crate::process::{ProcessManager, ProcessState};
 pub struct TestHarness {
     /// Capability-Tabelle des Harness; jede Rechtepruefung laeuft gegen dieses eine Exemplar.
     pub caps: CapabilityTable,
+    /// Gemeinsame Authority fuer Prozess- und Speicherrechte.
+    pub authority: Arc<CapabilityAuthority>,
     /// Speicherverwaltung des Harness.
     pub mem: KernelMemoryManager,
     /// Dateisystem des Harness.
@@ -44,12 +48,14 @@ impl Default for TestHarness {
 impl TestHarness {
     /// Frisches Set aller fuenf Subsysteme fuer einen Testlauf.
     pub fn new() -> Self {
+        let authority = CapabilityAuthority::new_shared();
         Self {
             caps: CapabilityTable::new(),
             mem: KernelMemoryManager::new(),
             fs: AtcFileSystem::new(),
-            proc_mgr: ProcessManager::new(),
+            proc_mgr: ProcessManager::with_authority(authority.clone()),
             ipc: IpcSubsystem::new(),
+            authority,
         }
     }
 }
@@ -70,16 +76,16 @@ mod tests {
         assert_eq!(h.proc_mgr.active_count(), 1);
 
         // 2. Allocate memory (takes ats1000::Pid = u32)
-        let region = h.mem.allocate(&mut h.caps, p1, 4096).unwrap();
+        let region = h.mem.allocate(&h.authority, p1, 4096).unwrap();
         assert_eq!(region.owner_pid, p1);
 
         // 3. Process should have capabilities for its memory
         assert!(
-            h.caps
+            h.authority
                 .check(p1, ResourceType::Memory, region.region_id, Rights::READ)
         );
         assert!(
-            h.caps
+            h.authority
                 .check(p1, ResourceType::Memory, region.region_id, Rights::WRITE)
         );
 
@@ -93,7 +99,7 @@ mod tests {
         assert_eq!(h.fs.get_content(&cid).unwrap(), b"process data");
 
         // 6. Free memory (takes ats1000::Pid = u32)
-        h.mem.deallocate(&mut h.caps, p1, region.region_id).unwrap();
+        h.mem.deallocate(&h.authority, p1, region.region_id).unwrap();
         assert_eq!(h.mem.region_count(), 0);
 
         // 7. Kill process
@@ -111,8 +117,8 @@ mod tests {
         let receiver = h.proc_mgr.spawn(crate::process::ProcessType::Agent, 100).expect("process capability available");
 
         // Allocate memory for each (uses ats1000::Pid = u32)
-        let mem_s = h.mem.allocate(&mut h.caps, sender, 2048).unwrap();
-        let mem_r = h.mem.allocate(&mut h.caps, receiver, 2048).unwrap();
+        let mem_s = h.mem.allocate(&h.authority, sender, 2048).unwrap();
+        let mem_r = h.mem.allocate(&h.authority, receiver, 2048).unwrap();
 
         // Create IPC channel (uses capability::Pid)
         let ch = h.ipc.create_channel(&mut h.caps, receiver, 1024).expect("channel creation");
@@ -156,17 +162,17 @@ mod tests {
         let bob = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
 
         // Alice allocates memory (u32 Pid)
-        let alice_mem = h.mem.allocate(&mut h.caps, alice, 4096).unwrap();
+        let alice_mem = h.mem.allocate(&h.authority, alice, 4096).unwrap();
 
         // Bob tries to read Alice's memory — should fail (u32 Pid)
         assert_eq!(
-            h.mem.read_check(&h.caps, bob, alice_mem.region_id),
+            h.mem.read_check(&h.authority, bob, alice_mem.region_id),
             Err(MemError::NoCapability)
         );
 
         // Bob tries to free Alice's memory — should fail
         assert_eq!(
-            h.mem.deallocate(&mut h.caps, bob, alice_mem.region_id),
+            h.mem.deallocate(&h.authority, bob, alice_mem.region_id),
             Err(MemError::NoCapability)
         );
 
@@ -194,7 +200,7 @@ mod tests {
         let mut h = TestHarness::new();
 
         let parent = h.proc_mgr.spawn(crate::process::ProcessType::Service, 200).expect("process capability available");
-        let parent_mem = h.mem.allocate(&mut h.caps, parent, 8192).unwrap();
+        let parent_mem = h.mem.allocate(&h.authority, parent, 8192).unwrap();
 
         let child = h
             .proc_mgr
@@ -203,7 +209,7 @@ mod tests {
 
         // Child initially cannot access parent's memory
         assert_eq!(
-            h.mem.read_check(&h.caps, child, parent_mem.region_id),
+            h.mem.read_check(&h.authority, child, parent_mem.region_id),
             Err(MemError::NoCapability)
         );
 
@@ -217,7 +223,7 @@ mod tests {
             })
             .map(|c| c.id)
             .unwrap();
-        h.caps
+        h.authority
             .delegate(parent, cap_id, child, Rights::READ)
             .unwrap();
 
@@ -230,7 +236,7 @@ mod tests {
 
         // But child still cannot write (only READ was delegated)
         assert_eq!(
-            h.mem.write_check(&h.caps, child, parent_mem.region_id),
+            h.mem.write_check(&h.authority, child, parent_mem.region_id),
             Err(MemError::NoCapability)
         );
     }
@@ -304,10 +310,10 @@ mod tests {
         let p2 = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
         let p3 = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
 
-        h.mem.allocate(&mut h.caps, p1, 256).unwrap();
-        h.mem.allocate(&mut h.caps, p1, 8192).unwrap();
-        h.mem.allocate(&mut h.caps, p2, 1024).unwrap();
-        h.mem.allocate(&mut h.caps, p3, 4096).unwrap();
+        h.mem.allocate(&h.authority, p1, 256).unwrap();
+        h.mem.allocate(&h.authority, p1, 8192).unwrap();
+        h.mem.allocate(&h.authority, p2, 1024).unwrap();
+        h.mem.allocate(&h.authority, p3, 4096).unwrap();
 
         let stats = h.mem.stats();
         assert_eq!(stats.total_allocated, 256 + 8192 + 1024 + 4096);
@@ -418,20 +424,20 @@ mod tests {
         let p1 = h.proc_mgr.spawn(crate::process::ProcessType::Service, 100).expect("process capability available");
         let p2 = h.proc_mgr.spawn(crate::process::ProcessType::Contract, 200).expect("process capability available");
 
-        let small1 = h.mem.allocate(&mut h.caps, p1, 512).unwrap();
-        let large1 = h.mem.allocate(&mut h.caps, p1, 65536).unwrap();
-        let small2 = h.mem.allocate(&mut h.caps, p2, 1024).unwrap();
-        let large2 = h.mem.allocate(&mut h.caps, p2, 131072).unwrap();
+        let small1 = h.mem.allocate(&h.authority, p1, 512).unwrap();
+        let large1 = h.mem.allocate(&h.authority, p1, 65536).unwrap();
+        let small2 = h.mem.allocate(&h.authority, p2, 1024).unwrap();
+        let large2 = h.mem.allocate(&h.authority, p2, 131072).unwrap();
 
         assert_eq!(small1.source, AllocSource::KernelHeap);
         assert_eq!(large1.source, AllocSource::UserspaceBump);
         assert_eq!(small2.source, AllocSource::KernelHeap);
         assert_eq!(large2.source, AllocSource::UserspaceBump);
 
-        h.mem.deallocate(&mut h.caps, p1, large1.region_id).unwrap();
-        h.mem.deallocate(&mut h.caps, p2, small2.region_id).unwrap();
-        h.mem.deallocate(&mut h.caps, p1, small1.region_id).unwrap();
-        h.mem.deallocate(&mut h.caps, p2, large2.region_id).unwrap();
+        h.mem.deallocate(&h.authority, p1, large1.region_id).unwrap();
+        h.mem.deallocate(&h.authority, p2, small2.region_id).unwrap();
+        h.mem.deallocate(&h.authority, p1, small1.region_id).unwrap();
+        h.mem.deallocate(&h.authority, p2, large2.region_id).unwrap();
 
         assert_eq!(h.mem.region_count(), 0);
         assert_eq!(h.mem.stats().total_allocated, 0);
@@ -522,7 +528,7 @@ mod tests {
                 .spawn(crate::process::ProcessType::Agent, ((i % 200) + 1) as u8).expect("process capability available");
             pids.push(p);
 
-            let r = h.mem.allocate(&mut h.caps, p, 128).unwrap();
+            let r = h.mem.allocate(&h.authority, p, 128).unwrap();
             regions.push(r);
 
             let path = format!("/tmp/p_{}.dat", i);
