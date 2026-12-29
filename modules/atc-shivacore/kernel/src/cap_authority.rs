@@ -21,7 +21,7 @@
 use alloc::format;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use spin::{Mutex, MutexGuard};
+use spin::Mutex;
 
 use crate::ats1000::Pid;
 use crate::capability::{
@@ -58,11 +58,6 @@ impl CapabilityAuthority {
     /// belegen, dass zwei Halter dieselbe Authority meinen.
     pub fn identity(&self) -> usize {
         self as *const Self as usize
-    }
-
-    /// Lesezugriff auf die Tabelle, ohne die Authority-API zu umgehen.
-    pub fn lock(&self) -> MutexGuard<'_, CapabilityTable> {
-        self.table.lock()
     }
 
     /// Erzeugt eine Capability. Der einzige Weg, Rechte zu vergeben.
@@ -259,6 +254,40 @@ impl CapabilityAuthority {
                     pid,
                     cap_id,
                     required.bits()
+                ),
+                AuditResult::Denied,
+            );
+        }
+        granted
+    }
+
+    /// Liest eine Capability als unveränderliche Kopie.
+    pub fn get(&self, cap_id: CapId) -> Option<Capability> {
+        self.table.lock().get(cap_id).cloned()
+    }
+
+    /// Prüft Handle, Besitzer, Ressource und Rechte in einem Schritt.
+    pub fn check_handle(
+        &self,
+        pid: Pid,
+        cap_id: CapId,
+        resource_type: ResourceType,
+        resource_id: u64,
+        required: Rights,
+    ) -> bool {
+        let granted = self.table.lock().get(cap_id).map(|cap| {
+            cap.owner == pid
+                && cap.resource_type == resource_type
+                && cap.resource_id == resource_id
+                && cap.rights.has(required)
+        }).unwrap_or(false);
+        if !granted {
+            record(
+                "capability-authority",
+                "authorization.denied",
+                &format!(
+                    "pid={:?} cap={:?} resource={:?}:{} required={:#06x}",
+                    pid, cap_id, resource_type, resource_id, required.bits()
                 ),
                 AuditResult::Denied,
             );
