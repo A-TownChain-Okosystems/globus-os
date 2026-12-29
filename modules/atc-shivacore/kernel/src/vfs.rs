@@ -1161,9 +1161,8 @@ mod tests {
         let mut vfs = Vfs::new(caps.clone());
 
         let cap_write = {
-            let mut table = caps.lock();
-            table
-                .create(Pid(2), ResourceType::FileSystem, 2, Rights::WRITE)
+            caps.create(Pid(2), ResourceType::FileSystem, 2, Rights::WRITE)
+                .expect("test capability creation")
                 .0
         };
 
