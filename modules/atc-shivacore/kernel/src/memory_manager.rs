@@ -378,7 +378,7 @@ pub struct MemStats {
 pub struct MemorySubsystem {
     /// Der eigentliche Regionsverwalter.
     pub manager: KernelMemoryManager,
-    /// Capability-Tabelle, gegen die Zugriffe geprueft werden.
+    /// Gemeinsame Capability-Authority fuer alle Speicherrechte.
     pub authority: Arc<CapabilityAuthority>,
 }
 
