@@ -587,7 +587,6 @@ mod tests {
         assert_eq!(Rights::from_bits_truncate(0x200), Rights::NONE);
         assert_eq!(Rights::ALL.bits(), 0x1FF);
     }
-}
 
     #[test]
     fn capability_id_exhaustion_fails_closed_without_mutating_table() {
