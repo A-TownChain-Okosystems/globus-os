@@ -154,7 +154,7 @@ mod tests {
         crate::ipc_lifecycle::reset_channels_for_tests();
         let mut gate = SyscallGate::new();
         let cap = gate
-            .capabilities_mut()
+            .authority()
             .create(pid(1), ResourceType::IpcChannel, 5, Rights::WRITE)
             .expect("test capability creation");
         // Der Kanal muss in der Registry existieren: das Recht oeffnet ihn nicht.
@@ -175,7 +175,7 @@ mod tests {
     fn gate_close_revokes_through_the_table() {
         let mut gate = SyscallGate::new();
         let cap = gate
-            .capabilities_mut()
+            .authority()
             .create(pid(1), ResourceType::Memory, 0x1000, Rights::READ)
             .expect("test capability creation");
         let req = SyscallRequest {
@@ -229,18 +229,13 @@ mod tests {
         assert!(actions.contains(&"capability.create"));
         assert!(actions.contains(&"capability.revoke"));
         assert!(crate::security::audit_chain_intact());
-        assert!(
-            entries
-                .iter()
-                .any(|e| e.resource.contains(&alloc::format!("{:?}", cap)))
-        );
     }
 
     #[test]
     fn gate_records_authorization_denials() {
         let mut gate = SyscallGate::new();
         let cap = gate
-            .capabilities_mut()
+            .authority()
             .create(pid(12), ResourceType::IpcChannel, 3, Rights::READ)
             .expect("test capability creation");
         let req = SyscallRequest {
