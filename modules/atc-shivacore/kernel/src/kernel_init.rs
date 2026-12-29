@@ -142,7 +142,9 @@ impl KernelState {
 
         // ── L1: MemorySubsystem (Heap-Bridge + Prozess-Regionen) ──
         log.push((BootPhase::Memory, InitStatus::Initializing));
-        let memory = MemorySubsystem::new();
+        // Eine Authority wird vor allen TCB-Subsystemen erzeugt und geteilt.
+        let authority = CapabilityAuthority::new_shared();
+        let memory = MemorySubsystem::new(authority.clone());
         let stats = memory.stats();
         if stats.heap_base != HEAP_START {
             log.push((BootPhase::Memory, InitStatus::Failed));
@@ -152,8 +154,7 @@ impl KernelState {
 
         // ── L2+L3: ProcessManager (enthält CapabilityTable) ──
         log.push((BootPhase::Capabilities, InitStatus::Initializing));
-        // Genau eine Authority fuer den gesamten Kernel.
-        let authority = CapabilityAuthority::new_shared();
+        // Dieselbe Authority wird auch vom ProcessManager und VFS verwendet.
         let processes = ProcessManager::with_authority(authority.clone());
         log.push((BootPhase::Capabilities, InitStatus::Ready));
         log.push((BootPhase::Processes, InitStatus::Ready));
