@@ -23,7 +23,10 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ats1000::{MemRegion, MemoryManager, Pid};
-use crate::capability::{CapabilityError, CapabilityTable, ResourceType, Rights};
+use alloc::sync::Arc;
+
+use crate::cap_authority::CapabilityAuthority;
+use crate::capability::{CapabilityError, ResourceType, Rights};
 
 // === Konstanten — synchronisiert mit allocator.rs === //
 // allocator.rs: HEAP_START = 0x4444_4444_0000, HEAP_SIZE = 100 * 1024
@@ -142,7 +145,7 @@ impl KernelMemoryManager {
     ///   size > heap_threshold  -> Userspace-Bump (virtuelle Adress-Simulation)
     pub fn allocate(
         &mut self,
-        caps: &mut CapabilityTable,
+        caps: &CapabilityAuthority,
         pid: Pid,
         size: u64,
     ) -> Result<AllocatedRegion, MemError> {
@@ -269,7 +272,7 @@ impl KernelMemoryManager {
     /// Prueft READ-Capability.
     pub fn read_check(
         &self,
-        caps: &CapabilityTable,
+        caps: &CapabilityAuthority,
         pid: Pid,
         region_id: u64,
     ) -> Result<AllocatedRegion, MemError> {
@@ -384,7 +387,7 @@ pub struct MemorySubsystem {
     /// Der eigentliche Regionsverwalter.
     pub manager: KernelMemoryManager,
     /// Capability-Tabelle, gegen die Zugriffe geprueft werden.
-    pub caps: CapabilityTable,
+    pub authority: Arc<CapabilityAuthority>,
 }
 
 impl Default for MemorySubsystem {
@@ -396,10 +399,10 @@ impl Default for MemorySubsystem {
 impl MemorySubsystem {
     /// Erzeugt ein neues Speicher-Subsystem.
     /// In Kernel-Mode: wird nach allocator::init_heap() aufgerufen.
-    pub fn new() -> Self {
+    pub fn new(authority: Arc<CapabilityAuthority>) -> Self {
         Self {
             manager: KernelMemoryManager::new(),
-            caps: CapabilityTable::new(),
+            authority,
         }
     }
 
@@ -410,34 +413,34 @@ impl MemorySubsystem {
     /// # Safety (Kernel-Mode)
     /// Setzt voraus, dass Paging aktiv ist und der physische Speicher
     /// gemapped wurde (memory::init + allocator::init_heap).
-    pub fn init_kernel() -> Self {
+    pub fn init_kernel(authority: Arc<CapabilityAuthority>) -> Self {
         // In echter Kernel-Mode:
         //   1. memory::init(physical_memory_offset)  -> OffsetPageTable
         //   2. allocator::init_heap(mapper, frame_alloc)  -> Heap bereit
         //   3. MemorySubsystem::new()  -> Prozess-Regionen + Caps
         //
         // In Test-Mode: Heap ist bereits durch Rust std aktiv.
-        Self::new()
+        Self::new(authority)
     }
 
     /// Allokiert Speicher fuer einen Prozess
     pub fn allocate(&mut self, pid: Pid, size: u64) -> Result<AllocatedRegion, MemError> {
-        self.manager.allocate(&mut self.caps, pid, size)
+        self.manager.allocate(&self.authority, pid, size)
     }
 
     /// Gibt Speicher frei
     pub fn deallocate(&mut self, pid: Pid, region_id: u64) -> Result<(), MemError> {
-        self.manager.deallocate(&mut self.caps, pid, region_id)
+        self.manager.deallocate(&self.authority, pid, region_id)
     }
 
     /// Prueft Lesezugriff
     pub fn read_check(&self, pid: Pid, region_id: u64) -> Result<AllocatedRegion, MemError> {
-        self.manager.read_check(&self.caps, pid, region_id)
+        self.manager.read_check(&self.authority, pid, region_id)
     }
 
     /// Prueft Schreibzugriff
     pub fn write_check(&self, pid: Pid, region_id: u64) -> Result<AllocatedRegion, MemError> {
-        self.manager.write_check(&self.caps, pid, region_id)
+        self.manager.write_check(&self.authority, pid, region_id)
     }
 
     /// Statistik
@@ -590,8 +593,8 @@ mod tests {
     #[test]
     fn test_allocate_kernel_heap() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
-        let r = mm.allocate(&mut caps, pid(1), 256).unwrap(); // <= 4096 -> Kernel-Heap
+        let caps = CapabilityAuthority::new();
+        let r = mm.allocate(&caps, pid(1), 256).unwrap(); // <= 4096 -> Kernel-Heap
         assert_eq!(r.size, 256);
         assert_eq!(r.source, AllocSource::KernelHeap);
         assert!(r.addr != 0); // Adresse ist nicht 0
@@ -623,7 +626,7 @@ mod tests {
         let r = mm.allocate(&mut caps, pid(1), 512).unwrap();
         assert_eq!(r.source, AllocSource::KernelHeap);
 
-        mm.deallocate(&mut caps, pid(1), r.region_id).unwrap();
+        mm.deallocate(&caps, pid(1), r.region_id).unwrap();
 
         // Cap widerrufen
         assert!(!caps.check(pid(1), ResourceType::Memory, r.region_id, Rights::WRITE));
@@ -893,7 +896,7 @@ mod tests {
 
     #[test]
     fn test_subsystem_init() {
-        let ms = MemorySubsystem::new();
+        let ms = MemorySubsystem::new(CapabilityAuthority::new_shared());
         let s = ms.stats();
         assert_eq!(s.total_allocated, 0);
         assert_eq!(s.active_regions, 0);
