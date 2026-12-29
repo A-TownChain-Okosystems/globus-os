@@ -122,8 +122,8 @@ lazy_static! {
     /// laesst sich nicht widerrufen, ihre Abstammung kennt niemand, und
     /// `revoke` haette nie etwas gefunden. Jetzt ist die Tabelle der Ort, an dem
     /// die Capability lebt; der Handler holt sie bei jedem ACK dort ab.
-    static ref KERNEL_CAPS: Mutex<shivacore::kernel_caps::KernelCaps> =
-        Mutex::new(shivacore::kernel_caps::KernelCaps::new());
+    static ref KERNEL_CAPS: Mutex<Option<shivacore::kernel_caps::KernelCaps>> =
+        Mutex::new(None);
 }
 
 /// Abonniert eine Line mit einer Kernel-Capability (Eigentuemer PID 0).
@@ -146,6 +146,8 @@ pub fn subscribe_kernel_line(line: u32) -> Result<u32, &'static str> {
         // Anlegen in der Tabelle, damit die Capability widerrufbar bleibt.
         let cap = KERNEL_CAPS
             .lock()
+            .as_mut()
+            .ok_or("Kernel-Capability-Authority ist nicht installiert")?
             .grant(line)
             .map_err(|_| "Kernel-Capability fuer die Line abgelehnt")?;
         let mut bridge = IRQ_BRIDGE.lock();
@@ -334,6 +336,9 @@ pub fn install_authority(
     authority: alloc::sync::Arc<shivacore::cap_authority::CapabilityAuthority>,
 ) -> usize {
     let identity = authority.identity();
+    *KERNEL_CAPS.lock() = Some(shivacore::kernel_caps::KernelCaps::with_authority(
+        authority.clone(),
+    ));
     let mut guard = SYSCALL_GATE.lock();
     *guard = Some(SyscallGate::with_authority(authority));
     identity
@@ -2278,7 +2283,10 @@ extern "x86-interrupt" fn keyboard_interrupt_handler_at_device_vector(
         shivacore::apic::acknowledge_interrupt();
         if bridged {
             BRIDGED_DELIVERIES.fetch_add(1, Ordering::Relaxed);
-            let cap = KERNEL_CAPS.lock().subscriber_cap();
+            let cap = KERNEL_CAPS
+                .lock()
+                .as_ref()
+                .and_then(|caps| caps.subscriber_cap());
             let mut acked = false;
             if let Some(cap) = cap {
                 let mut bridge = IRQ_BRIDGE.lock();
