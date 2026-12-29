@@ -117,7 +117,7 @@ impl ProcessManager {
     pub fn spawn(&mut self, ptype: ProcessType, priority: u8) -> Result<Pid, ProcessError> {
         let raw_pid = self
             .next_pid
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
                 next.checked_add(1)
             })
             .map_err(|_| ProcessError::PidExhausted)?;
