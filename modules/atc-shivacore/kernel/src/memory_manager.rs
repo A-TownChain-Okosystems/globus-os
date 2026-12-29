@@ -793,6 +793,18 @@ mod tests {
     }
 
     #[test]
+    fn test_manager_rejects_foreign_authority() {
+        let mut mm = KernelMemoryManager::new();
+        let foreign = CapabilityAuthority::new_shared();
+        assert_eq!(
+            mm.allocate(&foreign, pid(1), 128),
+            Err(MemError::AuthorityMismatch),
+        );
+        assert_eq!(mm.region_count(), 0);
+        assert_eq!(foreign.count(), 0);
+    }
+
+    #[test]
     fn test_zero_size_rejected() {
         let mut mm = KernelMemoryManager::new();
         let caps = mm.authority().clone();
@@ -809,7 +821,20 @@ mod tests {
         let mut mm = KernelMemoryManager::new();
         let r = mm.alloc(256, pid(1)).unwrap();
         assert_eq!(r.size, 256);
+        let region_id = mm.regions_for(pid(1))[0].region_id;
+        assert!(mm.authority().check(
+            pid(1),
+            ResourceType::Memory,
+            region_id,
+            Rights::WRITE,
+        ));
         assert!(mm.free(r));
+        assert!(!mm.authority().check(
+            pid(1),
+            ResourceType::Memory,
+            region_id,
+            Rights::WRITE,
+        ));
         assert!(!mm.free(r)); // Double-free
     }
 
