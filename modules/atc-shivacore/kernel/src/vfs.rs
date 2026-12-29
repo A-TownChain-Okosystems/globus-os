@@ -241,6 +241,11 @@ impl Vfs {
         vfs
     }
 
+    /// Identitaet der injizierten Capability-Authority fuer Kernel-Integrationsnachweise.
+    pub fn authority_identity(&self) -> usize {
+        self.caps.identity()
+    }
+
     // ── Pfad-Auflösung ─────────────────────────────────────────────────────
 
     fn resolve(&self, path: &str) -> Option<u64> {
