@@ -92,7 +92,7 @@ impl IpcSubsystem {
     ) -> Result<ChannelId, CapabilityError> {
         let raw_id = self
             .next_channel_id
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
                 next.checked_add(1)
             })
             .map_err(|_| CapabilityError::IdExhausted)?;
