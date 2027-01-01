@@ -225,7 +225,7 @@ impl KernelMemoryManager {
         // Capability vor dem Commit der Region vergeben. Bei Fehlern wird
         // eine echte Heap-Allokation freigegeben; ein Bump-Allocator darf
         // lediglich eine ungenutzte Adressluecke behalten.
-        if let Err(error) = caps.create(
+        if let Err(error) = self.authority.create(
             pid,
             ResourceType::Memory,
             region_id,
@@ -836,7 +836,12 @@ mod tests {
             mm.write_check(&foreign, pid(31), region.region_id),
             Err(MemError::AuthorityMismatch)
         );
-        assert_eq!(mm.region_count(), 1, "denied checks must not mutate regions");
+        assert_eq!(
+            mm.deallocate(&foreign, pid(31), region.region_id),
+            Err(MemError::AuthorityMismatch)
+        );
+        assert_eq!(mm.region_count(), 1, "denied operations must not mutate regions");
+        assert_eq!(authority.count_for(pid(31)), 1, "the owner capability must remain live");
     }
 
     #[test]
