@@ -575,7 +575,10 @@ impl Vfs {
         if !self.check_cap(pid, cap_handle, required) {
             return Err(VfsError::PermissionDenied);
         }
-        let handle = self.handles.get_mut(&fd).ok_or(VfsError::BadFileDescriptor)?;
+        let handle = self
+            .handles
+            .get_mut(&fd)
+            .ok_or(VfsError::BadFileDescriptor)?;
         handle.position = offset;
         Ok(offset)
     }
@@ -810,7 +813,9 @@ mod tests {
         let owner_cap = grant_full_caps(&authority, 1);
         let other_cap = grant_full_caps(&authority, 2);
         vfs.create_file("/owned.txt", 1, owner_cap).unwrap();
-        let fd = vfs.open("/owned.txt", OpenMode::Read, 1, owner_cap).unwrap();
+        let fd = vfs
+            .open("/owned.txt", OpenMode::Read, 1, owner_cap)
+            .unwrap();
 
         assert_eq!(
             vfs.seek(fd, 4, 2, other_cap),
@@ -847,7 +852,9 @@ mod tests {
         let replacement_owner_cap = grant_full_caps(&authority, 1);
 
         vfs.create_file("/private.txt", 1, owner_cap).unwrap();
-        let fd = vfs.open("/private.txt", OpenMode::Read, 1, owner_cap).unwrap();
+        let fd = vfs
+            .open("/private.txt", OpenMode::Read, 1, owner_cap)
+            .unwrap();
         let mut buffer = [0u8; 8];
 
         assert_eq!(
