@@ -1060,11 +1060,11 @@ mod tests {
 
         let fd = vfs.open("/log.txt", OpenMode::Create, 1, cap).unwrap();
         vfs.write(fd, b"line1\n", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         let fd = vfs.open("/log.txt", OpenMode::Append, 1, cap).unwrap();
         vfs.write(fd, b"line2\n", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         let fd = vfs.open("/log.txt", OpenMode::Read, 1, cap).unwrap();
         let mut buf = [0u8; 64];
@@ -1082,7 +1082,7 @@ mod tests {
             .open("/seek_test.bin", OpenMode::Create, 1, cap)
             .unwrap();
         vfs.write(fd, b"0123456789", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         let fd = vfs.open("/seek_test.bin", OpenMode::Read, 1, cap).unwrap();
         vfs.seek(fd, 3, 1, cap).unwrap();
@@ -1100,7 +1100,7 @@ mod tests {
 
         let fd = vfs.open("/short.txt", OpenMode::Create, 1, cap).unwrap();
         vfs.write(fd, b"hi", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         let fd = vfs.open("/short.txt", OpenMode::Read, 1, cap).unwrap();
         let mut buf = [0u8; 100];
@@ -1117,7 +1117,7 @@ mod tests {
 
         let fd = vfs.open("/reopen.txt", OpenMode::Create, 1, cap).unwrap();
         vfs.write(fd, b"data", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         // Nach Close: write sollte fehlschlagen
         let result = vfs.write(fd, b"more", 1, cap);
@@ -1296,7 +1296,7 @@ mod tests {
 
         let fd = vfs.open("/sized.txt", OpenMode::Create, 1, cap).unwrap();
         vfs.write(fd, b"12345678", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         let meta = vfs.stat("/sized.txt", 1, cap).unwrap();
         assert_eq!(meta.size, 8);
@@ -1325,9 +1325,9 @@ mod tests {
 
         let fd = vfs.open("/expand.txt", OpenMode::Create, 1, cap).unwrap();
         vfs.write(fd, b"hello", 1, cap).unwrap();
-        vfs.seek(fd, 10).unwrap();
+        vfs.seek(fd, 10, 1, cap).unwrap();
         vfs.write(fd, b"world", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         let meta = vfs.stat("/expand.txt", 1, cap).unwrap();
         assert_eq!(meta.size, 15); // 10 offset + 5 bytes
