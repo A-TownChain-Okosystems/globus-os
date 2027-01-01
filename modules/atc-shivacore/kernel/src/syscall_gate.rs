@@ -157,7 +157,11 @@ mod tests {
         assert!(Arc::ptr_eq(gate.authority(), &authority));
         assert_eq!(gate.cap_count_for(pid(21)), 1);
         assert!(authority.check_handle(
-            pid(21), cap, ResourceType::IpcChannel, 0xA11, Rights::WRITE
+            pid(21),
+            cap,
+            ResourceType::IpcChannel,
+            0xA11,
+            Rights::WRITE
         ));
     }
 
