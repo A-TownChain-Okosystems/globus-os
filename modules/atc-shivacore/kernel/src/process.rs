@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::cap_authority::CapabilityAuthority;
-use crate::capability::{CapId, Pid, ResourceType, Rights};
+use crate::capability::{CapId, CapabilityError, Pid, ResourceType, Rights};
 use alloc::sync::Arc;
 
 /// Prozess-Typen laut ATS-1000
@@ -52,6 +52,17 @@ pub enum ProcessState {
 
 /// Rueckgabewert eines beendeten Prozesses.
 pub type ExitCode = i32;
+
+/// Fehler beim Erzeugen eines Prozesses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessError {
+    /// Die PID-Sequenz ist erschoepft.
+    PidExhausted,
+    /// Die Capability konnte nicht atomar erzeugt werden.
+    Capability(CapabilityError),
+    /// Der angegebene Elternprozess existiert nicht.
+    ParentNotFound,
+}
 
 /// Prozess-Kontrollblock (PCB)
 #[derive(Debug, Clone)]
@@ -103,8 +114,27 @@ impl ProcessManager {
 
     /// Erzeugt einen neuen Prozess und gibt ihm automatisch eine
     /// Memory-Capability fuer seinen eigenen Adressraum.
-    pub fn spawn(&mut self, ptype: ProcessType, priority: u8) -> Pid {
-        let pid = Pid(self.next_pid.fetch_add(1, Ordering::SeqCst));
+    pub fn spawn(&mut self, ptype: ProcessType, priority: u8) -> Result<Pid, ProcessError> {
+        let raw_pid = self
+            .next_pid
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+                next.checked_add(1)
+            })
+            .map_err(|_| ProcessError::PidExhausted)?;
+        let pid = Pid(raw_pid);
+
+        // Capability zuerst erzeugen. Bei ID-Erschoepfung bleibt die
+        // Prozess-Map unveraendert; eine vergebene PID darf als Luecke bleiben.
+        let addr_space = pid.0 as u64;
+        self.authority
+            .create(
+                pid,
+                ResourceType::Memory,
+                addr_space,
+                Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
+            )
+            .map_err(ProcessError::Capability)?;
+
         let pcb = ProcessControlBlock {
             pid,
             ptype,
@@ -114,34 +144,31 @@ impl ProcessManager {
             children: Vec::new(),
         };
         self.processes.insert(pid, pcb);
-
-        // Automatische Memory-Cap fuer den eigenen Adressraum
-        let addr_space = pid.0 as u64; // Eindeutige Resource-ID pro Prozess
-        self.authority.create(
-            pid,
-            ResourceType::Memory,
-            addr_space,
-            Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
-        );
-
-        pid
+        Ok(pid)
     }
 
-    /// Erzeugt einen Kind-Prozess unter einem Elterprozess
-    pub fn spawn_child(&mut self, parent: Pid, ptype: ProcessType, priority: u8) -> Option<Pid> {
+    /// Erzeugt einen Kind-Prozess unter einem Elterprozess.
+    pub fn spawn_child(
+        &mut self,
+        parent: Pid,
+        ptype: ProcessType,
+        priority: u8,
+    ) -> Result<Pid, ProcessError> {
         if !self.processes.contains_key(&parent) {
-            return None;
+            return Err(ProcessError::ParentNotFound);
         }
-        let child_pid = self.spawn(ptype, priority);
-
-        // Kind-Prozess mit Parent verknuepfen
-        if let Some(child) = self.processes.get_mut(&child_pid) {
-            child.parent = Some(parent);
-        }
-        if let Some(parent_pcb) = self.processes.get_mut(&parent) {
-            parent_pcb.children.push(child_pid);
-        }
-        Some(child_pid)
+        let child_pid = self.spawn(ptype, priority)?;
+        // Nach erfolgreichem Spawn sind beide PCB-Eintraege vorhanden.
+        self.processes
+            .get_mut(&child_pid)
+            .expect("spawn committed")
+            .parent = Some(parent);
+        self.processes
+            .get_mut(&parent)
+            .expect("parent checked")
+            .children
+            .push(child_pid);
+        Ok(child_pid)
     }
 
     /// Beendet einen Prozess und widerruft ALLE seine Capabilities.
@@ -281,7 +308,7 @@ mod tests {
     #[test]
     fn test_spawn_creates_process_and_memory_cap() {
         let mut pm = ProcessManager::new();
-        let pid1 = pm.spawn(ProcessType::Agent, 128);
+        let pid1 = pm.spawn(ProcessType::Agent, 128).unwrap();
         assert!(pid1.0 > 0);
 
         // Prozess ist Ready
@@ -297,9 +324,9 @@ mod tests {
     #[test]
     fn test_spawn_multiple_processes() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::Agent, 100);
-        let p2 = pm.spawn(ProcessType::Service, 200);
-        let p3 = pm.spawn(ProcessType::Validator, 255);
+        let p1 = pm.spawn(ProcessType::Agent, 100).unwrap();
+        let p2 = pm.spawn(ProcessType::Service, 200).unwrap();
+        let p3 = pm.spawn(ProcessType::Validator, 255).unwrap();
         assert_ne!(p1, p2);
         assert_ne!(p2, p3);
         assert_eq!(pm.list_processes().len(), 3);
@@ -308,8 +335,8 @@ mod tests {
     #[test]
     fn test_kill_revokes_all_capabilities() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::Agent, 128);
-        let p2 = pm.spawn(ProcessType::Service, 100);
+        let p1 = pm.spawn(ProcessType::Agent, 128).unwrap();
+        let p2 = pm.spawn(ProcessType::Service, 100).unwrap();
 
         // p1 delegiert READ an p2
         let p1_mem_cap = pm.cap_ids_for(p1)[0];
@@ -338,7 +365,7 @@ mod tests {
     #[test]
     fn test_double_kill_rejected() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::Agent, 100);
+        let p1 = pm.spawn(ProcessType::Agent, 100).unwrap();
         assert!(pm.kill(p1, 0));
         assert!(!pm.kill(p1, 1)); // Bereits terminiert
     }
@@ -346,7 +373,7 @@ mod tests {
     #[test]
     fn test_spawn_child_linking() {
         let mut pm = ProcessManager::new();
-        let parent = pm.spawn(ProcessType::System, 255);
+        let parent = pm.spawn(ProcessType::System, 255).unwrap();
         let child = pm.spawn_child(parent, ProcessType::Agent, 100).unwrap();
 
         let child_pcb = pm.get(child).unwrap();
@@ -359,7 +386,7 @@ mod tests {
     #[test]
     fn test_kill_removes_from_parent_children() {
         let mut pm = ProcessManager::new();
-        let parent = pm.spawn(ProcessType::System, 255);
+        let parent = pm.spawn(ProcessType::System, 255).unwrap();
         let child = pm.spawn_child(parent, ProcessType::Agent, 100).unwrap();
 
         assert!(pm.kill(child, 42));
@@ -370,7 +397,7 @@ mod tests {
     #[test]
     fn test_state_transitions() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::Agent, 100);
+        let p1 = pm.spawn(ProcessType::Agent, 100).unwrap();
 
         // Ready -> Running
         assert!(pm.set_running(p1));
@@ -393,8 +420,8 @@ mod tests {
     #[test]
     fn test_active_count() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::Agent, 100);
-        let p2 = pm.spawn(ProcessType::Service, 200);
+        let p1 = pm.spawn(ProcessType::Agent, 100).unwrap();
+        let p2 = pm.spawn(ProcessType::Service, 200).unwrap();
         assert_eq!(pm.active_count(), 2);
 
         pm.kill(p1, 0);
@@ -407,9 +434,9 @@ mod tests {
     #[test]
     fn test_priority_preserved() {
         let mut pm = ProcessManager::new();
-        let p1 = pm.spawn(ProcessType::System, 255);
-        let p2 = pm.spawn(ProcessType::Agent, 0);
-        let p3 = pm.spawn(ProcessType::Validator, 128);
+        let p1 = pm.spawn(ProcessType::System, 255).unwrap();
+        let p2 = pm.spawn(ProcessType::Agent, 0).unwrap();
+        let p3 = pm.spawn(ProcessType::Validator, 128).unwrap();
 
         assert_eq!(pm.get(p1).unwrap().priority, 255);
         assert_eq!(pm.get(p2).unwrap().priority, 0);

@@ -7,11 +7,11 @@
 //!
 //! Boot-Reihenfolge:
 //!   L0:  allocator::init_heap()      — Heap bereit (Box/Vec/String)
-//!   L1:  MemorySubsystem::new()      — Prozess-Regionen + Caps
-//!   L2:  CapabilityTable::new()      — System-Capability-Table
-//!   L3:  ProcessManager::new()       — Prozess-Verwaltung
+//!   L1:  CapabilityAuthority::new_shared() — einzige Capability-SSOT
+//!   L2:  MemorySubsystem::new(authority) — Prozess-Regionen
+//!   L3:  ProcessManager::with_authority(authority) — Prozess-Verwaltung
 //!   L4:  Scheduler::new()            — DA-HEFT Scheduler
-//!   L5:  IpcSubsystem::new()        — IPC-Kanäle
+//!   L5:  IpcSubsystem::new(authority.clone())        — IPC-Kanäle
 //!   L6:  AtcFileSystem::new()       — Content-Addressed FS
 //!   L6b: Vfs::new(caps)             — Virtual File System
 //!   L7:  SecurityManager::new()     — MultiSig + AuditLog + Reputation
@@ -31,7 +31,6 @@ use alloc::vec::Vec;
 use crate::atcfs::AtcFileSystem;
 use crate::ats1000::{FileSystem, MemoryManager};
 use crate::cap_authority::CapabilityAuthority;
-use crate::capability::CapabilityTable;
 use crate::ipc::IpcSubsystem;
 use crate::memory_manager::{HEAP_END, HEAP_SIZE, HEAP_START, MemorySubsystem};
 use crate::process::ProcessManager;
@@ -61,7 +60,7 @@ pub enum BootPhase {
     /// L1: Speicher-Subsystem mit Heap-Bruecke und Regionen.
     Memory, // L1: MemorySubsystem
     /// L2: Capability-Tabelle, gefuehrt im Prozessverwalter.
-    Capabilities, // L2: CapabilityTable
+    Capabilities, // L2: CapabilityAuthority
     /// L3: Prozessverwaltung.
     Processes, // L3: ProcessManager
     /// L4: DA-HEFT-Planer.
@@ -82,7 +81,7 @@ impl BootPhase {
         match self {
             BootPhase::Heap => "L0 Heap (linked_list_allocator)",
             BootPhase::Memory => "L1 MemorySubsystem (Heap-Bridge)",
-            BootPhase::Capabilities => "L2 CapabilityTable",
+            BootPhase::Capabilities => "L2 CapabilityAuthority",
             BootPhase::Processes => "L3 ProcessManager",
             BootPhase::Scheduler => "L4 DA-HEFT Scheduler",
             BootPhase::Ipc => "L5 IPC Channels",
@@ -118,7 +117,7 @@ pub struct KernelState {
     /// Sicherheitsverwaltung (L7).
     pub security: SecurityManager,
     /// Die eine Capability Authority des Kernels. `processes` und `vfs` teilen
-    /// sich diese Instanz; die Live-Pfade bekommen denselben Arc.
+    /// sich diese Instanz; Memory, IPC, VFS und Syscall-Gate erhalten denselben Arc.
     pub authority: Arc<CapabilityAuthority>,
     // Boot log
     /// Protokoll je Phase: sie und ihr Ergebnis.
@@ -142,7 +141,9 @@ impl KernelState {
 
         // ── L1: MemorySubsystem (Heap-Bridge + Prozess-Regionen) ──
         log.push((BootPhase::Memory, InitStatus::Initializing));
-        let memory = MemorySubsystem::new();
+        // Eine Authority wird vor allen TCB-Subsystemen erzeugt und geteilt.
+        let authority = CapabilityAuthority::new_shared();
+        let memory = MemorySubsystem::new(authority.clone());
         let stats = memory.stats();
         if stats.heap_base != HEAP_START {
             log.push((BootPhase::Memory, InitStatus::Failed));
@@ -150,10 +151,9 @@ impl KernelState {
         }
         log.push((BootPhase::Memory, InitStatus::Ready));
 
-        // ── L2+L3: ProcessManager (enthält CapabilityTable) ──
+        // ── L2+L3: ProcessManager (verwendet gemeinsame CapabilityAuthority) ──
         log.push((BootPhase::Capabilities, InitStatus::Initializing));
-        // Genau eine Authority fuer den gesamten Kernel.
-        let authority = CapabilityAuthority::new_shared();
+        // Dieselbe Authority wird auch vom ProcessManager und VFS verwendet.
         let processes = ProcessManager::with_authority(authority.clone());
         log.push((BootPhase::Capabilities, InitStatus::Ready));
         log.push((BootPhase::Processes, InitStatus::Ready));
@@ -165,7 +165,7 @@ impl KernelState {
 
         // ── L5: IPC Subsystem ──
         log.push((BootPhase::Ipc, InitStatus::Initializing));
-        let ipc = IpcSubsystem::new();
+        let ipc = IpcSubsystem::new(authority.clone());
         log.push((BootPhase::Ipc, InitStatus::Ready));
 
         // ── L6: ATCFS + VFS ──
@@ -231,7 +231,7 @@ impl KernelState {
             .map_err(|_| BootError::SmokeTestFailed)?;
 
         // 2. FS write
-        let caps = &self.memory.caps;
+        let caps = &self.authority;
         self.fs
             .write_file(
                 caps,
@@ -294,6 +294,16 @@ mod tests {
     #[test]
     fn test_kernel_boot() {
         let state = KernelState::boot().unwrap();
+        // Belege, dass alle TCB-Subsysteme dieselbe Arc-Instanz verwenden.
+        assert!(Arc::ptr_eq(&state.authority, &state.memory.authority));
+        assert!(Arc::ptr_eq(
+            &state.authority,
+            state.memory.manager.authority()
+        ));
+        assert!(Arc::ptr_eq(&state.authority, &state.processes.authority));
+        let authority_id = state.authority.identity();
+        assert_eq!(state.ipc.authority_identity(), authority_id);
+        assert_eq!(state.vfs.authority_identity(), authority_id);
         assert!(!state.init_log.is_empty());
         assert_eq!(state.init_log.last().unwrap().0, BootPhase::Done);
         assert_eq!(state.init_log.last().unwrap().1, InitStatus::Ready);

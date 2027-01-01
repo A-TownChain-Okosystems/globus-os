@@ -21,7 +21,7 @@
 use alloc::format;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use spin::{Mutex, MutexGuard};
+use spin::Mutex;
 
 use crate::ats1000::Pid;
 use crate::capability::{
@@ -60,11 +60,6 @@ impl CapabilityAuthority {
         self as *const Self as usize
     }
 
-    /// Lesezugriff auf die Tabelle, ohne die Authority-API zu umgehen.
-    pub fn lock(&self) -> MutexGuard<'_, CapabilityTable> {
-        self.table.lock()
-    }
-
     /// Erzeugt eine Capability. Der einzige Weg, Rechte zu vergeben.
     pub fn create(
         &self,
@@ -72,25 +67,36 @@ impl CapabilityAuthority {
         resource_type: ResourceType,
         resource_id: u64,
         rights: Rights,
-    ) -> CapId {
-        let cap = self
+    ) -> Result<CapId, CapabilityError> {
+        let result = self
             .table
             .lock()
             .create(pid, resource_type, resource_id, rights);
-        record(
-            "capability-authority",
-            "capability.create",
-            &format!(
-                "pid={:?} cap={:?} resource={:?}:{} rights={:#06x}",
-                pid,
-                cap,
-                resource_type,
-                resource_id,
-                rights.bits()
+        match &result {
+            Ok(cap) => record(
+                "capability-authority",
+                "capability.create",
+                &format!(
+                    "pid={:?} cap={:?} resource={:?}:{} rights={:#06x}",
+                    pid,
+                    cap,
+                    resource_type,
+                    resource_id,
+                    rights.bits()
+                ),
+                AuditResult::Allowed,
             ),
-            AuditResult::Allowed,
-        );
-        cap
+            Err(error) => record(
+                "capability-authority",
+                "capability.create",
+                &format!(
+                    "pid={:?} resource={:?}:{} abgelehnt: {:?}",
+                    pid, resource_type, resource_id, error
+                ),
+                AuditResult::Denied,
+            ),
+        }
+        result
     }
 
     /// Erzeugt eine Capability mit dem SC-006-Pflichtrechtesatz des Typs.
@@ -185,6 +191,25 @@ impl CapabilityAuthority {
         existed
     }
 
+    /// Widerruft alle Capabilities einer Ressource einschliesslich
+    /// delegierter Nachfahren, unabhaengig vom aktuellen Besitzer.
+    pub fn revoke_resource(&self, resource_type: ResourceType, resource_id: u64) -> usize {
+        let revoked = self
+            .table
+            .lock()
+            .revoke_resource(resource_type, resource_id);
+        record(
+            "capability-authority",
+            "capability.revoke_resource",
+            &format!(
+                "resource={:?}:{} revoked={}",
+                resource_type, resource_id, revoked
+            ),
+            AuditResult::Allowed,
+        );
+        revoked
+    }
+
     /// Widerruft alle Capabilities eines Prozesses (Exit-Cleanup).
     pub fn revoke_all_for(&self, pid: Pid) -> usize {
         let revoked = self.table.lock().revoke_all_for(pid);
@@ -246,6 +271,49 @@ impl CapabilityAuthority {
         granted
     }
 
+    /// Liest eine Capability als unveränderliche Kopie.
+    pub fn get(&self, cap_id: CapId) -> Option<Capability> {
+        self.table.lock().get(cap_id).cloned()
+    }
+
+    /// Prüft Handle, Besitzer, Ressource und Rechte in einem Schritt.
+    pub fn check_handle(
+        &self,
+        pid: Pid,
+        cap_id: CapId,
+        resource_type: ResourceType,
+        resource_id: u64,
+        required: Rights,
+    ) -> bool {
+        let granted = self
+            .table
+            .lock()
+            .get(cap_id)
+            .map(|cap| {
+                cap.owner == pid
+                    && cap.resource_type == resource_type
+                    && cap.resource_id == resource_id
+                    && cap.rights.has(required)
+            })
+            .unwrap_or(false);
+        if !granted {
+            record(
+                "capability-authority",
+                "authorization.denied",
+                &format!(
+                    "pid={:?} cap={:?} resource={:?}:{} required={:#06x}",
+                    pid,
+                    cap_id,
+                    resource_type,
+                    resource_id,
+                    required.bits()
+                ),
+                AuditResult::Denied,
+            );
+        }
+        granted
+    }
+
     /// Anzahl aller vergebenen Capabilities.
     pub fn count(&self) -> usize {
         self.table.lock().count()
@@ -288,7 +356,9 @@ mod tests {
     #[test]
     fn create_and_check_roundtrip() {
         let a = CapabilityAuthority::new();
-        let cap = a.create(pid(1), ResourceType::Memory, 42, Rights::READ);
+        let cap = a
+            .create(pid(1), ResourceType::Memory, 42, Rights::READ)
+            .expect("Capability-ID available");
         assert_eq!(a.count_for(pid(1)), 1);
         assert!(a.check(pid(1), ResourceType::Memory, 42, Rights::READ));
         assert!(!a.check(pid(1), ResourceType::Memory, 42, Rights::WRITE));
@@ -301,14 +371,18 @@ mod tests {
         assert!(!a.check(pid(1), ResourceType::Memory, 42, Rights::READ));
         assert!(!a.check_any(pid(1), 9999, Rights::READ));
         // Fremder Besitzer darf eine existierende Cap nicht benutzen.
-        let cap = a.create(pid(1), ResourceType::Memory, 42, Rights::READ);
+        let cap = a
+            .create(pid(1), ResourceType::Memory, 42, Rights::READ)
+            .expect("Capability-ID available");
         assert!(!a.check_any(pid(2), cap.0, Rights::READ));
     }
 
     #[test]
     fn revoked_capability_is_denied() {
         let a = CapabilityAuthority::new();
-        let cap = a.create(pid(1), ResourceType::Memory, 42, Rights::READ);
+        let cap = a
+            .create(pid(1), ResourceType::Memory, 42, Rights::READ)
+            .expect("Capability-ID available");
         assert!(a.revoke(cap));
         assert!(!a.check_any(pid(1), cap.0, Rights::READ));
         assert_eq!(a.count_for(pid(1)), 0);
@@ -317,14 +391,40 @@ mod tests {
     }
 
     #[test]
+    fn resource_revocation_is_shared_and_cascades() {
+        let authority = CapabilityAuthority::new_shared();
+        let root = authority
+            .create(
+                pid(10),
+                ResourceType::Memory,
+                0xCAFE,
+                Rights::READ | Rights::DELEGATE,
+            )
+            .expect("root capability");
+        let child = authority
+            .delegate(pid(10), root, pid(11), Rights::READ)
+            .expect("delegated capability");
+        authority
+            .create(pid(12), ResourceType::Memory, 0xBEEF, Rights::READ)
+            .expect("unrelated resource");
+
+        assert_eq!(authority.revoke_resource(ResourceType::Memory, 0xCAFE), 2);
+        assert!(!authority.check_any(pid(10), root.0, Rights::READ));
+        assert!(!authority.check_any(pid(11), child.0, Rights::READ));
+        assert!(authority.check(pid(12), ResourceType::Memory, 0xBEEF, Rights::READ));
+    }
+
+    #[test]
     fn delegate_attenuates_and_never_expands_rights() {
         let a = CapabilityAuthority::new();
-        let parent = a.create(
-            pid(1),
-            ResourceType::IpcChannel,
-            7,
-            Rights::READ | Rights::DELEGATE,
-        );
+        let parent = a
+            .create(
+                pid(1),
+                ResourceType::IpcChannel,
+                7,
+                Rights::READ | Rights::DELEGATE,
+            )
+            .expect("Capability-ID available");
         let child = a
             .delegate(pid(1), parent, pid(2), Rights::READ)
             .expect("Delegation mit Teilsatz");
@@ -336,7 +436,9 @@ mod tests {
             Err(CapabilityError::RightsExceeded)
         );
         // Ohne DELEGATE kein Weitergeben.
-        let plain = a.create(pid(3), ResourceType::Memory, 1, Rights::READ);
+        let plain = a
+            .create(pid(3), ResourceType::Memory, 1, Rights::READ)
+            .expect("Capability-ID available");
         assert_eq!(
             a.delegate(pid(3), plain, pid(4), Rights::READ),
             Err(CapabilityError::NoDelegateRight)
@@ -347,7 +449,9 @@ mod tests {
     fn shared_arcs_are_one_authority() {
         let a = CapabilityAuthority::new_shared();
         let b = Arc::clone(&a);
-        let cap = a.create(pid(5), ResourceType::Timer, 1, Rights::READ);
+        let cap = a
+            .create(pid(5), ResourceType::Timer, 1, Rights::READ)
+            .expect("Capability-ID available");
         assert_eq!(b.count_for(pid(5)), 1);
         assert!(b.check_any(pid(5), cap.0, Rights::READ));
         assert_eq!(a.identity(), b.identity());
@@ -358,12 +462,14 @@ mod tests {
     fn every_mutation_is_recorded_in_the_audit_log() {
         let before = crate::security::recorded_events();
         let a = CapabilityAuthority::new();
-        let cap = a.create(
-            pid(6),
-            ResourceType::Memory,
-            9,
-            Rights::READ | Rights::DELEGATE,
-        );
+        let cap = a
+            .create(
+                pid(6),
+                ResourceType::Memory,
+                9,
+                Rights::READ | Rights::DELEGATE,
+            )
+            .expect("Capability-ID available");
         a.delegate(pid(6), cap, pid(7), Rights::READ).unwrap();
         a.revoke(cap);
         a.revoke_all_for(pid(6));

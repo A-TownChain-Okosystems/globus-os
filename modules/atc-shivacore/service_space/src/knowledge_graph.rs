@@ -22,7 +22,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use shivacore::capability::{CapId, CapabilityTable, Pid, ResourceType, Rights};
+use shivacore::cap_authority::CapabilityAuthority;
+use shivacore::capability::{CapId, Pid, ResourceType, Rights};
 
 /// Eindeutige Entity-ID im Knowledge Graph
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -136,7 +137,7 @@ impl KnowledgeGraph {
     /// Erzeugt eine neue Entity und gibt dem Ersteller WRITE-Capability.
     pub fn create_entity(
         &mut self,
-        caps: &mut CapabilityTable,
+        caps: &CapabilityAuthority,
         creator: Pid,
         label: &str,
         entity_type: &str,
@@ -150,7 +151,8 @@ impl KnowledgeGraph {
             ResourceType::Memory,
             resource_id,
             Rights::READ | Rights::WRITE | Rights::DELEGATE,
-        );
+        )
+        .map_err(|_| KgError::CapabilityRevoked)?;
 
         let entity = Entity {
             id,
@@ -166,7 +168,7 @@ impl KnowledgeGraph {
     /// Fuegt ein Triple hinzu. Prueft WRITE-Capability fuer das Subject.
     pub fn add_triple(
         &mut self,
-        caps: &CapabilityTable,
+        caps: &CapabilityAuthority,
         caller: Pid,
         subject: EntityId,
         predicate: Predicate,
@@ -215,7 +217,7 @@ impl KnowledgeGraph {
     /// Prueft READ-Capability fuer jedes zurueckgegebene Subject.
     pub fn query(
         &self,
-        caps: &CapabilityTable,
+        caps: &CapabilityAuthority,
         caller: Pid,
         pattern: &QueryPattern,
     ) -> Vec<Triple> {
@@ -253,7 +255,12 @@ impl KnowledgeGraph {
     }
 
     /// Holt alle ausgehenden Tripel einer Entity (Subject-Lookup).
-    pub fn outgoing(&self, caps: &CapabilityTable, caller: Pid, entity: EntityId) -> Vec<Triple> {
+    pub fn outgoing(
+        &self,
+        caps: &CapabilityAuthority,
+        caller: Pid,
+        entity: EntityId,
+    ) -> Vec<Triple> {
         self.query(
             caps,
             caller,
@@ -267,7 +274,12 @@ impl KnowledgeGraph {
 
     /// Holt alle eingehenden Tripel einer Entity (Object-Lookup).
     /// "Wer referenziert mich?"
-    pub fn incoming(&self, caps: &CapabilityTable, caller: Pid, entity: EntityId) -> Vec<Triple> {
+    pub fn incoming(
+        &self,
+        caps: &CapabilityAuthority,
+        caller: Pid,
+        entity: EntityId,
+    ) -> Vec<Triple> {
         let mut results = Vec::new();
 
         if let Some(indices) = self.osp_index.get(&entity) {
@@ -287,7 +299,7 @@ impl KnowledgeGraph {
     /// Bsp: "depends_on" transitiv — A depends_on B depends_on C -> [A->B, B->C]
     pub fn transitive_closure(
         &self,
-        caps: &CapabilityTable,
+        caps: &CapabilityAuthority,
         caller: Pid,
         start: EntityId,
         predicate: &str,
@@ -329,7 +341,7 @@ impl KnowledgeGraph {
     /// Loescht ein Triple. Prueft WRITE-Capability.
     pub fn remove_triple(
         &mut self,
-        caps: &CapabilityTable,
+        caps: &CapabilityAuthority,
         caller: Pid,
         subject: EntityId,
         predicate: &str,
@@ -361,7 +373,7 @@ impl KnowledgeGraph {
     /// Loescht eine Entity und alle ihre Tripel. Prueft WRITE-Capability.
     pub fn delete_entity(
         &mut self,
-        caps: &mut CapabilityTable,
+        caps: &CapabilityAuthority,
         caller: Pid,
         entity: EntityId,
     ) -> Result<(), KgError> {
@@ -380,14 +392,12 @@ impl KnowledgeGraph {
 
         // Capabilities widerrufen
         let cap_ids: Vec<CapId> = caps
-            .list_for(caller)
+            .capabilities_for(caller)
             .iter()
             .filter(|c| c.resource_type == ResourceType::Memory && c.resource_id == entity.0)
             .map(|c| c.id)
             .collect();
-        for cap_id in cap_ids {
-            caps.revoke(cap_id);
-        }
+        caps.revoke_resource(ResourceType::Memory, entity.0);
 
         self.entities.remove(&entity);
         Ok(())
@@ -411,7 +421,7 @@ impl KnowledgeGraph {
     /// Grant: delegiert READ an einen anderen Prozess
     pub fn grant_read(
         &self,
-        caps: &mut CapabilityTable,
+        caps: &CapabilityAuthority,
         owner: Pid,
         entity: EntityId,
         target: Pid,
@@ -420,7 +430,7 @@ impl KnowledgeGraph {
             return Err(KgError::EntityNotFound);
         }
         let owner_caps: Vec<CapId> = caps
-            .list_for(owner)
+            .capabilities_for(owner)
             .iter()
             .filter(|c| {
                 c.resource_type == ResourceType::Memory
@@ -462,16 +472,14 @@ mod tests {
         Pid(n)
     }
 
-    fn setup() -> (CapabilityTable, KnowledgeGraph) {
-        (CapabilityTable::new(), KnowledgeGraph::new())
+    fn setup() -> (CapabilityAuthority, KnowledgeGraph) {
+        (CapabilityAuthority::new(), KnowledgeGraph::new())
     }
 
     #[test]
     fn test_create_entity() {
-        let (mut caps, mut kg) = setup();
-        let eid = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
-            .unwrap();
+        let (caps, mut kg) = setup();
+        let eid = kg.create_entity(&caps, pid(1), "Alice", "Person").unwrap();
         assert!(eid.0 > 0);
         assert_eq!(kg.entity_count(), 1);
         let e = kg.get_entity(eid).unwrap();
@@ -481,13 +489,9 @@ mod tests {
 
     #[test]
     fn test_add_and_query_triple() {
-        let (mut caps, mut kg) = setup();
-        let alice = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
-            .unwrap();
-        let bob = kg
-            .create_entity(&mut caps, pid(1), "Bob", "Person")
-            .unwrap();
+        let (caps, mut kg) = setup();
+        let alice = kg.create_entity(&caps, pid(1), "Alice", "Person").unwrap();
+        let bob = kg.create_entity(&caps, pid(1), "Bob", "Person").unwrap();
 
         kg.add_triple(
             &caps,
@@ -514,10 +518,8 @@ mod tests {
 
     #[test]
     fn test_add_triple_without_write_cap_rejected() {
-        let (mut caps, mut kg) = setup();
-        let alice = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
-            .unwrap();
+        let (caps, mut kg) = setup();
+        let alice = kg.create_entity(&caps, pid(1), "Alice", "Person").unwrap();
 
         // pid(2) hat keine WRITE-Cap auf Alice
         let result = kg.add_triple(
@@ -532,13 +534,9 @@ mod tests {
 
     #[test]
     fn test_query_without_read_cap_filtered() {
-        let (mut caps, mut kg) = setup();
-        let alice = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
-            .unwrap();
-        let bob = kg
-            .create_entity(&mut caps, pid(1), "Bob", "Person")
-            .unwrap();
+        let (caps, mut kg) = setup();
+        let alice = kg.create_entity(&caps, pid(1), "Alice", "Person").unwrap();
+        let bob = kg.create_entity(&caps, pid(1), "Bob", "Person").unwrap();
 
         kg.add_triple(
             &caps,
@@ -576,13 +574,9 @@ mod tests {
 
     #[test]
     fn test_grant_read_enables_query() {
-        let (mut caps, mut kg) = setup();
-        let alice = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
-            .unwrap();
-        let bob = kg
-            .create_entity(&mut caps, pid(1), "Bob", "Person")
-            .unwrap();
+        let (caps, mut kg) = setup();
+        let alice = kg.create_entity(&caps, pid(1), "Alice", "Person").unwrap();
+        let bob = kg.create_entity(&caps, pid(1), "Bob", "Person").unwrap();
 
         kg.add_triple(
             &caps,
@@ -609,7 +603,7 @@ mod tests {
         );
 
         // pid(1) delegiert READ an pid(2)
-        kg.grant_read(&mut caps, pid(1), alice, pid(2)).unwrap();
+        kg.grant_read(&caps, pid(1), alice, pid(2)).unwrap();
 
         // Jetzt sieht pid(2) das Tripel
         let results = kg.query(
@@ -626,15 +620,11 @@ mod tests {
 
     #[test]
     fn test_outgoing_and_incoming() {
-        let (mut caps, mut kg) = setup();
-        let alice = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
-            .unwrap();
-        let bob = kg
-            .create_entity(&mut caps, pid(1), "Bob", "Person")
-            .unwrap();
+        let (caps, mut kg) = setup();
+        let alice = kg.create_entity(&caps, pid(1), "Alice", "Person").unwrap();
+        let bob = kg.create_entity(&caps, pid(1), "Bob", "Person").unwrap();
         let charlie = kg
-            .create_entity(&mut caps, pid(1), "Charlie", "Person")
+            .create_entity(&caps, pid(1), "Charlie", "Person")
             .unwrap();
 
         // Alice -> knows -> Bob
@@ -668,11 +658,11 @@ mod tests {
 
     #[test]
     fn test_transitive_closure() {
-        let (mut caps, mut kg) = setup();
-        let a = kg.create_entity(&mut caps, pid(1), "A", "Module").unwrap();
-        let b = kg.create_entity(&mut caps, pid(1), "B", "Module").unwrap();
-        let c = kg.create_entity(&mut caps, pid(1), "C", "Module").unwrap();
-        let d = kg.create_entity(&mut caps, pid(1), "D", "Module").unwrap();
+        let (caps, mut kg) = setup();
+        let a = kg.create_entity(&caps, pid(1), "A", "Module").unwrap();
+        let b = kg.create_entity(&caps, pid(1), "B", "Module").unwrap();
+        let c = kg.create_entity(&caps, pid(1), "C", "Module").unwrap();
+        let d = kg.create_entity(&caps, pid(1), "D", "Module").unwrap();
 
         // A depends_on B, B depends_on C, C depends_on D
         kg.add_triple(
@@ -710,10 +700,10 @@ mod tests {
 
     #[test]
     fn test_transitive_closure_respects_max_depth() {
-        let (mut caps, mut kg) = setup();
-        let a = kg.create_entity(&mut caps, pid(1), "A", "Module").unwrap();
-        let b = kg.create_entity(&mut caps, pid(1), "B", "Module").unwrap();
-        let c = kg.create_entity(&mut caps, pid(1), "C", "Module").unwrap();
+        let (caps, mut kg) = setup();
+        let a = kg.create_entity(&caps, pid(1), "A", "Module").unwrap();
+        let b = kg.create_entity(&caps, pid(1), "B", "Module").unwrap();
+        let c = kg.create_entity(&caps, pid(1), "C", "Module").unwrap();
 
         kg.add_triple(
             &caps,
@@ -744,9 +734,9 @@ mod tests {
 
     #[test]
     fn test_transitive_closure_no_cycle() {
-        let (mut caps, mut kg) = setup();
-        let a = kg.create_entity(&mut caps, pid(1), "A", "Module").unwrap();
-        let b = kg.create_entity(&mut caps, pid(1), "B", "Module").unwrap();
+        let (caps, mut kg) = setup();
+        let a = kg.create_entity(&caps, pid(1), "A", "Module").unwrap();
+        let b = kg.create_entity(&caps, pid(1), "B", "Module").unwrap();
 
         kg.add_triple(
             &caps,
@@ -773,10 +763,8 @@ mod tests {
 
     #[test]
     fn test_literal_values() {
-        let (mut caps, mut kg) = setup();
-        let alice = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
-            .unwrap();
+        let (caps, mut kg) = setup();
+        let alice = kg.create_entity(&caps, pid(1), "Alice", "Person").unwrap();
 
         // String-Literal
         kg.add_triple(
@@ -835,13 +823,9 @@ mod tests {
 
     #[test]
     fn test_remove_triple() {
-        let (mut caps, mut kg) = setup();
-        let alice = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
-            .unwrap();
-        let bob = kg
-            .create_entity(&mut caps, pid(1), "Bob", "Person")
-            .unwrap();
+        let (caps, mut kg) = setup();
+        let alice = kg.create_entity(&caps, pid(1), "Alice", "Person").unwrap();
+        let bob = kg.create_entity(&caps, pid(1), "Bob", "Person").unwrap();
 
         kg.add_triple(
             &caps,
@@ -864,10 +848,8 @@ mod tests {
 
     #[test]
     fn test_remove_triple_without_cap_rejected() {
-        let (mut caps, mut kg) = setup();
-        let alice = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
-            .unwrap();
+        let (caps, mut kg) = setup();
+        let alice = kg.create_entity(&caps, pid(1), "Alice", "Person").unwrap();
 
         kg.add_triple(
             &caps,
@@ -891,13 +873,9 @@ mod tests {
 
     #[test]
     fn test_delete_entity() {
-        let (mut caps, mut kg) = setup();
-        let alice = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
-            .unwrap();
-        let bob = kg
-            .create_entity(&mut caps, pid(1), "Bob", "Person")
-            .unwrap();
+        let (caps, mut kg) = setup();
+        let alice = kg.create_entity(&caps, pid(1), "Alice", "Person").unwrap();
+        let bob = kg.create_entity(&caps, pid(1), "Bob", "Person").unwrap();
 
         kg.add_triple(
             &caps,
@@ -912,28 +890,26 @@ mod tests {
         assert_eq!(kg.triple_count(), 1);
 
         // Alice loeschen
-        kg.delete_entity(&mut caps, pid(1), alice).unwrap();
+        kg.delete_entity(&caps, pid(1), alice).unwrap();
         assert_eq!(kg.entity_count(), 1);
         assert_eq!(kg.triple_count(), 0); // Triple entfernt
     }
 
     #[test]
     fn test_delete_entity_without_cap_rejected() {
-        let (mut caps, mut kg) = setup();
-        let alice = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
-            .unwrap();
+        let (caps, mut kg) = setup();
+        let alice = kg.create_entity(&caps, pid(1), "Alice", "Person").unwrap();
 
-        let result = kg.delete_entity(&mut caps, pid(2), alice);
+        let result = kg.delete_entity(&caps, pid(2), alice);
         assert_eq!(result, Err(KgError::NoWriteCapability));
     }
 
     #[test]
     fn test_wildcard_query() {
-        let (mut caps, mut kg) = setup();
-        let a = kg.create_entity(&mut caps, pid(1), "A", "Node").unwrap();
-        let b = kg.create_entity(&mut caps, pid(1), "B", "Node").unwrap();
-        let c = kg.create_entity(&mut caps, pid(1), "C", "Node").unwrap();
+        let (caps, mut kg) = setup();
+        let a = kg.create_entity(&caps, pid(1), "A", "Node").unwrap();
+        let b = kg.create_entity(&caps, pid(1), "B", "Node").unwrap();
+        let c = kg.create_entity(&caps, pid(1), "C", "Node").unwrap();
 
         kg.add_triple(
             &caps,
@@ -987,7 +963,7 @@ mod tests {
 
     #[test]
     fn test_entity_not_found() {
-        let (mut caps, mut kg) = setup();
+        let (caps, mut kg) = setup();
         let result = kg.add_triple(
             &caps,
             pid(1),
@@ -1000,15 +976,11 @@ mod tests {
 
     #[test]
     fn test_cross_process_isolation() {
-        let (mut caps, mut kg) = setup();
+        let (caps, mut kg) = setup();
         // pid(1) erstellt Alice
-        let alice = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
-            .unwrap();
+        let alice = kg.create_entity(&caps, pid(1), "Alice", "Person").unwrap();
         // pid(2) erstellt Bob
-        let bob = kg
-            .create_entity(&mut caps, pid(2), "Bob", "Person")
-            .unwrap();
+        let bob = kg.create_entity(&caps, pid(2), "Bob", "Person").unwrap();
 
         // pid(1) kann auf Alice schreiben, nicht auf Bob
         assert!(
@@ -1057,10 +1029,8 @@ mod tests {
 
     #[test]
     fn test_triple_count_tracking() {
-        let (mut caps, mut kg) = setup();
-        let alice = kg
-            .create_entity(&mut caps, pid(1), "Alice", "Person")
-            .unwrap();
+        let (caps, mut kg) = setup();
+        let alice = kg.create_entity(&caps, pid(1), "Alice", "Person").unwrap();
 
         kg.add_triple(
             &caps,

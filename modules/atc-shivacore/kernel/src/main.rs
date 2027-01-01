@@ -960,6 +960,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     // Belegt wird das ueber die Instanzadresse, nicht ueber eine Annahme.
     let installed = interrupts::install_authority(kernel_state.authority.clone());
     let boot_identity = kernel_state.authority.identity();
+    assert_eq!(
+        installed, boot_identity,
+        "live SyscallGate must share KernelState authority"
+    );
+    assert_eq!(
+        interrupts::authority_identity(),
+        Some(boot_identity),
+        "live SyscallGate authority identity mismatch"
+    );
     shivacore::security::record(
         "kernel",
         "authority.consolidate",
@@ -983,16 +992,29 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     {
         use shivacore::capability::{ResourceType, Rights};
         let probe = ats1000::Pid(0x0C0F);
-        let probe_cap =
-            kernel_state
-                .authority
-                .create(probe, ResourceType::Device, 0x77, Rights::READ);
+        let probe_cap = kernel_state
+            .authority
+            .create(probe, ResourceType::Device, 0x77, Rights::READ)
+            .expect("Authority-Crosscheck capability allocation failed");
         let seen_by_gate = interrupts::cap_count_for(probe);
         let granted_by_gate_authority =
             kernel_state
                 .authority
                 .check_any(probe, probe_cap.0, Rights::READ);
+        assert_eq!(
+            seen_by_gate, 1,
+            "live SyscallGate must observe shared capability"
+        );
+        assert!(
+            granted_by_gate_authority,
+            "shared authority must validate probe capability"
+        );
         kernel_state.authority.revoke(probe_cap);
+        assert_eq!(
+            kernel_state.authority.count_for(probe),
+            0,
+            "probe capability must be revoked"
+        );
         serial_println!(
             "ShivaCore: Authority-Crosscheck: cap={:?} ueber Prozess-Pfad angelegt, im Gate sichtbar={}, Rechte bestaetigt={}, nach Widerruf {}",
             probe_cap,

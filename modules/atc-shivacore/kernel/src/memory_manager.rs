@@ -23,7 +23,10 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ats1000::{MemRegion, MemoryManager, Pid};
-use crate::capability::{CapabilityTable, ResourceType, Rights};
+use alloc::sync::Arc;
+
+use crate::cap_authority::CapabilityAuthority;
+use crate::capability::{CapabilityError, ResourceType, Rights};
 
 // === Konstanten — synchronisiert mit allocator.rs === //
 // allocator.rs: HEAP_START = 0x4444_4444_0000, HEAP_SIZE = 100 * 1024
@@ -79,6 +82,12 @@ pub enum MemError {
     InvalidAlignment,
     /// Allokation waere zu gross fuer Kernel-Heap
     HeapOverflow,
+    /// Die Capability fuer eine neue Region konnte nicht angelegt werden.
+    Capability(CapabilityError),
+    /// Der Aufrufer hat eine andere Authority als die injizierte Instanz uebergeben.
+    AuthorityMismatch,
+    /// Der Region-ID-Zaehler ist erschoepft.
+    RegionIdExhausted,
 }
 
 /// Kernel Memory Manager — verwaltet Speicherregionen pro Prozess.
@@ -88,6 +97,8 @@ pub enum MemError {
 ///   1. Kernel-Heap (alloc/dealloc): fuer kleine, echte Allokationen
 ///   2. Userspace-Bump: fuer simulierte Prozess-Regionen
 pub struct KernelMemoryManager {
+    /// Einzige Capability-Authority fuer alle Pfade dieses MemoryManagers.
+    authority: Arc<CapabilityAuthority>,
     /// Naechste virtuelle Adresse fuer Userspace-Bump
     next_addr: AtomicU64,
     /// Alle aktiven Regionen: region_id -> AllocatedRegion
@@ -115,7 +126,13 @@ impl Default for KernelMemoryManager {
 impl KernelMemoryManager {
     /// Leerer Verwalter; Regionen beginnen bei Kennung 1, der Bump am Anfang des Bereichs.
     pub fn new() -> Self {
+        Self::with_authority(CapabilityAuthority::new_shared())
+    }
+
+    /// Erzeugt den MemoryManager mit der kernelweit gemeinsamen Authority.
+    pub fn with_authority(authority: Arc<CapabilityAuthority>) -> Self {
         Self {
+            authority,
             next_addr: AtomicU64::new(USERSPACE_BASE),
             regions: BTreeMap::new(),
             next_region_id: AtomicU64::new(1),
@@ -124,6 +141,11 @@ impl KernelMemoryManager {
             heap_allocations: BTreeMap::new(),
             heap_threshold: 4096, // <= 4KB -> Kernel-Heap, > 4KB -> Userspace
         }
+    }
+
+    /// Referenz auf die injizierte Authority; nur fuer Identitaetsnachweise und Adapter.
+    pub fn authority(&self) -> &Arc<CapabilityAuthority> {
+        &self.authority
     }
 
     /// Konfiguriert die Heap-Schwelle
@@ -140,7 +162,7 @@ impl KernelMemoryManager {
     ///   size > heap_threshold  -> Userspace-Bump (virtuelle Adress-Simulation)
     pub fn allocate(
         &mut self,
-        caps: &mut CapabilityTable,
+        caps: &CapabilityAuthority,
         pid: Pid,
         size: u64,
     ) -> Result<AllocatedRegion, MemError> {
@@ -148,7 +170,19 @@ impl KernelMemoryManager {
             return Err(MemError::InvalidAlignment);
         }
 
-        let region_id = self.next_region_id.fetch_add(1, Ordering::SeqCst);
+        if caps.identity() != self.authority.identity() {
+            return Err(MemError::AuthorityMismatch);
+        }
+        let new_total = self
+            .total_allocated
+            .checked_add(size)
+            .ok_or(MemError::OutOfMemory)?;
+        let region_id = self
+            .next_region_id
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+                next.checked_add(1)
+            })
+            .map_err(|_| MemError::RegionIdExhausted)?;
 
         let (addr, source) = if size <= self.heap_threshold {
             // Kernel-Heap: echte Allokation
@@ -166,15 +200,17 @@ impl KernelMemoryManager {
         } else {
             // Userspace-Bump
             let current = self.next_addr.load(Ordering::SeqCst);
-            if current + size > USERSPACE_BASE + USERSPACE_MAX {
+            let aligned_addr = current.checked_add(0xFFF).ok_or(MemError::OutOfMemory)? & !0xFFF;
+            let next_addr = aligned_addr
+                .checked_add(size)
+                .ok_or(MemError::OutOfMemory)?;
+            let userspace_end = USERSPACE_BASE
+                .checked_add(USERSPACE_MAX)
+                .ok_or(MemError::OutOfMemory)?;
+            if next_addr > userspace_end {
                 return Err(MemError::OutOfMemory);
             }
-
-            let addr = self.next_addr.fetch_add(size, Ordering::SeqCst);
-            let aligned_addr = (addr + 0xFFF) & !0xFFF;
-            if aligned_addr != addr {
-                self.next_addr.store(aligned_addr + size, Ordering::SeqCst);
-            }
+            self.next_addr.store(next_addr, Ordering::SeqCst);
             (aligned_addr, AllocSource::UserspaceBump)
         };
 
@@ -186,15 +222,26 @@ impl KernelMemoryManager {
             source,
         };
 
-        // Capability vergeben
-        caps.create(
+        // Capability vor dem Commit der Region vergeben. Bei Fehlern wird
+        // eine echte Heap-Allokation freigegeben; ein Bump-Allocator darf
+        // lediglich eine ungenutzte Adressluecke behalten.
+        if let Err(error) = self.authority.create(
             pid,
             ResourceType::Memory,
             region_id,
             Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
-        );
+        ) {
+            if source == AllocSource::KernelHeap
+                && let Some((_, layout)) = self.heap_allocations.remove(&region_id)
+            {
+                unsafe {
+                    dealloc(addr as *mut u8, layout);
+                }
+            }
+            return Err(MemError::Capability(error));
+        }
 
-        self.total_allocated += size;
+        self.total_allocated = new_total;
         if self.total_allocated > self.peak_allocated {
             self.peak_allocated = self.total_allocated;
         }
@@ -208,18 +255,24 @@ impl KernelMemoryManager {
     /// Bei Kernel-Heap-Regionen: echte dealloc.
     pub fn deallocate(
         &mut self,
-        caps: &mut CapabilityTable,
+        caps: &CapabilityAuthority,
         pid: Pid,
         region_id: u64,
     ) -> Result<(), MemError> {
-        // Existiert die Region?
+        if caps.identity() != self.authority.identity() {
+            return Err(MemError::AuthorityMismatch);
+        }
+
         let region = self
             .regions
             .get(&region_id)
             .ok_or(MemError::InvalidRegion)?;
 
         // Capability-Check
-        if !caps.check(pid, ResourceType::Memory, region_id, Rights::WRITE) {
+        if !self
+            .authority
+            .check(pid, ResourceType::Memory, region_id, Rights::WRITE)
+        {
             return Err(MemError::NoCapability);
         }
 
@@ -239,15 +292,8 @@ impl KernelMemoryManager {
         self.regions.remove(&region_id);
 
         // Capabilities widerrufen
-        let cap_ids: Vec<_> = caps
-            .list_for(pid)
-            .iter()
-            .filter(|c| c.resource_type == ResourceType::Memory && c.resource_id == region_id)
-            .map(|c| c.id)
-            .collect();
-        for cap_id in cap_ids {
-            caps.revoke(cap_id);
-        }
+        self.authority
+            .revoke_resource(ResourceType::Memory, region_id);
 
         Ok(())
     }
@@ -256,15 +302,21 @@ impl KernelMemoryManager {
     /// Prueft READ-Capability.
     pub fn read_check(
         &self,
-        caps: &CapabilityTable,
+        caps: &CapabilityAuthority,
         pid: Pid,
         region_id: u64,
     ) -> Result<AllocatedRegion, MemError> {
+        if caps.identity() != self.authority.identity() {
+            return Err(MemError::AuthorityMismatch);
+        }
         let region = self
             .regions
             .get(&region_id)
             .ok_or(MemError::InvalidRegion)?;
-        if !caps.check(pid, ResourceType::Memory, region_id, Rights::READ) {
+        if !self
+            .authority
+            .check(pid, ResourceType::Memory, region_id, Rights::READ)
+        {
             return Err(MemError::NoCapability);
         }
         Ok(*region)
@@ -274,15 +326,21 @@ impl KernelMemoryManager {
     /// Prueft WRITE-Capability.
     pub fn write_check(
         &self,
-        caps: &CapabilityTable,
+        caps: &CapabilityAuthority,
         pid: Pid,
         region_id: u64,
     ) -> Result<AllocatedRegion, MemError> {
+        if caps.identity() != self.authority.identity() {
+            return Err(MemError::AuthorityMismatch);
+        }
         let region = self
             .regions
             .get(&region_id)
             .ok_or(MemError::InvalidRegion)?;
-        if !caps.check(pid, ResourceType::Memory, region_id, Rights::WRITE) {
+        if !self
+            .authority
+            .check(pid, ResourceType::Memory, region_id, Rights::WRITE)
+        {
             return Err(MemError::NoCapability);
         }
         Ok(*region)
@@ -291,7 +349,7 @@ impl KernelMemoryManager {
     /// Mappt eine physikalische Adresse (mmap — simuliert).
     pub fn mmap(
         &mut self,
-        caps: &mut CapabilityTable,
+        caps: &CapabilityAuthority,
         pid: Pid,
         size: u64,
     ) -> Result<AllocatedRegion, MemError> {
@@ -370,23 +428,23 @@ pub struct MemStats {
 pub struct MemorySubsystem {
     /// Der eigentliche Regionsverwalter.
     pub manager: KernelMemoryManager,
-    /// Capability-Tabelle, gegen die Zugriffe geprueft werden.
-    pub caps: CapabilityTable,
+    /// Gemeinsame Capability-Authority fuer alle Speicherrechte.
+    pub authority: Arc<CapabilityAuthority>,
 }
 
 impl Default for MemorySubsystem {
     fn default() -> Self {
-        Self::new()
+        Self::new(CapabilityAuthority::new_shared())
     }
 }
 
 impl MemorySubsystem {
     /// Erzeugt ein neues Speicher-Subsystem.
     /// In Kernel-Mode: wird nach allocator::init_heap() aufgerufen.
-    pub fn new() -> Self {
+    pub fn new(authority: Arc<CapabilityAuthority>) -> Self {
         Self {
-            manager: KernelMemoryManager::new(),
-            caps: CapabilityTable::new(),
+            manager: KernelMemoryManager::with_authority(authority.clone()),
+            authority,
         }
     }
 
@@ -397,34 +455,34 @@ impl MemorySubsystem {
     /// # Safety (Kernel-Mode)
     /// Setzt voraus, dass Paging aktiv ist und der physische Speicher
     /// gemapped wurde (memory::init + allocator::init_heap).
-    pub fn init_kernel() -> Self {
+    pub fn init_kernel(authority: Arc<CapabilityAuthority>) -> Self {
         // In echter Kernel-Mode:
         //   1. memory::init(physical_memory_offset)  -> OffsetPageTable
         //   2. allocator::init_heap(mapper, frame_alloc)  -> Heap bereit
-        //   3. MemorySubsystem::new()  -> Prozess-Regionen + Caps
+        //   3. MemorySubsystem::new(CapabilityAuthority::new_shared())  -> Prozess-Regionen + Caps
         //
         // In Test-Mode: Heap ist bereits durch Rust std aktiv.
-        Self::new()
+        Self::new(authority)
     }
 
     /// Allokiert Speicher fuer einen Prozess
     pub fn allocate(&mut self, pid: Pid, size: u64) -> Result<AllocatedRegion, MemError> {
-        self.manager.allocate(&mut self.caps, pid, size)
+        self.manager.allocate(&self.authority, pid, size)
     }
 
     /// Gibt Speicher frei
     pub fn deallocate(&mut self, pid: Pid, region_id: u64) -> Result<(), MemError> {
-        self.manager.deallocate(&mut self.caps, pid, region_id)
+        self.manager.deallocate(&self.authority, pid, region_id)
     }
 
     /// Prueft Lesezugriff
     pub fn read_check(&self, pid: Pid, region_id: u64) -> Result<AllocatedRegion, MemError> {
-        self.manager.read_check(&self.caps, pid, region_id)
+        self.manager.read_check(&self.authority, pid, region_id)
     }
 
     /// Prueft Schreibzugriff
     pub fn write_check(&self, pid: Pid, region_id: u64) -> Result<AllocatedRegion, MemError> {
-        self.manager.write_check(&self.caps, pid, region_id)
+        self.manager.write_check(&self.authority, pid, region_id)
     }
 
     /// Statistik
@@ -445,10 +503,14 @@ impl MemoryManager for KernelMemoryManager {
         if size == 0 {
             return None;
         }
+        let new_total = self.total_allocated.checked_add(size)?;
+        let region_id = self
+            .next_region_id
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+                next.checked_add(1)
+            })
+            .ok()?;
 
-        let region_id = self.next_region_id.fetch_add(1, Ordering::SeqCst);
-
-        // Route nach Groesse
         let (addr, source) = if size <= self.heap_threshold {
             let layout = Layout::from_size_align(size as usize, 4096).ok()?;
             let ptr = unsafe { alloc(layout) };
@@ -460,16 +522,40 @@ impl MemoryManager for KernelMemoryManager {
             (ptr as u64, AllocSource::KernelHeap)
         } else {
             let current = self.next_addr.load(Ordering::SeqCst);
-            if current + size > USERSPACE_BASE + USERSPACE_MAX {
+            let end = current.checked_add(size)?;
+            if end > USERSPACE_BASE.checked_add(USERSPACE_MAX)? {
                 return None;
             }
-            let addr = self.next_addr.fetch_add(size, Ordering::SeqCst);
-            let aligned = (addr + 0xFFF) & !0xFFF;
-            if aligned != addr {
-                self.next_addr.store(aligned + size, Ordering::SeqCst);
+            let aligned = current.checked_add(0xFFF)? & !0xFFF;
+            let next = aligned.checked_add(size)?;
+            if next > USERSPACE_BASE.checked_add(USERSPACE_MAX)? {
+                return None;
             }
+            self.next_addr.store(next, Ordering::SeqCst);
             (aligned, AllocSource::UserspaceBump)
         };
+
+        // Auch der ats1000-Adapter muss vor dem Region-Commit eine Capability
+        // vergeben. Bei Fehlern wird eine echte Heap-Allokation zurueckgerollt.
+        if self
+            .authority
+            .create(
+                pid,
+                ResourceType::Memory,
+                region_id,
+                Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
+            )
+            .is_err()
+        {
+            if source == AllocSource::KernelHeap
+                && let Some((_, layout)) = self.heap_allocations.remove(&region_id)
+            {
+                unsafe {
+                    dealloc(addr as *mut u8, layout);
+                }
+            }
+            return None;
+        }
 
         let region = AllocatedRegion {
             addr,
@@ -478,10 +564,8 @@ impl MemoryManager for KernelMemoryManager {
             region_id,
             source,
         };
-        self.total_allocated += size;
-        if self.total_allocated > self.peak_allocated {
-            self.peak_allocated = self.total_allocated;
-        }
+        self.total_allocated = new_total;
+        self.peak_allocated = self.peak_allocated.max(self.total_allocated);
         self.regions.insert(region_id, region);
         Some(MemRegion { addr, size, pid })
     }
@@ -492,32 +576,34 @@ impl MemoryManager for KernelMemoryManager {
             .iter()
             .find(|(_, r)| r.addr == region.addr && r.owner_pid == region.pid)
             .map(|(id, _)| *id);
+        let Some(id) = region_id else { return false };
 
-        let id = match region_id {
-            Some(id) => id,
-            None => return false,
+        let Some(existing) = self.regions.get(&id).copied() else {
+            return false;
         };
-
-        // Heap- dealloc
-        if let Some(r) = self.regions.get(&id)
-            && r.source == AllocSource::KernelHeap
-            && let Some((_, layout)) = self.heap_allocations.remove(&id)
+        if !self
+            .authority
+            .check(region.pid, ResourceType::Memory, id, Rights::WRITE)
         {
-            let ptr = r.addr as *mut u8;
-            unsafe {
-                dealloc(ptr, layout);
-            }
+            return false;
         }
 
-        let size = self.regions.get(&id).map(|r| r.size).unwrap_or(0);
-        self.total_allocated -= size;
+        if existing.source == AllocSource::KernelHeap
+            && let Some((_, layout)) = self.heap_allocations.remove(&id)
+        {
+            unsafe {
+                dealloc(existing.addr as *mut u8, layout);
+            }
+        }
+        self.total_allocated = self.total_allocated.saturating_sub(existing.size);
         self.regions.remove(&id);
+        self.authority.revoke_resource(ResourceType::Memory, id);
         true
     }
 
     fn mmap(&mut self, addr: u64, size: u64) -> Option<MemRegion> {
-        let _ = addr; // Hint wird ignoriert (Bump-Allocator)
-        self.alloc(size, Pid(0)) // PID 0 = Kernel
+        let _ = addr;
+        self.alloc(size, Pid(0))
     }
 }
 
@@ -577,8 +663,8 @@ mod tests {
     #[test]
     fn test_allocate_kernel_heap() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
-        let r = mm.allocate(&mut caps, pid(1), 256).unwrap(); // <= 4096 -> Kernel-Heap
+        let caps = mm.authority().clone();
+        let r = mm.allocate(&caps, pid(1), 256).unwrap(); // <= 4096 -> Kernel-Heap
         assert_eq!(r.size, 256);
         assert_eq!(r.source, AllocSource::KernelHeap);
         assert!(r.addr != 0); // Adresse ist nicht 0
@@ -587,8 +673,8 @@ mod tests {
     #[test]
     fn test_allocate_userspace_bump() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
-        let r = mm.allocate(&mut caps, pid(1), 8192).unwrap(); // > 4096 -> Userspace
+        let caps = mm.authority().clone();
+        let r = mm.allocate(&caps, pid(1), 8192).unwrap(); // > 4096 -> Userspace
         assert_eq!(r.source, AllocSource::UserspaceBump);
         assert!(r.addr >= USERSPACE_BASE);
     }
@@ -596,8 +682,8 @@ mod tests {
     #[test]
     fn test_allocate_creates_capability() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
-        let r = mm.allocate(&mut caps, pid(1), 4096).unwrap();
+        let caps = mm.authority().clone();
+        let r = mm.allocate(&caps, pid(1), 4096).unwrap();
         assert!(caps.check(pid(1), ResourceType::Memory, r.region_id, Rights::READ));
         assert!(caps.check(pid(1), ResourceType::Memory, r.region_id, Rights::WRITE));
         assert!(caps.check(pid(1), ResourceType::Memory, r.region_id, Rights::EXEC));
@@ -606,11 +692,11 @@ mod tests {
     #[test]
     fn test_deallocate_kernel_heap() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
-        let r = mm.allocate(&mut caps, pid(1), 512).unwrap();
+        let caps = mm.authority().clone();
+        let r = mm.allocate(&caps, pid(1), 512).unwrap();
         assert_eq!(r.source, AllocSource::KernelHeap);
 
-        mm.deallocate(&mut caps, pid(1), r.region_id).unwrap();
+        mm.deallocate(&caps, pid(1), r.region_id).unwrap();
 
         // Cap widerrufen
         assert!(!caps.check(pid(1), ResourceType::Memory, r.region_id, Rights::WRITE));
@@ -621,21 +707,21 @@ mod tests {
     #[test]
     fn test_deallocate_userspace() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
-        let r = mm.allocate(&mut caps, pid(1), 8192).unwrap();
+        let caps = mm.authority().clone();
+        let r = mm.allocate(&caps, pid(1), 8192).unwrap();
         assert_eq!(r.source, AllocSource::UserspaceBump);
 
-        mm.deallocate(&mut caps, pid(1), r.region_id).unwrap();
+        mm.deallocate(&caps, pid(1), r.region_id).unwrap();
         assert_eq!(mm.region_count(), 0);
     }
 
     #[test]
     fn test_deallocate_without_cap_rejected() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
-        let r = mm.allocate(&mut caps, pid(1), 4096).unwrap();
+        let caps = mm.authority().clone();
+        let r = mm.allocate(&caps, pid(1), 4096).unwrap();
         assert_eq!(
-            mm.deallocate(&mut caps, pid(2), r.region_id),
+            mm.deallocate(&caps, pid(2), r.region_id),
             Err(MemError::NoCapability)
         );
     }
@@ -643,9 +729,9 @@ mod tests {
     #[test]
     fn test_deallocate_invalid_region() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let caps = mm.authority().clone();
         assert_eq!(
-            mm.deallocate(&mut caps, pid(1), 999),
+            mm.deallocate(&caps, pid(1), 999),
             Err(MemError::InvalidRegion)
         );
     }
@@ -653,11 +739,11 @@ mod tests {
     #[test]
     fn test_multiple_allocations_unique() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let caps = mm.authority().clone();
 
-        let r1 = mm.allocate(&mut caps, pid(1), 4096).unwrap();
-        let r2 = mm.allocate(&mut caps, pid(1), 4096).unwrap();
-        let r3 = mm.allocate(&mut caps, pid(2), 4096).unwrap();
+        let r1 = mm.allocate(&caps, pid(1), 4096).unwrap();
+        let r2 = mm.allocate(&caps, pid(1), 4096).unwrap();
+        let r3 = mm.allocate(&caps, pid(2), 4096).unwrap();
 
         assert_ne!(r1.addr, r2.addr);
         assert_ne!(r2.addr, r3.addr);
@@ -666,8 +752,8 @@ mod tests {
     #[test]
     fn test_read_check_without_cap_rejected() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
-        let r = mm.allocate(&mut caps, pid(1), 4096).unwrap();
+        let caps = mm.authority().clone();
+        let r = mm.allocate(&caps, pid(1), 4096).unwrap();
 
         assert!(mm.read_check(&caps, pid(1), r.region_id).is_ok());
         assert_eq!(
@@ -679,8 +765,8 @@ mod tests {
     #[test]
     fn test_write_check_without_cap_rejected() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
-        let r = mm.allocate(&mut caps, pid(1), 2048).unwrap();
+        let caps = mm.authority().clone();
+        let r = mm.allocate(&caps, pid(1), 2048).unwrap();
 
         assert!(mm.write_check(&caps, pid(1), r.region_id).is_ok());
         assert_eq!(
@@ -692,11 +778,11 @@ mod tests {
     #[test]
     fn test_stats_tracking() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let caps = mm.authority().clone();
 
-        mm.allocate(&mut caps, pid(1), 4096).unwrap();
-        mm.allocate(&mut caps, pid(1), 8192).unwrap();
-        mm.allocate(&mut caps, pid(2), 4096).unwrap();
+        mm.allocate(&caps, pid(1), 4096).unwrap();
+        mm.allocate(&caps, pid(1), 8192).unwrap();
+        mm.allocate(&caps, pid(2), 4096).unwrap();
 
         let s = mm.stats();
         assert_eq!(s.total_allocated, 16384);
@@ -708,13 +794,13 @@ mod tests {
     #[test]
     fn test_stats_peak_after_free() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let caps = mm.authority().clone();
 
-        let r = mm.allocate(&mut caps, pid(1), 8192).unwrap();
+        let r = mm.allocate(&caps, pid(1), 8192).unwrap();
         let s1 = mm.stats();
         assert_eq!(s1.peak_allocated, 8192);
 
-        mm.deallocate(&mut caps, pid(1), r.region_id).unwrap();
+        mm.deallocate(&caps, pid(1), r.region_id).unwrap();
         let s2 = mm.stats();
         assert_eq!(s2.total_allocated, 0);
         assert_eq!(s2.peak_allocated, 8192);
@@ -723,22 +809,65 @@ mod tests {
     #[test]
     fn test_regions_for_pid() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let caps = mm.authority().clone();
 
-        mm.allocate(&mut caps, pid(1), 4096).unwrap();
-        mm.allocate(&mut caps, pid(1), 8192).unwrap();
-        mm.allocate(&mut caps, pid(2), 4096).unwrap();
+        mm.allocate(&caps, pid(1), 4096).unwrap();
+        mm.allocate(&caps, pid(1), 8192).unwrap();
+        mm.allocate(&caps, pid(2), 4096).unwrap();
 
         assert_eq!(mm.regions_for(pid(1)).len(), 2);
         assert_eq!(mm.regions_for(pid(2)).len(), 1);
     }
 
     #[test]
+    fn test_manager_rejects_foreign_authority() {
+        let mut mm = KernelMemoryManager::new();
+        let foreign = CapabilityAuthority::new_shared();
+        assert_eq!(
+            mm.allocate(&foreign, pid(1), 128),
+            Err(MemError::AuthorityMismatch),
+        );
+        assert_eq!(mm.region_count(), 0);
+        assert_eq!(foreign.count(), 0);
+    }
+
+    #[test]
+    fn read_and_write_reject_a_foreign_authority() {
+        let mut mm = KernelMemoryManager::new();
+        let authority = mm.authority().clone();
+        let foreign = CapabilityAuthority::new_shared();
+        let region = mm.allocate(&authority, pid(31), 128).unwrap();
+
+        assert_eq!(
+            mm.read_check(&foreign, pid(31), region.region_id),
+            Err(MemError::AuthorityMismatch)
+        );
+        assert_eq!(
+            mm.write_check(&foreign, pid(31), region.region_id),
+            Err(MemError::AuthorityMismatch)
+        );
+        assert_eq!(
+            mm.deallocate(&foreign, pid(31), region.region_id),
+            Err(MemError::AuthorityMismatch)
+        );
+        assert_eq!(
+            mm.region_count(),
+            1,
+            "denied operations must not mutate regions"
+        );
+        assert_eq!(
+            authority.count_for(pid(31)),
+            1,
+            "the owner capability must remain live"
+        );
+    }
+
+    #[test]
     fn test_zero_size_rejected() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let caps = mm.authority().clone();
         assert_eq!(
-            mm.allocate(&mut caps, pid(1), 0),
+            mm.allocate(&caps, pid(1), 0),
             Err(MemError::InvalidAlignment)
         );
     }
@@ -750,7 +879,16 @@ mod tests {
         let mut mm = KernelMemoryManager::new();
         let r = mm.alloc(256, pid(1)).unwrap();
         assert_eq!(r.size, 256);
+        let region_id = mm.regions_for(pid(1))[0].region_id;
+        assert!(
+            mm.authority()
+                .check(pid(1), ResourceType::Memory, region_id, Rights::WRITE,)
+        );
         assert!(mm.free(r));
+        assert!(
+            !mm.authority()
+                .check(pid(1), ResourceType::Memory, region_id, Rights::WRITE,)
+        );
         assert!(!mm.free(r)); // Double-free
     }
 
@@ -773,10 +911,10 @@ mod tests {
     #[test]
     fn test_heap_allocation_is_real() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let caps = mm.authority().clone();
 
         // Kleine Allokation -> Kernel-Heap (echte alloc::alloc)
-        let r = mm.allocate(&mut caps, pid(1), 128).unwrap();
+        let r = mm.allocate(&caps, pid(1), 128).unwrap();
         assert_eq!(r.source, AllocSource::KernelHeap);
 
         // Adresse sollte im echten Heap-Bereich liegen (nicht Userspace)
@@ -786,24 +924,24 @@ mod tests {
     #[test]
     fn test_heap_threshold_routing() {
         let mut mm = KernelMemoryManager::new().with_heap_threshold(2048);
-        let mut caps = CapabilityTable::new();
+        let caps = mm.authority().clone();
 
-        let r1 = mm.allocate(&mut caps, pid(1), 2048).unwrap();
+        let r1 = mm.allocate(&caps, pid(1), 2048).unwrap();
         assert_eq!(r1.source, AllocSource::KernelHeap); // <= 2048
 
-        let r2 = mm.allocate(&mut caps, pid(1), 2049).unwrap();
+        let r2 = mm.allocate(&caps, pid(1), 2049).unwrap();
         assert_eq!(r2.source, AllocSource::UserspaceBump); // > 2048
     }
 
     #[test]
     fn test_heap_dealloc_frees_memory() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let caps = mm.authority().clone();
 
         // Allokiere + deallokiere mehrfach — sollte nicht OOM gehen
         for _ in 0..100 {
-            let r = mm.allocate(&mut caps, pid(1), 256).unwrap();
-            mm.deallocate(&mut caps, pid(1), r.region_id).unwrap();
+            let r = mm.allocate(&caps, pid(1), 256).unwrap();
+            mm.deallocate(&caps, pid(1), r.region_id).unwrap();
         }
 
         let s = mm.stats();
@@ -814,20 +952,20 @@ mod tests {
     #[test]
     fn test_mixed_heap_and_userspace() {
         let mut mm = KernelMemoryManager::new();
-        let mut caps = CapabilityTable::new();
+        let caps = mm.authority().clone();
 
-        let heap_r = mm.allocate(&mut caps, pid(1), 1024).unwrap(); // Heap
-        let user_r = mm.allocate(&mut caps, pid(1), 65536).unwrap(); // Userspace
-        let heap_r2 = mm.allocate(&mut caps, pid(2), 2048).unwrap(); // Heap
+        let heap_r = mm.allocate(&caps, pid(1), 1024).unwrap(); // Heap
+        let user_r = mm.allocate(&caps, pid(1), 65536).unwrap(); // Userspace
+        let heap_r2 = mm.allocate(&caps, pid(2), 2048).unwrap(); // Heap
 
         assert_eq!(heap_r.source, AllocSource::KernelHeap);
         assert_eq!(user_r.source, AllocSource::UserspaceBump);
         assert_eq!(heap_r2.source, AllocSource::KernelHeap);
 
         // Alle freigeben
-        mm.deallocate(&mut caps, pid(1), heap_r.region_id).unwrap();
-        mm.deallocate(&mut caps, pid(1), user_r.region_id).unwrap();
-        mm.deallocate(&mut caps, pid(2), heap_r2.region_id).unwrap();
+        mm.deallocate(&caps, pid(1), heap_r.region_id).unwrap();
+        mm.deallocate(&caps, pid(1), user_r.region_id).unwrap();
+        mm.deallocate(&caps, pid(2), heap_r2.region_id).unwrap();
 
         assert_eq!(mm.region_count(), 0);
     }
@@ -880,7 +1018,7 @@ mod tests {
 
     #[test]
     fn test_subsystem_init() {
-        let ms = MemorySubsystem::new();
+        let ms = MemorySubsystem::new(CapabilityAuthority::new_shared());
         let s = ms.stats();
         assert_eq!(s.total_allocated, 0);
         assert_eq!(s.active_regions, 0);
@@ -888,7 +1026,7 @@ mod tests {
 
     #[test]
     fn test_subsystem_allocate_deallocate() {
-        let mut ms = MemorySubsystem::new();
+        let mut ms = MemorySubsystem::new(CapabilityAuthority::new_shared());
         let r = ms.allocate(pid(1), 1024).unwrap();
         assert_eq!(r.source, AllocSource::KernelHeap);
         assert_eq!(ms.stats().active_regions, 1);
@@ -898,7 +1036,7 @@ mod tests {
 
     #[test]
     fn test_subsystem_multiple_processes() {
-        let mut ms = MemorySubsystem::new();
+        let mut ms = MemorySubsystem::new(CapabilityAuthority::new_shared());
 
         ms.allocate(pid(1), 1024).unwrap();
         ms.allocate(pid(1), 2048).unwrap();
@@ -913,7 +1051,7 @@ mod tests {
 
     #[test]
     fn test_subsystem_isolation() {
-        let mut ms = MemorySubsystem::new();
+        let mut ms = MemorySubsystem::new(CapabilityAuthority::new_shared());
         let r1 = ms.allocate(pid(1), 1024).unwrap();
 
         // pid(2) kann nicht auf pid(1)s Region zugreifen

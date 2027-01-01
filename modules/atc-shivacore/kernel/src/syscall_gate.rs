@@ -11,11 +11,10 @@
 //! testbar bleibt — die Bin haelt nur eine `Mutex<Option<SyscallGate>>`.
 
 use alloc::sync::Arc;
-use spin::MutexGuard;
 
 use crate::ats1000::Pid;
 use crate::cap_authority::CapabilityAuthority;
-use crate::capability::{CapId, CapabilityTable, ResourceType, Rights};
+use crate::capability::{CapId, ResourceType, Rights};
 use crate::input_queue::InputQueue;
 use crate::security::{AuditResult, record, set_audit_clock};
 use crate::syscall::{SyscallDispatcher, SyscallRequest, SyscallResponse};
@@ -56,15 +55,18 @@ impl SyscallGate {
         &self.authority
     }
 
+    /// Stable identity of the shared kernel authority used by this gate.
+    pub fn authority_identity(&self) -> usize {
+        self.authority.identity()
+    }
+
     /// Ein Syscall vom Userspace: Dispatch inkl. Capability-Pruefung.
     pub fn handle(&mut self, pid: Pid, request: SyscallRequest) -> SyscallResponse {
         // Der Takt, mit dem Audit-Eintraege versehen werden, kommt aus der
         // einzigen Zeitquelle des Kernels (Timer-Ticks).
         set_audit_clock(self.dispatcher.ticks());
         let syscall_id = request.syscall_id;
-        let response = self
-            .dispatcher
-            .dispatch(pid, request, &mut self.authority.lock());
+        let response = self.dispatcher.dispatch(pid, request, &self.authority);
         // Autorisierungsfehler sind sicherheitsrelevant: ein Prozess hat ein
         // Recht beansprucht, das ihm nicht gehoert.
         if matches!(
@@ -84,15 +86,21 @@ impl SyscallGate {
     /// Gibt einem Prozess das Leserecht auf einen Kanal. Fuer den
     /// Kernel-Eingabekanal ist das der einzige Weg, an Tastenereignisse zu
     /// kommen; ohne Cap beantwortet der Syscall nur "kein Transport".
-    pub fn grant_channel_read(&mut self, pid: Pid, channel: u64) -> CapId {
-        // P1-3D: Wer ein Kanalrecht bekommt, wird Teilnehmer des Kanals. Ohne
-        // diesen Schritt wuerde die Registry beim Exit eines Rechteinhabers
-        // nichts von ihm wissen und der Kanal nie durch den letzten Teilnehmer
-        // sterben.
-        crate::ipc_lifecycle::CHANNELS.lock().attach(channel, pid);
-        // Audit kommt aus der Authority, damit es genau eine Aufzeichnung gibt.
-        self.authority
-            .create(pid, ResourceType::IpcChannel, channel, Rights::READ)
+    pub fn grant_channel_read(
+        &mut self,
+        pid: Pid,
+        channel: u64,
+    ) -> Result<CapId, crate::capability::CapabilityError> {
+        // Capability zuerst vergeben. Schlaegt die Registry-Anbindung fehl,
+        // wird das Recht widerrufen, damit kein verwaistes Cap verbleibt.
+        let cap = self
+            .authority
+            .create(pid, ResourceType::IpcChannel, channel, Rights::READ)?;
+        if !crate::ipc_lifecycle::CHANNELS.lock().attach(channel, pid) {
+            self.authority.revoke(cap);
+            return Err(crate::capability::CapabilityError::NotFound);
+        }
+        Ok(cap)
     }
 
     /// Widerruft alle Capabilities eines Prozesses am Gate.
@@ -113,16 +121,6 @@ impl SyscallGate {
     /// Anzahl der bisher verarbeiteten Timer-Ticks.
     pub fn ticks(&self) -> u64 {
         self.dispatcher.ticks()
-    }
-
-    /// Sperrt die zentrale Capability-Tabelle und gibt sie heraus.
-    pub fn capabilities(&self) -> MutexGuard<'_, CapabilityTable> {
-        self.authority.lock()
-    }
-
-    /// Nimmt dieselbe Sperre wie `capabilities`; der Name sagt nur, dass der Aufrufer schreiben will, zusaetzliche Rechte gibt er nicht.
-    pub fn capabilities_mut(&self) -> MutexGuard<'_, CapabilityTable> {
-        self.authority.lock()
     }
 }
 
@@ -149,6 +147,25 @@ mod tests {
     }
 
     #[test]
+    fn gate_uses_the_injected_kernel_authority_without_creating_a_second_table() {
+        let authority = CapabilityAuthority::new_shared();
+        let mut gate = SyscallGate::with_authority(authority.clone());
+        let cap = authority
+            .create(pid(21), ResourceType::IpcChannel, 0xA11, Rights::WRITE)
+            .expect("shared authority capability");
+        assert_eq!(gate.authority_identity(), authority.identity());
+        assert!(Arc::ptr_eq(gate.authority(), &authority));
+        assert_eq!(gate.cap_count_for(pid(21)), 1);
+        assert!(authority.check_handle(
+            pid(21),
+            cap,
+            ResourceType::IpcChannel,
+            0xA11,
+            Rights::WRITE
+        ));
+    }
+
+    #[test]
     fn gate_dispatches_yield_for_any_pid() {
         let mut gate = SyscallGate::new();
         let r = gate.handle(pid(7), request(Syscall::Yield));
@@ -160,9 +177,10 @@ mod tests {
         let _kanal = crate::ipc_lifecycle::CHANNELS_TEST_LOCK.lock();
         crate::ipc_lifecycle::reset_channels_for_tests();
         let mut gate = SyscallGate::new();
-        let cap =
-            gate.capabilities_mut()
-                .create(pid(1), ResourceType::IpcChannel, 5, Rights::WRITE);
+        let cap = gate
+            .authority()
+            .create(pid(1), ResourceType::IpcChannel, 5, Rights::WRITE)
+            .expect("test capability creation");
         // Der Kanal muss in der Registry existieren: das Recht oeffnet ihn nicht.
         crate::ipc_lifecycle::CHANNELS.lock().open(5, pid(1));
         let req = SyscallRequest {
@@ -180,15 +198,16 @@ mod tests {
     #[test]
     fn gate_close_revokes_through_the_table() {
         let mut gate = SyscallGate::new();
-        let cap =
-            gate.capabilities_mut()
-                .create(pid(1), ResourceType::Memory, 0x1000, Rights::READ);
+        let cap = gate
+            .authority()
+            .create(pid(1), ResourceType::Memory, 0x1000, Rights::READ)
+            .expect("test capability creation");
         let req = SyscallRequest {
             capability: Some(CapabilityHandle(cap.0)),
             ..request(Syscall::HandleClose)
         };
         assert_eq!(gate.handle(pid(1), req).value, 1);
-        assert_eq!(gate.capabilities().count(), 0);
+        assert_eq!(gate.cap_count_for(pid(1)), 0);
     }
 
     #[test]
@@ -220,29 +239,29 @@ mod tests {
         crate::ipc_lifecycle::reset_channels_for_tests();
         let mut gate = SyscallGate::new();
         let before = crate::security::recorded_events();
-        let cap = gate.grant_channel_read(pid(11), 0x1234);
-        assert!(crate::security::recorded_events() > before);
+        let result = gate.grant_channel_read(pid(11), 0x1234);
+        assert_eq!(
+            result,
+            Err(crate::capability::CapabilityError::NotFound),
+            "missing channel must reject and roll back the capability"
+        );
         let revoked = gate.revoke_all_for(pid(11));
-        assert_eq!(revoked, 1);
+        assert_eq!(revoked, 0, "rolled-back capability must not remain");
         assert!(crate::security::recorded_events() >= before + 2);
         let entries = crate::security::KERNEL_AUDIT.entries();
         let actions: alloc::vec::Vec<&str> = entries.iter().map(|e| e.action.as_str()).collect();
         assert!(actions.contains(&"capability.create"));
-        assert!(actions.contains(&"capability.revoke_all"));
+        assert!(actions.contains(&"capability.revoke"));
         assert!(crate::security::audit_chain_intact());
-        assert!(
-            entries
-                .iter()
-                .any(|e| e.resource.contains(&alloc::format!("{:?}", cap)))
-        );
     }
 
     #[test]
     fn gate_records_authorization_denials() {
         let mut gate = SyscallGate::new();
-        let cap =
-            gate.capabilities_mut()
-                .create(pid(12), ResourceType::IpcChannel, 3, Rights::READ);
+        let cap = gate
+            .authority()
+            .create(pid(12), ResourceType::IpcChannel, 3, Rights::READ)
+            .expect("test capability creation");
         let req = SyscallRequest {
             capability: Some(CapabilityHandle(cap.0)),
             arg0: 3,

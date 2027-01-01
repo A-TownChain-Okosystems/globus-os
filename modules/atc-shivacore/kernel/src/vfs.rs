@@ -241,6 +241,11 @@ impl Vfs {
         vfs
     }
 
+    /// Identitaet der injizierten Capability-Authority fuer Kernel-Integrationsnachweise.
+    pub fn authority_identity(&self) -> usize {
+        self.caps.identity()
+    }
+
     // ── Pfad-Auflösung ─────────────────────────────────────────────────────
 
     fn resolve(&self, path: &str) -> Option<u64> {
@@ -268,12 +273,19 @@ impl Vfs {
     // ── Capability-Check ───────────────────────────────────────────────────
 
     fn check_cap(&self, pid: u64, cap_handle: u64, required: Rights) -> bool {
-        let table = self.caps.lock();
-        if let Some(cap) = table.get(crate::capability::CapId(cap_handle)) {
-            cap.owner == crate::ats1000::Pid(pid as u32) && cap.rights.has(required)
-        } else {
-            false
-        }
+        // Reject truncation: a u64 PID must never alias a live u32 PID.
+        let Ok(pid32) = u32::try_from(pid) else {
+            return false;
+        };
+        // A handle is valid only for this process, this filesystem resource,
+        // and the requested rights. A matching rights bitset alone is not enough.
+        self.caps.check_handle(
+            crate::ats1000::Pid(pid32),
+            crate::capability::CapId(cap_handle),
+            crate::capability::ResourceType::FileSystem,
+            1,
+            required,
+        )
     }
 
     // ── Verzeichnis-Operationen ────────────────────────────────────────────
@@ -475,6 +487,9 @@ impl Vfs {
         }
 
         let handle = self.handles.get(&fd).ok_or(VfsError::BadFileDescriptor)?;
+        if handle.pid != _pid || handle.cap_handle != cap_handle {
+            return Err(VfsError::PermissionDenied);
+        }
         if !handle.mode.allows_read() {
             return Err(VfsError::InvalidMode);
         }
@@ -506,6 +521,9 @@ impl Vfs {
         }
 
         let handle = self.handles.get(&fd).ok_or(VfsError::BadFileDescriptor)?;
+        if handle.pid != _pid || handle.cap_handle != cap_handle {
+            return Err(VfsError::PermissionDenied);
+        }
         if !handle.mode.allows_write() {
             return Err(VfsError::InvalidMode);
         }
@@ -526,15 +544,37 @@ impl Vfs {
     }
 
     /// Gibt die Kennung frei.
-    pub fn close(&mut self, fd: u64) -> Result<(), VfsError> {
-        self.handles
-            .remove(&fd)
-            .ok_or(VfsError::BadFileDescriptor)?;
+    pub fn close(&mut self, fd: u64, pid: u64) -> Result<(), VfsError> {
+        let handle = self.handles.get(&fd).ok_or(VfsError::BadFileDescriptor)?;
+        if handle.pid != pid {
+            return Err(VfsError::PermissionDenied);
+        }
+        self.handles.remove(&fd);
         Ok(())
     }
 
     /// Setzt die Position absolut; es gibt keine Basisangabe und keine Pruefung gegen die Dateigroesse.
-    pub fn seek(&mut self, fd: u64, offset: u64) -> Result<u64, VfsError> {
+    pub fn seek(
+        &mut self,
+        fd: u64,
+        offset: u64,
+        pid: u64,
+        cap_handle: u64,
+    ) -> Result<u64, VfsError> {
+        let handle = self.handles.get(&fd).ok_or(VfsError::BadFileDescriptor)?;
+        if handle.pid != pid || handle.cap_handle != cap_handle {
+            return Err(VfsError::PermissionDenied);
+        }
+        let required = if handle.mode.allows_read() && handle.mode.allows_write() {
+            Rights::READ | Rights::WRITE
+        } else if handle.mode.allows_read() {
+            Rights::READ
+        } else {
+            Rights::WRITE
+        };
+        if !self.check_cap(pid, cap_handle, required) {
+            return Err(VfsError::PermissionDenied);
+        }
         let handle = self
             .handles
             .get_mut(&fd)
@@ -744,32 +784,90 @@ mod tests {
     fn setup_vfs() -> Vfs {
         let caps = CapabilityAuthority::new_shared();
         // Grant full rights to process 1
-        {
-            let mut table = caps.lock();
-            let cap = table
-                .create(
-                    Pid(1),
-                    ResourceType::FileSystem,
-                    1,
-                    Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
-                )
-                .0;
-            // cap handle = 1 (first cap)
-        }
-        // We need the cap handle. Let's use a simpler approach:
-        // Create caps manually with known handle
+        let _cap = caps
+            .create(
+                Pid(1),
+                ResourceType::FileSystem,
+                1,
+                Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
+            )
+            .expect("test capability creation");
         Vfs::new(caps)
     }
 
     fn grant_full_caps(caps: &Arc<CapabilityAuthority>, pid: u64) -> u64 {
-        let mut table = caps.lock();
-        let cap_id = table.create(
+        caps.create(
             Pid(pid as u32),
             ResourceType::FileSystem,
             1,
             Rights::READ | Rights::WRITE | Rights::EXEC | Rights::DELEGATE,
+        )
+        .expect("test capability creation")
+        .0
+    }
+
+    #[test]
+    fn file_descriptor_close_and_seek_are_owner_bound() {
+        let authority = CapabilityAuthority::new_shared();
+        let mut vfs = Vfs::new(authority.clone());
+        let owner_cap = grant_full_caps(&authority, 1);
+        let other_cap = grant_full_caps(&authority, 2);
+        vfs.create_file("/owned.txt", 1, owner_cap).unwrap();
+        let fd = vfs
+            .open("/owned.txt", OpenMode::Read, 1, owner_cap)
+            .unwrap();
+
+        assert_eq!(
+            vfs.seek(fd, 4, 2, other_cap),
+            Err(VfsError::PermissionDenied)
         );
-        cap_id.0
+        assert_eq!(vfs.close(fd, 2), Err(VfsError::PermissionDenied));
+        assert_eq!(vfs.seek(fd, 4, 1, owner_cap), Ok(4));
+        assert_eq!(vfs.close(fd, 1), Ok(()));
+        assert_eq!(vfs.close(fd, 1), Err(VfsError::BadFileDescriptor));
+    }
+
+    #[test]
+    fn capability_must_match_filesystem_resource() {
+        let authority = CapabilityAuthority::new_shared();
+        let vfs = Vfs::new(authority.clone());
+        let wrong_resource = authority
+            .create(
+                Pid(1),
+                ResourceType::Memory,
+                1,
+                Rights::READ | Rights::WRITE,
+            )
+            .expect("test capability creation");
+        assert!(!vfs.check_cap(1, wrong_resource.0, Rights::READ));
+        assert!(!vfs.check_cap(1, wrong_resource.0, Rights::WRITE));
+    }
+
+    #[test]
+    fn file_handle_is_bound_to_its_owner_and_opening_capability() {
+        let authority = CapabilityAuthority::new_shared();
+        let mut vfs = Vfs::new(authority.clone());
+        let owner_cap = grant_full_caps(&authority, 1);
+        let other_process_cap = grant_full_caps(&authority, 2);
+        let replacement_owner_cap = grant_full_caps(&authority, 1);
+
+        vfs.create_file("/private.txt", 1, owner_cap).unwrap();
+        let fd = vfs
+            .open("/private.txt", OpenMode::Read, 1, owner_cap)
+            .unwrap();
+        let mut buffer = [0u8; 8];
+
+        assert_eq!(
+            vfs.read(fd, &mut buffer, 2, other_process_cap),
+            Err(VfsError::PermissionDenied),
+            "another process must not use an owner's file descriptor"
+        );
+        assert_eq!(
+            vfs.read(fd, &mut buffer, 1, replacement_owner_cap),
+            Err(VfsError::PermissionDenied),
+            "an open descriptor remains bound to its original capability"
+        );
+        assert_eq!(vfs.read(fd, &mut buffer, 1, owner_cap), Ok(0));
     }
 
     // ── Verzeichnis-Tests ──────────────────────────────────────────────────
@@ -932,7 +1030,7 @@ mod tests {
         let written = vfs.write(fd, data, 1, cap).unwrap();
         assert_eq!(written, data.len());
 
-        vfs.seek(fd, 0).unwrap();
+        vfs.seek(fd, 0, 1, cap).unwrap();
         let mut buf = [0u8; 64];
         let read = vfs.read(fd, &mut buf, 1, cap).unwrap();
         assert_eq!(read, data.len());
@@ -950,7 +1048,7 @@ mod tests {
             .unwrap();
         let data = b"auto-created";
         vfs.write(fd, data, 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         // Zweites Open im Read-Modus
         let fd2 = vfs
@@ -969,11 +1067,11 @@ mod tests {
 
         let fd = vfs.open("/log.txt", OpenMode::Create, 1, cap).unwrap();
         vfs.write(fd, b"line1\n", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         let fd = vfs.open("/log.txt", OpenMode::Append, 1, cap).unwrap();
         vfs.write(fd, b"line2\n", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         let fd = vfs.open("/log.txt", OpenMode::Read, 1, cap).unwrap();
         let mut buf = [0u8; 64];
@@ -991,10 +1089,10 @@ mod tests {
             .open("/seek_test.bin", OpenMode::Create, 1, cap)
             .unwrap();
         vfs.write(fd, b"0123456789", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         let fd = vfs.open("/seek_test.bin", OpenMode::Read, 1, cap).unwrap();
-        vfs.seek(fd, 3).unwrap();
+        vfs.seek(fd, 3, 1, cap).unwrap();
         let mut buf = [0u8; 4];
         let read = vfs.read(fd, &mut buf, 1, cap).unwrap();
         assert_eq!(read, 4);
@@ -1009,7 +1107,7 @@ mod tests {
 
         let fd = vfs.open("/short.txt", OpenMode::Create, 1, cap).unwrap();
         vfs.write(fd, b"hi", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         let fd = vfs.open("/short.txt", OpenMode::Read, 1, cap).unwrap();
         let mut buf = [0u8; 100];
@@ -1026,7 +1124,7 @@ mod tests {
 
         let fd = vfs.open("/reopen.txt", OpenMode::Create, 1, cap).unwrap();
         vfs.write(fd, b"data", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         // Nach Close: write sollte fehlschlagen
         let result = vfs.write(fd, b"more", 1, cap);
@@ -1134,9 +1232,8 @@ mod tests {
 
         // Prozess 2 bekommt nur READ (kein WRITE)
         let cap_read = {
-            let mut table = caps.lock();
-            table
-                .create(Pid(2), ResourceType::FileSystem, 2, Rights::READ)
+            caps.create(Pid(2), ResourceType::FileSystem, 1, Rights::READ)
+                .expect("test capability creation")
                 .0
         };
 
@@ -1151,9 +1248,8 @@ mod tests {
 
         // Prozess 2 bekommt nur WRITE (kein READ)
         let cap_write = {
-            let mut table = caps.lock();
-            table
-                .create(Pid(2), ResourceType::FileSystem, 2, Rights::WRITE)
+            caps.create(Pid(2), ResourceType::FileSystem, 1, Rights::WRITE)
+                .expect("test capability creation")
                 .0
         };
 
@@ -1168,9 +1264,8 @@ mod tests {
         let mut vfs = Vfs::new(caps.clone());
 
         let cap_write = {
-            let mut table = caps.lock();
-            table
-                .create(Pid(2), ResourceType::FileSystem, 2, Rights::WRITE)
+            caps.create(Pid(2), ResourceType::FileSystem, 1, Rights::WRITE)
+                .expect("test capability creation")
                 .0
         };
 
@@ -1208,7 +1303,7 @@ mod tests {
 
         let fd = vfs.open("/sized.txt", OpenMode::Create, 1, cap).unwrap();
         vfs.write(fd, b"12345678", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         let meta = vfs.stat("/sized.txt", 1, cap).unwrap();
         assert_eq!(meta.size, 8);
@@ -1237,9 +1332,9 @@ mod tests {
 
         let fd = vfs.open("/expand.txt", OpenMode::Create, 1, cap).unwrap();
         vfs.write(fd, b"hello", 1, cap).unwrap();
-        vfs.seek(fd, 10).unwrap();
+        vfs.seek(fd, 10, 1, cap).unwrap();
         vfs.write(fd, b"world", 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         let meta = vfs.stat("/expand.txt", 1, cap).unwrap();
         assert_eq!(meta.size, 15); // 10 offset + 5 bytes
