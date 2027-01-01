@@ -55,6 +55,11 @@ impl SyscallGate {
         &self.authority
     }
 
+    /// Stable identity of the shared kernel authority used by this gate.
+    pub fn authority_identity(&self) -> usize {
+        self.authority.identity()
+    }
+
     /// Ein Syscall vom Userspace: Dispatch inkl. Capability-Pruefung.
     pub fn handle(&mut self, pid: Pid, request: SyscallRequest) -> SyscallResponse {
         // Der Takt, mit dem Audit-Eintraege versehen werden, kommt aus der
@@ -139,6 +144,21 @@ mod tests {
             buffer_ptr: 0,
             buffer_len: 0,
         }
+    }
+
+    #[test]
+    fn gate_uses_the_injected_kernel_authority_without_creating_a_second_table() {
+        let authority = CapabilityAuthority::new_shared();
+        let mut gate = SyscallGate::with_authority(authority.clone());
+        let cap = authority
+            .create(pid(21), ResourceType::IpcChannel, 0xA11, Rights::WRITE)
+            .expect("shared authority capability");
+        assert_eq!(gate.authority_identity(), authority.identity());
+        assert!(Arc::ptr_eq(gate.authority(), &authority));
+        assert_eq!(gate.cap_count_for(pid(21)), 1);
+        assert!(authority.check_handle(
+            pid(21), cap, ResourceType::IpcChannel, 0xA11, Rights::WRITE
+        ));
     }
 
     #[test]
