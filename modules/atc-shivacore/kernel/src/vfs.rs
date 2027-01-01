@@ -1225,7 +1225,7 @@ mod tests {
 
         // Prozess 2 bekommt nur READ (kein WRITE)
         let cap_read = {
-            caps.create(Pid(2), ResourceType::FileSystem, 2, Rights::READ)
+            caps.create(Pid(2), ResourceType::FileSystem, 1, Rights::READ)
                 .expect("test capability creation")
                 .0
         };
@@ -1241,7 +1241,7 @@ mod tests {
 
         // Prozess 2 bekommt nur WRITE (kein READ)
         let cap_write = {
-            caps.create(Pid(2), ResourceType::FileSystem, 2, Rights::WRITE)
+            caps.create(Pid(2), ResourceType::FileSystem, 1, Rights::WRITE)
                 .expect("test capability creation")
                 .0
         };
@@ -1257,7 +1257,7 @@ mod tests {
         let mut vfs = Vfs::new(caps.clone());
 
         let cap_write = {
-            caps.create(Pid(2), ResourceType::FileSystem, 2, Rights::WRITE)
+            caps.create(Pid(2), ResourceType::FileSystem, 1, Rights::WRITE)
                 .expect("test capability creation")
                 .0
         };
