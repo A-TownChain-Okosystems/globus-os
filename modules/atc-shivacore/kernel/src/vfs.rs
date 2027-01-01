@@ -780,6 +780,47 @@ mod tests {
         .0
     }
 
+    #[test]
+    fn capability_must_match_filesystem_resource() {
+        let authority = CapabilityAuthority::new_shared();
+        let vfs = Vfs::new(authority.clone());
+        let wrong_resource = authority
+            .create(
+                Pid(1),
+                ResourceType::Memory,
+                1,
+                Rights::READ | Rights::WRITE,
+            )
+            .expect("test capability creation");
+        assert!(!vfs.check_cap(1, wrong_resource.0, Rights::READ));
+        assert!(!vfs.check_cap(1, wrong_resource.0, Rights::WRITE));
+    }
+
+    #[test]
+    fn file_handle_is_bound_to_its_owner_and_opening_capability() {
+        let authority = CapabilityAuthority::new_shared();
+        let mut vfs = Vfs::new(authority.clone());
+        let owner_cap = grant_full_caps(&authority, 1);
+        let other_process_cap = grant_full_caps(&authority, 2);
+        let replacement_owner_cap = grant_full_caps(&authority, 1);
+
+        vfs.create_file("/private.txt", 1, owner_cap).unwrap();
+        let fd = vfs.open("/private.txt", OpenMode::Read, 1, owner_cap).unwrap();
+        let mut buffer = [0u8; 8];
+
+        assert_eq!(
+            vfs.read(fd, &mut buffer, 2, other_process_cap),
+            Err(VfsError::PermissionDenied),
+            "another process must not use an owner's file descriptor"
+        );
+        assert_eq!(
+            vfs.read(fd, &mut buffer, 1, replacement_owner_cap),
+            Err(VfsError::PermissionDenied),
+            "an open descriptor remains bound to its original capability"
+        );
+        assert_eq!(vfs.read(fd, &mut buffer, 1, owner_cap), Ok(0));
+    }
+
     // ── Verzeichnis-Tests ──────────────────────────────────────────────────
 
     #[test]
