@@ -273,8 +273,15 @@ impl Vfs {
     // ── Capability-Check ───────────────────────────────────────────────────
 
     fn check_cap(&self, pid: u64, cap_handle: u64, required: Rights) -> bool {
-        self.caps
-            .check_any(crate::ats1000::Pid(pid as u32), cap_handle, required)
+        // A handle is valid only for this process, this filesystem resource,
+        // and the requested rights. A matching rights bitset alone is not enough.
+        self.caps.check_handle(
+            crate::ats1000::Pid(pid as u32),
+            crate::capability::CapId(cap_handle),
+            crate::capability::ResourceType::FileSystem,
+            1,
+            required,
+        )
     }
 
     // ── Verzeichnis-Operationen ────────────────────────────────────────────
@@ -476,6 +483,9 @@ impl Vfs {
         }
 
         let handle = self.handles.get(&fd).ok_or(VfsError::BadFileDescriptor)?;
+        if handle.pid != _pid || handle.cap_handle != cap_handle {
+            return Err(VfsError::PermissionDenied);
+        }
         if !handle.mode.allows_read() {
             return Err(VfsError::InvalidMode);
         }
@@ -507,6 +517,9 @@ impl Vfs {
         }
 
         let handle = self.handles.get(&fd).ok_or(VfsError::BadFileDescriptor)?;
+        if handle.pid != _pid || handle.cap_handle != cap_handle {
+            return Err(VfsError::PermissionDenied);
+        }
         if !handle.mode.allows_write() {
             return Err(VfsError::InvalidMode);
         }
