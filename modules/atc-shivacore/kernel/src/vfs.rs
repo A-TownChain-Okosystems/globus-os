@@ -273,10 +273,14 @@ impl Vfs {
     // ── Capability-Check ───────────────────────────────────────────────────
 
     fn check_cap(&self, pid: u64, cap_handle: u64, required: Rights) -> bool {
+        // Reject truncation: a u64 PID must never alias a live u32 PID.
+        let Ok(pid32) = u32::try_from(pid) else {
+            return false;
+        };
         // A handle is valid only for this process, this filesystem resource,
         // and the requested rights. A matching rights bitset alone is not enough.
         self.caps.check_handle(
-            crate::ats1000::Pid(pid as u32),
+            crate::ats1000::Pid(pid32),
             crate::capability::CapId(cap_handle),
             crate::capability::ResourceType::FileSystem,
             1,
@@ -540,19 +544,38 @@ impl Vfs {
     }
 
     /// Gibt die Kennung frei.
-    pub fn close(&mut self, fd: u64) -> Result<(), VfsError> {
-        self.handles
-            .remove(&fd)
-            .ok_or(VfsError::BadFileDescriptor)?;
+    pub fn close(&mut self, fd: u64, pid: u64) -> Result<(), VfsError> {
+        let handle = self.handles.get(&fd).ok_or(VfsError::BadFileDescriptor)?;
+        if handle.pid != pid {
+            return Err(VfsError::PermissionDenied);
+        }
+        self.handles.remove(&fd);
         Ok(())
     }
 
     /// Setzt die Position absolut; es gibt keine Basisangabe und keine Pruefung gegen die Dateigroesse.
-    pub fn seek(&mut self, fd: u64, offset: u64) -> Result<u64, VfsError> {
-        let handle = self
-            .handles
-            .get_mut(&fd)
-            .ok_or(VfsError::BadFileDescriptor)?;
+    pub fn seek(
+        &mut self,
+        fd: u64,
+        offset: u64,
+        pid: u64,
+        cap_handle: u64,
+    ) -> Result<u64, VfsError> {
+        let handle = self.handles.get(&fd).ok_or(VfsError::BadFileDescriptor)?;
+        if handle.pid != pid || handle.cap_handle != cap_handle {
+            return Err(VfsError::PermissionDenied);
+        }
+        let required = if handle.mode.allows_read() && handle.mode.allows_write() {
+            Rights::READ | Rights::WRITE
+        } else if handle.mode.allows_read() {
+            Rights::READ
+        } else {
+            Rights::WRITE
+        };
+        if !self.check_cap(pid, cap_handle, required) {
+            return Err(VfsError::PermissionDenied);
+        }
+        let handle = self.handles.get_mut(&fd).ok_or(VfsError::BadFileDescriptor)?;
         handle.position = offset;
         Ok(offset)
     }
@@ -781,6 +804,25 @@ mod tests {
     }
 
     #[test]
+    fn file_descriptor_close_and_seek_are_owner_bound() {
+        let authority = CapabilityAuthority::new_shared();
+        let mut vfs = Vfs::new(authority.clone());
+        let owner_cap = grant_full_caps(&authority, 1);
+        let other_cap = grant_full_caps(&authority, 2);
+        vfs.create_file("/owned.txt", 1, owner_cap).unwrap();
+        let fd = vfs.open("/owned.txt", OpenMode::Read, 1, owner_cap).unwrap();
+
+        assert_eq!(
+            vfs.seek(fd, 4, 2, other_cap),
+            Err(VfsError::PermissionDenied)
+        );
+        assert_eq!(vfs.close(fd, 2), Err(VfsError::PermissionDenied));
+        assert_eq!(vfs.seek(fd, 4, 1, owner_cap), Ok(4));
+        assert_eq!(vfs.close(fd, 1), Ok(()));
+        assert_eq!(vfs.close(fd, 1), Err(VfsError::BadFileDescriptor));
+    }
+
+    #[test]
     fn capability_must_match_filesystem_resource() {
         let authority = CapabilityAuthority::new_shared();
         let vfs = Vfs::new(authority.clone());
@@ -981,7 +1023,7 @@ mod tests {
         let written = vfs.write(fd, data, 1, cap).unwrap();
         assert_eq!(written, data.len());
 
-        vfs.seek(fd, 0).unwrap();
+        vfs.seek(fd, 0, 1, cap).unwrap();
         let mut buf = [0u8; 64];
         let read = vfs.read(fd, &mut buf, 1, cap).unwrap();
         assert_eq!(read, data.len());
@@ -999,7 +1041,7 @@ mod tests {
             .unwrap();
         let data = b"auto-created";
         vfs.write(fd, data, 1, cap).unwrap();
-        vfs.close(fd).unwrap();
+        vfs.close(fd, 1).unwrap();
 
         // Zweites Open im Read-Modus
         let fd2 = vfs
@@ -1043,7 +1085,7 @@ mod tests {
         vfs.close(fd).unwrap();
 
         let fd = vfs.open("/seek_test.bin", OpenMode::Read, 1, cap).unwrap();
-        vfs.seek(fd, 3).unwrap();
+        vfs.seek(fd, 3, 1, cap).unwrap();
         let mut buf = [0u8; 4];
         let read = vfs.read(fd, &mut buf, 1, cap).unwrap();
         assert_eq!(read, 4);
