@@ -269,7 +269,7 @@ impl KernelMemoryManager {
             .ok_or(MemError::InvalidRegion)?;
 
         // Capability-Check
-        if !caps.check(pid, ResourceType::Memory, region_id, Rights::WRITE) {
+        if !self.authority.check(pid, ResourceType::Memory, region_id, Rights::WRITE) {
             return Err(MemError::NoCapability);
         }
 
@@ -819,6 +819,24 @@ mod tests {
         );
         assert_eq!(mm.region_count(), 0);
         assert_eq!(foreign.count(), 0);
+    }
+
+    #[test]
+    fn read_and_write_reject_a_foreign_authority() {
+        let mut mm = KernelMemoryManager::new();
+        let authority = mm.authority().clone();
+        let foreign = CapabilityAuthority::new_shared();
+        let region = mm.allocate(&authority, pid(31), 128).unwrap();
+
+        assert_eq!(
+            mm.read_check(&foreign, pid(31), region.region_id),
+            Err(MemError::AuthorityMismatch)
+        );
+        assert_eq!(
+            mm.write_check(&foreign, pid(31), region.region_id),
+            Err(MemError::AuthorityMismatch)
+        );
+        assert_eq!(mm.region_count(), 1, "denied checks must not mutate regions");
     }
 
     #[test]
