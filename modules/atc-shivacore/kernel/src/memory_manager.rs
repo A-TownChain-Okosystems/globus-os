@@ -263,13 +263,6 @@ impl KernelMemoryManager {
             return Err(MemError::AuthorityMismatch);
         }
 
-        // Existiert die Region?
-        if caps.identity() != self.authority.identity() {
-            return Err(MemError::AuthorityMismatch);
-        }
-        if caps.identity() != self.authority.identity() {
-            return Err(MemError::AuthorityMismatch);
-        }
         let region = self
             .regions
             .get(&region_id)
@@ -296,7 +289,7 @@ impl KernelMemoryManager {
         self.regions.remove(&region_id);
 
         // Capabilities widerrufen
-        caps.revoke_resource(ResourceType::Memory, region_id);
+        self.authority.revoke_resource(ResourceType::Memory, region_id);
 
         Ok(())
     }
@@ -309,11 +302,14 @@ impl KernelMemoryManager {
         pid: Pid,
         region_id: u64,
     ) -> Result<AllocatedRegion, MemError> {
+        if caps.identity() != self.authority.identity() {
+            return Err(MemError::AuthorityMismatch);
+        }
         let region = self
             .regions
             .get(&region_id)
             .ok_or(MemError::InvalidRegion)?;
-        if !caps.check(pid, ResourceType::Memory, region_id, Rights::READ) {
+        if !self.authority.check(pid, ResourceType::Memory, region_id, Rights::READ) {
             return Err(MemError::NoCapability);
         }
         Ok(*region)
@@ -327,11 +323,14 @@ impl KernelMemoryManager {
         pid: Pid,
         region_id: u64,
     ) -> Result<AllocatedRegion, MemError> {
+        if caps.identity() != self.authority.identity() {
+            return Err(MemError::AuthorityMismatch);
+        }
         let region = self
             .regions
             .get(&region_id)
             .ok_or(MemError::InvalidRegion)?;
-        if !caps.check(pid, ResourceType::Memory, region_id, Rights::WRITE) {
+        if !self.authority.check(pid, ResourceType::Memory, region_id, Rights::WRITE) {
             return Err(MemError::NoCapability);
         }
         Ok(*region)
