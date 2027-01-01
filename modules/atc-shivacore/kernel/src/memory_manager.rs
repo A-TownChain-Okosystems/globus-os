@@ -269,7 +269,10 @@ impl KernelMemoryManager {
             .ok_or(MemError::InvalidRegion)?;
 
         // Capability-Check
-        if !self.authority.check(pid, ResourceType::Memory, region_id, Rights::WRITE) {
+        if !self
+            .authority
+            .check(pid, ResourceType::Memory, region_id, Rights::WRITE)
+        {
             return Err(MemError::NoCapability);
         }
 
@@ -289,7 +292,8 @@ impl KernelMemoryManager {
         self.regions.remove(&region_id);
 
         // Capabilities widerrufen
-        self.authority.revoke_resource(ResourceType::Memory, region_id);
+        self.authority
+            .revoke_resource(ResourceType::Memory, region_id);
 
         Ok(())
     }
@@ -309,7 +313,10 @@ impl KernelMemoryManager {
             .regions
             .get(&region_id)
             .ok_or(MemError::InvalidRegion)?;
-        if !self.authority.check(pid, ResourceType::Memory, region_id, Rights::READ) {
+        if !self
+            .authority
+            .check(pid, ResourceType::Memory, region_id, Rights::READ)
+        {
             return Err(MemError::NoCapability);
         }
         Ok(*region)
@@ -330,7 +337,10 @@ impl KernelMemoryManager {
             .regions
             .get(&region_id)
             .ok_or(MemError::InvalidRegion)?;
-        if !self.authority.check(pid, ResourceType::Memory, region_id, Rights::WRITE) {
+        if !self
+            .authority
+            .check(pid, ResourceType::Memory, region_id, Rights::WRITE)
+        {
             return Err(MemError::NoCapability);
         }
         Ok(*region)
@@ -840,8 +850,16 @@ mod tests {
             mm.deallocate(&foreign, pid(31), region.region_id),
             Err(MemError::AuthorityMismatch)
         );
-        assert_eq!(mm.region_count(), 1, "denied operations must not mutate regions");
-        assert_eq!(authority.count_for(pid(31)), 1, "the owner capability must remain live");
+        assert_eq!(
+            mm.region_count(),
+            1,
+            "denied operations must not mutate regions"
+        );
+        assert_eq!(
+            authority.count_for(pid(31)),
+            1,
+            "the owner capability must remain live"
+        );
     }
 
     #[test]
