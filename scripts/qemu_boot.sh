@@ -62,6 +62,8 @@ echo "== 4/5 Disk-Image erzeugen =="
   "init=$INIT_ELF" "greeter=$GREETER_ELF"
 
 echo "== 5/5 QEMU $RUN_SECONDS s (Log: $LOG) =="
+mkdir -p "$(dirname "$LOG")"
+: > "$LOG"
 set +e
 case "$MODE" in
   bios)
