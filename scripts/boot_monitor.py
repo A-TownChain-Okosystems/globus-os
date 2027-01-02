@@ -47,7 +47,7 @@ PANIC = re.compile(r"PANIC|panicked at|Kernelausnahme", re.IGNORECASE)
 SWITCH = re.compile(r"context switch to PID=\d+")
 FAULT = re.compile(r"ShivaCore: (?:Seitenfehler|Schutzverletzung|Ungueltiger Opcode) PID=(\S+)")
 
-OK, PANIC_V, HANG, INCOMPLETE = "OK", "PANIC", "HANG", "UNVOLLSTAENDIG"
+OK, PANIC_V, FAULT_V, QEMU_EXIT, HANG, INCOMPLETE = "OK", "PANIC", "FAULT", "QEMU_EXIT", "HANG", "UNVOLLSTAENDIG"
 
 
 def qemu_cmd(image_dir, firmware, log):
@@ -93,12 +93,14 @@ def monitor_once(image_dir, firmware, seconds, log):
     time.sleep(max(1.0, seconds * 0.5))
     second = read(log)
 
-    proc.terminate()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=5)
+    qemu_exit_code = proc.poll()
+    if qemu_exit_code is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
 
     return {
         "image": image_dir,
@@ -106,6 +108,7 @@ def monitor_once(image_dir, firmware, seconds, log):
         "seconds": round(time.monotonic() - start, 1),
         "first_bytes": len(first),
         "second_bytes": len(second),
+        "qemu_exit_code": qemu_exit_code,
         "log": second,
     }
 
@@ -120,6 +123,16 @@ def judge(run):
     if PANIC.search(log):
         run["verdict"] = PANIC_V
         run["reason"] = "Panic im Log"
+        return run
+
+    if run["faults"]:
+        run["verdict"] = FAULT_V
+        run["reason"] = "Fault im Log: " + ", ".join(run["faults"])
+        return run
+
+    if run.get("qemu_exit_code") not in (None, 0):
+        run["verdict"] = QEMU_EXIT
+        run["reason"] = "QEMU endete unerwartet mit Exit-Code " + str(run["qemu_exit_code"])
         return run
 
     grew = run["second_bytes"] > run["first_bytes"]
