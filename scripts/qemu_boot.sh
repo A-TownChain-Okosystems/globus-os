@@ -62,6 +62,8 @@ echo "== 4/5 Disk-Image erzeugen =="
   "init=$INIT_ELF" "greeter=$GREETER_ELF"
 
 echo "== 5/5 QEMU $RUN_SECONDS s (Log: $LOG) =="
+mkdir -p "$(dirname "$LOG")"
+: > "$LOG"
 set +e
 case "$MODE" in
   bios)
@@ -88,11 +90,32 @@ if [ "$status" -ne 0 ] && [ "$status" -ne 124 ]; then
 fi
 
 echo "-- Meilensteine --"
-for marker in "Kernel-Einstiegspunkt erreicht" "CPU HAL compatibility check OK" \
-              "ACPI RSDP/root/table checksums validated" "GDT/IDT/PIC OK" \
-              "Paging-Mapper + Heap initialisiert" "KernelState::boot() -> Done" \
-              "MADT local_apic=" "USER-001 entering"; do
-  if grep -q "$marker" "$LOG"; then echo "  [OK] $marker"; else echo "  [FEHLT] $marker"; fi
+markers=(
+  "Kernel-Einstiegspunkt erreicht"
+  "CPU HAL compatibility check OK"
+  "ACPI RSDP/root/table checksums validated"
+  "GDT/IDT/PIC OK"
+  "Paging-Mapper + Heap initialisiert"
+  "KernelState::boot() -> Done"
+  "MADT local_apic="
+  "scheduler armed"
+  "USER-001 entering"
+)
+missing=0
+for marker in "${markers[@]}"; do
+  if grep -Fq -- "$marker" "$LOG"; then
+    echo "  [OK] $marker"
+  else
+    echo "  [FEHLT] $marker"
+    missing=$((missing + 1))
+  fi
 done
-echo "  Kontextwechsel: $(grep -c 'context switch' "$LOG")"
-echo "  Logzeilen:      $(wc -l < "$LOG")"
+if grep -Eiq "PANIC|panicked at|Seitenfehler|Schutzverletzung|Ungueltiger Opcode" "$LOG"; then
+  die "Kernel-Panic oder Fault im Boot-Log erkannt"
+fi
+switches="$(grep -Ec "context switch" "$LOG" || true)"
+lines="$(wc -l < "$LOG")"
+echo "  Kontextwechsel: $switches"
+echo "  Logzeilen:      $lines"
+[ "$missing" -eq 0 ] || die "$missing von ${#markers[@]} Boot-Meilensteinen fehlen"
+[ "$switches" -gt 0 ] || die "Kein Scheduler-Kontextwechsel nachgewiesen"

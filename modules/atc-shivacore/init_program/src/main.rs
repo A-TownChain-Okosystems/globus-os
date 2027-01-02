@@ -19,6 +19,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use core::panic::PanicInfo;
 use core::sync::atomic::{compiler_fence, Ordering};
 
@@ -110,6 +112,20 @@ const YIELDS_BEFORE_EXIT: u64 = 40;
 /// Einstiegspunkt. Der Name ist der des Linkerskripts, kein Rust-Komfort.
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
+    // Exercise the real global allocator before the first syscall. The linker
+    // must place its backing arena in the writable data PT_LOAD at 0x500000.
+    let mut allocation_probe = alloc::vec::Vec::new();
+    if allocation_probe.try_reserve_exact(64).is_err() {
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+    allocation_probe.extend_from_slice(b"ShivaCore-init-allocator-probe");
+    if allocation_probe.as_slice() != b"ShivaCore-init-allocator-probe" {
+        loop {
+            core::hint::spin_loop();
+        }
+    }
     // Die Adresse wird vom Loader gesetzt; wir notieren sie nur im Register,
     // damit ein Abschneiden der ersten Anweisung im Log auffaellt.
     unsafe {

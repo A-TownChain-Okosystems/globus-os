@@ -47,7 +47,7 @@ PANIC = re.compile(r"PANIC|panicked at|Kernelausnahme", re.IGNORECASE)
 SWITCH = re.compile(r"context switch to PID=\d+")
 FAULT = re.compile(r"ShivaCore: (?:Seitenfehler|Schutzverletzung|Ungueltiger Opcode) PID=(\S+)")
 
-OK, PANIC_V, HANG, INCOMPLETE = "OK", "PANIC", "HANG", "UNVOLLSTAENDIG"
+OK, PANIC_V, FAULT_V, QEMU_EXIT, HANG, INCOMPLETE = "OK", "PANIC", "FAULT", "QEMU_EXIT", "HANG", "UNVOLLSTAENDIG"
 
 
 def qemu_cmd(image_dir, firmware, log):
@@ -93,12 +93,14 @@ def monitor_once(image_dir, firmware, seconds, log):
     time.sleep(max(1.0, seconds * 0.5))
     second = read(log)
 
-    proc.terminate()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=5)
+    qemu_exit_code = proc.poll()
+    if qemu_exit_code is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
 
     return {
         "image": image_dir,
@@ -106,6 +108,7 @@ def monitor_once(image_dir, firmware, seconds, log):
         "seconds": round(time.monotonic() - start, 1),
         "first_bytes": len(first),
         "second_bytes": len(second),
+        "qemu_exit_code": qemu_exit_code,
         "log": second,
     }
 
@@ -120,6 +123,16 @@ def judge(run):
     if PANIC.search(log):
         run["verdict"] = PANIC_V
         run["reason"] = "Panic im Log"
+        return run
+
+    if run["faults"]:
+        run["verdict"] = FAULT_V
+        run["reason"] = "Fault im Log: " + ", ".join(run["faults"])
+        return run
+
+    if run.get("qemu_exit_code") not in (None, 0):
+        run["verdict"] = QEMU_EXIT
+        run["reason"] = "QEMU endete unerwartet mit Exit-Code " + str(run["qemu_exit_code"])
         return run
 
     grew = run["second_bytes"] > run["first_bytes"]
@@ -180,6 +193,18 @@ def selftest():
             HANG,
         ),
         (
+            "Fault wird als Fehler gewertet",
+            GOOD_LOG + "ShivaCore: Seitenfehler PID=1000 Adresse=0x500000\n",
+            {"first_bytes": 100, "second_bytes": 900},
+            FAULT_V,
+        ),
+        (
+            "QEMU beendet sich mit Fehler",
+            GOOD_LOG,
+            {"first_bytes": 100, "second_bytes": 900, "qemu_exit_code": 1},
+            QEMU_EXIT,
+        ),
+        (
             "Meilenstein fehlt, Maschine laeuft aber",
             GOOD_LOG.replace("Syscall aus Ring 3: Nr=1 PID=1000 Opcode=0x0001\n", ""),
             {"first_bytes": 100, "second_bytes": 400},
@@ -216,6 +241,15 @@ def main():
 
     images = [part.strip() for part in args.images.split(",") if part.strip()]
     firmwares = [part.strip() for part in args.firmwares.split(",") if part.strip()]
+    if not images or not firmwares:
+        print("FEHLER: mindestens ein Bild und eine Firmware sind erforderlich", file=sys.stderr)
+        return 2
+    if any(firmware not in ("bios", "uefi") for firmware in firmwares):
+        print("FEHLER: Firmware muss bios oder uefi sein", file=sys.stderr)
+        return 2
+    if args.repeats < 1 or args.seconds <= 0:
+        print("FEHLER: repeats und seconds muessen positiv sein", file=sys.stderr)
+        return 2
 
     for image in images:
         if not os.path.isdir(image):
