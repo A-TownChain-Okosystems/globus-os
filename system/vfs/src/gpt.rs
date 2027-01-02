@@ -105,7 +105,7 @@ pub fn parse_header(sector: &[u8]) -> Result<GptHeader, GptError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{crc32, parse_header, GptError};
+    use super::{GptError, crc32, parse_header};
 
     fn valid_header() -> [u8; 512] {
         let mut sector = [0u8; 512];
